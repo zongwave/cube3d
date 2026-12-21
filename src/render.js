@@ -43,6 +43,7 @@
     return [c,-s,0, s,c,0, 0,0,1];
   }
   function viewNormal(n, view) {
+    n = presentVec(n);                            // 白上绿前（见 presentVec）
     var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
     var x1 = n[0]*cy + n[2]*sy;
     var z1 = -n[0]*sy + n[2]*cy;
@@ -52,6 +53,7 @@
     return [x1,y2,z2];
   }
   function projectPoint(p, view, w, h) {
+    p = presentVec(p);                            // 白上绿前（见 presentVec）
     var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
     var x1 = p[0]*cy + p[2]*sy;
     var z1 = -p[0]*sy + p[2]*cy;
@@ -78,6 +80,38 @@
     }
     return inside;
   }
+  // WCA 4d1：打乱/展示朝向 = **白上、绿前**。
+  // 本模型是"底面优先"（D=白，CFOP 在 D 层起十字、OLL/PLL 在 U），且招式与求解器都按
+  // 面字母索引 ⇒ **不动模型**，只把**呈现**统一绕 z 轴转 180°：
+  //   (x,y,z) -> (-x,-y,z)  ⇒ 白(model D)转到正上、绿(model F)仍在正前、左右互换。
+  // 输入侧配套：`app.js` 把 U/D 键互换；点选走 `fa.face`（模型面字母），天然与呈现一致。
+  function presentVec(v) { return [-v[0], -v[1], v[2]]; }
+
+  // 白中心（model D 中心）上的 "zongwave" 标记。WCA 3l1：logo 只允许在中心块上。
+  var LOGO_TEXT = 'zongwave';
+  function drawLogo(ctx, pts) {
+    // 贴纸四角顺序: p1=+u+v, p2=-u+v, p3=-u-v, p4=+u-v ⇒ p3=(0,0)、p4=(1,0)、p2=(0,1)
+    var ox = pts[2].x, oy = pts[2].y;
+    var ux = pts[3].x - ox, uy = pts[3].y - oy;
+    var vx = pts[1].x - ox, vy = pts[1].y - oy;
+    var su = Math.sqrt(ux * ux + uy * uy);
+    var sv = Math.sqrt(vx * vx + vy * vy);
+    if (su < 9 || sv < 9) return;                 // 太小时不画，避免糊成一团
+    var cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) / 4;
+    var cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) / 4;
+    var px = Math.max(6, Math.min(su, sv) * 0.155);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(Math.atan2(uy, ux));
+    ctx.scale(1, sv / su);                        // 透视压缩（一阶近似）
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 ' + px.toFixed(1) + 'px "Segoe UI", "Microsoft YaHei", Arial, sans-serif';
+    ctx.fillStyle = 'rgba(22,44,86,0.78)';
+    ctx.fillText(LOGO_TEXT, 0, 0);
+    ctx.restore();
+  }
+
   function tangentBasis(n) {
     if (Math.abs(n[0]) > 0.5) return [[0,0,1],[0,1,0]];
     if (Math.abs(n[1]) > 0.5) return [[1,0,0],[0,0,1]];
@@ -198,7 +232,9 @@
           fill:shade(COLORS[st.color] || '#666666', intensity),
           face:faceName,
           pos:cu.pos.slice(),
-          normal:n.slice()
+          normal:n.slice(),
+          // logo 只贴一块：白中心 = model 的 D 中心（pos 恒为 [0,-1,0]）
+          logo: (faceName === 'D' && cu.pos[0] === 0 && cu.pos[1] === -1 && cu.pos[2] === 0)
         });
       }
     }
@@ -223,9 +259,11 @@
       ctx.lineWidth = 2.2;
       ctx.stroke();
       ctx.beginPath();
+      var ip = [];
       for (var k = 0; k < 4; k++) {
         var ix = cx + (pts[k].x - cx) * inset;
         var iy = cy + (pts[k].y - cy) * inset;
+        ip.push({ x: ix, y: iy });
         if (k === 0) ctx.moveTo(ix, iy); else ctx.lineTo(ix, iy);
       }
       ctx.closePath();
@@ -234,6 +272,7 @@
       ctx.strokeStyle = 'rgba(255,255,255,0.16)';
       ctx.lineWidth = 1;
       ctx.stroke();
+      if (fa.logo) drawLogo(ctx, ip);     // 白中心上的 "zongwave" 标记（WCA 3l1：只在中心块）
       ctx.restore();
       this.pickFaces.push({
         pts:pts, depth:fa.depth, face:fa.face, pos:fa.pos, normal:fa.normal

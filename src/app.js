@@ -806,6 +806,9 @@
     if (k === 'z') { this.view.yaw -= 0.25; e.preventDefault(); return; }
     if ('udlrfb'.indexOf(k) >= 0) {
       var face = k.toUpperCase();
+      // 呈现是"白上绿前"（WCA 4d1；model 的 D=白 被转到正上）⇒ U/D 键互换，
+      // 保证按 U 拧的永远是你在屏幕上看到的那一层（180° 绕 z 不改变顺/逆时针的观感）。
+      if (face === 'U') face = 'D'; else if (face === 'D') face = 'U';
       this.manualMove(face + (e.shiftKey ? "'" : ''));
       e.preventDefault();
     }
