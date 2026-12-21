@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" width="120" alt="Cube3D logo">
+</p>
+
 # Cube3D · 浏览器 3D 魔方（离线单文件）
 
 一个完全离线的浏览器 3D 魔方游戏。没有 CDN、npm 包、网络字体或外部图片；最终 `index.html` 由 `tools/build.py` 生成，可以直接双击通过 `file://` 打开。内置 **CFOP（速拧，默认）** 与 **LBL（分层法）** 两套求解器，可在控制栏切换。
