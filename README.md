@@ -28,16 +28,14 @@
 
 ## URL 参数
 
-```text
-?scramble=R U R'     复现打乱
-?moves=R U R'        直接注入走法序列
-?method=CFOP|LBL     指定本次解法（默认 CFOP）
-?nosound=1           静音
-```
+| 参数 | 说明 | 示例 |
+| --- | --- | --- |
+| `scramble` | 复现打乱 | `?scramble=R%20U%20R'` |
+| `moves` | 直接注入走法序列 | `?moves=R%20U%20R'` |
+| `method` | 指定解法，`CFOP`（默认）或 `LBL` | `?method=LBL` |
+| `nosound` | 静音 | `?nosound=1` |
 
-走法中的空格在真实 URL 里写作 `%20` 或 `+`，例如 `?scramble=R%20U%20R'`。
-
-可以同时带 `scramble` 和 `moves`，按先后顺序应用。解法选择持久化在 `localStorage`（键 `cube3d.solverMethod`）。
+`scramble` 与 `moves` 可同时携带，按先后顺序应用；解法选择持久化在 `localStorage`（键 `cube3d.solverMethod`）。
 
 ## 项目结构
 
