@@ -10,7 +10,7 @@
   if (!CM) throw new Error('CubeModel is required before CubeRenderer');
 
   var COLORS = {
-    U: '#ffd93b', D: '#f5f6f8', R: '#e74c3c',
+    U: '#f5f6f8', D: '#ffd93b', R: '#e74c3c',
     L: '#f39c12', F: '#27ae60', B: '#2f80ed'
   };
   var FACE_OF_NORMAL = {
@@ -43,7 +43,6 @@
     return [c,-s,0, s,c,0, 0,0,1];
   }
   function viewNormal(n, view) {
-    n = presentVec(n);                            // 白上绿前（见 presentVec）
     var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
     var x1 = n[0]*cy + n[2]*sy;
     var z1 = -n[0]*sy + n[2]*cy;
@@ -53,7 +52,6 @@
     return [x1,y2,z2];
   }
   function projectPoint(p, view, w, h) {
-    p = presentVec(p);                            // 白上绿前（见 presentVec）
     var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
     var x1 = p[0]*cy + p[2]*sy;
     var z1 = -p[0]*sy + p[2]*cy;
@@ -80,14 +78,14 @@
     }
     return inside;
   }
-  // WCA 4d1：打乱/展示朝向 = **白上、绿前**。
-  // 本模型是"底面优先"（D=白，CFOP 在 D 层起十字、OLL/PLL 在 U），且招式与求解器都按
-  // 面字母索引 ⇒ **不动模型**，只把**呈现**统一绕 z 轴转 180°：
-  //   (x,y,z) -> (-x,-y,z)  ⇒ 白(model D)转到正上、绿(model F)仍在正前、左右互换。
-  // 输入侧配套：`app.js` 把 U/D 键互换；点选走 `fa.face`（模型面字母），天然与呈现一致。
-  function presentVec(v) { return [-v[0], -v[1], v[2]]; }
+  // WCA 4d1：模型、打乱、键盘和三维呈现统一使用白上、绿前。
+  // CFOP/LBL 内部会临时旋转到白底坐标计算，输出再映射回本视图。
+  function isLogoFacelet(faceName, pos) {
+    return faceName === 'U' && pos[0] === 0 && pos[1] === 1 && pos[2] === 0;
+  }
 
-  // 白中心（model D 中心）上的 "zongwave" 标记。WCA 3l1：logo 只允许在中心块上。
+  // 白面（U）中心上的 "zongwave" 标记。WCA 3l1：logo 只允许在中心块上。
+  // 这是纯绘制层，贴纸的 color 字段（颜色身份）不参与、也不会被改写。
   var LOGO_TEXT = 'zongwave';
   function drawLogo(ctx, pts) {
     // 贴纸四角顺序: p1=+u+v, p2=-u+v, p3=-u-v, p4=+u-v ⇒ p3=(0,0)、p4=(1,0)、p2=(0,1)
@@ -234,7 +232,7 @@
           pos:cu.pos.slice(),
           normal:n.slice(),
           // logo 只贴一块：白中心 = model 的 D 中心（pos 恒为 [0,-1,0]）
-          logo: (faceName === 'D' && cu.pos[0] === 0 && cu.pos[1] === -1 && cu.pos[2] === 0)
+          logo: isLogoFacelet(faceName, cu.pos)
         });
       }
     }
@@ -412,6 +410,11 @@
 
   CubeRenderer.colors = COLORS;
   CubeRenderer.faceNormals = NORMAL_OF_FACE;
+  CubeRenderer.defaultView = { yaw:-0.62, pitch:0.42, distance:7.2 };
+  CubeRenderer.logoFace = 'U';
+  CubeRenderer.logoText = LOGO_TEXT;
+  CubeRenderer.viewNormal = viewNormal;
+  CubeRenderer.isLogoFacelet = isLogoFacelet;
   root.CubeRenderer = CubeRenderer;
   /* NODE_ONLY_START */
   if (typeof module !== 'undefined') module.exports = { CubeRenderer: CubeRenderer };

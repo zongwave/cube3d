@@ -5,3 +5,4 @@ require('./model.test.js');
 require('./solver.test.js');
 require('./cfop.test.js');
 require('./scramble.test.js');
+require('./render.test.js');

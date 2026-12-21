@@ -2,12 +2,17 @@
   'use strict';
 
   // Coordinate convention: +x = R, -x = L, +y = U, -y = D, +z = F, -z = B.
-  // Face colors: U=white, D=yellow, R=red, L=orange, F=green, B=blue.
+  // WCA observation orientation: white on U/top, green on F/front.
+  // Internal sticker identities remain the face letters U/D/R/L/F/B.
   var FACE_COLORS = {
-    U: 'yellow', D: 'white', R: 'red', L: 'orange', F: 'green', B: 'blue'
+    U: 'white', D: 'yellow', R: 'red', L: 'orange', F: 'green', B: 'blue'
   };
   var AXIS_FACE = {
     '0,1,0': 'U', '0,-1,0': 'D', '1,0,0': 'R', '-1,0,0': 'L', '0,0,1': 'F', '0,0,-1': 'B'
+  };
+  var FACE_NORMALS = {
+    U: [0,1,0], D: [0,-1,0], R: [1,0,0],
+    L: [-1,0,0], F: [0,0,1], B: [0,0,-1]
   };
 
   var IDENTITY = [1,0,0, 0,1,0, 0,0,1];
@@ -101,6 +106,35 @@
     });
     return c;
   };
+
+  // Apply a whole-cube rotation matrix to a state.  This is used by the
+  // solvers to switch between the WCA white-top view and their internal
+  // white-bottom CFOP/LBL coordinates without changing sticker colours.
+  CubeModel.prototype.transform = function (matrix, rotateColors) {
+    var c = Object.create(CubeModel.prototype);
+    c.cubies = this.cubies.map(function (cu) {
+      return {
+        type: cu.type,
+        pos: mulVec(matrix, cu.pos),
+        rot: mul3(matrix, cu.rot),
+        stickers: cu.stickers.map(function (s) {
+          var color = s.color;
+          if (rotateColors) {
+            var n = mulVec(matrix, FACE_NORMALS[color]);
+            color = faceFromNormal([Math.round(n[0]), Math.round(n[1]), Math.round(n[2])]);
+          }
+          return { local: s.local.slice(), color: color };
+        })
+      };
+    });
+    return c;
+  };
+
+  // Change coordinate/chart while keeping the puzzle legal: rotate piece
+  // positions and orientations AND relabel sticker face tokens by the same
+  // rotation.  This is what lets a white-top model feed a white-bottom solver
+  // with the D centre still carrying the D token.
+  CubeModel.prototype.reorient = function (matrix) { return this.transform(matrix, true); };
 
   CubeModel.prototype.toState = function () {
     return {
@@ -283,6 +317,23 @@
     return p.face + (p.amount === 1 ? "'" : (p.amount === 2 ? '2' : ''));
   };
 
+  // Rewrite a move under a whole-cube rotation.  The amount is unchanged for
+  // proper rotations; only the face letter changes.
+  CubeModel.rotateMoveName = function (move, matrix) {
+    var p = CubeModel.parseMove(move);
+    if (!p) throw new Error('Unknown move: ' + move);
+    var n = mulVec(matrix, FACE_NORMALS[p.face]);
+    var face = faceFromNormal([Math.round(n[0]), Math.round(n[1]), Math.round(n[2])]);
+    if (!face) throw new Error('Rotation does not map move to a face: ' + move);
+    return face + (p.amount === 1 ? '' : (p.amount === 2 ? '2' : "'"));
+  };
+
+  CubeModel.rotateSequence = function (seq, matrix) {
+    return CubeModel.parseSequence(seq).map(function (m) {
+      return CubeModel.rotateMoveName(m, matrix);
+    });
+  };
+
   CubeModel.invertSequence = function (seq) {
     var moves = CubeModel.parseSequence(seq);
     var out = [];
@@ -291,6 +342,8 @@
   };
 
   CubeModel.faceColors = FACE_COLORS;
+  CubeModel.faceNormals = FACE_NORMALS;
+  CubeModel.ROT_Z_180 = mul3(ROT_Z_POS, ROT_Z_POS);
   CubeModel.moveDefs = MOVE_DEFS;
   CubeModel.identity = IDENTITY;
   CubeModel.rotation = {

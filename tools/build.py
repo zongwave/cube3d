@@ -290,15 +290,15 @@ HTML = r"""<!DOCTYPE html>
       </div>
       <h3>CFOP 速拧阶段说明（默认）</h3>
       <div class="help-grid">
-        <div class="help-card"><b>Cross（十字）</b><p>白中心朝下，复用 190,080 状态 BFS 表，把 4 条白棱最短归位（≤8 步）。</p></div>
-        <div class="help-card"><b>F2L（前两层）</b><p>角块 + 棱块成对插入 4 个槽位；识别 41 个标准 case，必要时先取出再重试；会尝试 24 种槽位顺序取最短。</p></div>
-        <div class="help-card"><b>OLL（顶层朝向）</b><p>两段式：先顶面十字（点 / 线 / L），再做 7 个顶面朝向 case（Sune / Antisune / H / Pi / T / U / L）。</p></div>
-        <div class="help-card"><b>PLL（顶层排列）</b><p>两段式：先排角（Aa / Ab / T / Y / E 等），再排棱（Ua / Ub / H；Z 使用组合公式）。</p></div>
+        <div class="help-card"><b>Cross（十字）</b><p>WCA 白上绿前；求解器内部换算为白底视角，复用 190,080 状态 BFS 表，枚举十字候选并与首组 F2L 联合择优。</p></div>
+        <div class="help-card"><b>F2L（前两层）</b><p>角块 + 棱块成对插入 4 个槽位；识别 41 个标准 case，尝试 24 种槽位顺序，并用前两组 F2L 代价筛选十字候选。</p></div>
+        <div class="help-card"><b>OLL（顶层朝向）</b><p>1-look 查表并联合选择 AUF；演示仍按棱朝向 / 角朝向拆分显示阶段。</p></div>
+        <div class="help-card"><b>PLL（顶层排列）</b><p>1-look 查表并联合选择 AUF；最终输出只含 U/D/L/R/F/B 的 HTM 面转，无宽转或整体转动。</p></div>
       </div>
       <h3>LBL 阶段公式表</h3>
       <table class="help-table">
         <tr><th>阶段</th><th>常用公式 / 做法</th></tr>
-        <tr><td>十字(白)</td><td>白中心朝下，逐条棱落位；程序使用状态查表插入。</td></tr>
+        <tr><td>十字(白)</td><td>WCA 白上绿前；求解器内部换算为白底视角，逐条白棱落位。</td></tr>
         <tr><td>第一层角</td><td><code>R U R'</code> · <code>F' U' F</code> · <code>R U2 R' U' R U R'</code>（白面朝上）</td></tr>
         <tr><td>中棱(F2L)</td><td><code>U R U' R' U' F' U F</code> · <code>U' F' U F U R U' R'</code></td></tr>
         <tr><td>顶面十字</td><td><code>F R U R' U' F'</code> 及其逆公式</td></tr>

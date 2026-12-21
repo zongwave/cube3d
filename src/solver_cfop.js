@@ -686,7 +686,118 @@
     return null;
   }
 
-  function solve(cubeState) {
+  // Cheapest first F2L insertion after a given cross, used to rank cross
+  // alternatives before spending time on a full F2L/LL search.
+  function bestFirstPairLen(cube) {
+    var best = Infinity;
+    for (var si = 0; si < 4; si++) {
+      var s = SLOTS[si];
+      if (slotSolved(cube, s)) return 0;
+      var code = pairCode(cube, s);
+      var entry = code >= 0 ? SLOT_DATA.tables[si][String(code)] : null;
+      if (!entry) continue;
+      var seq = SOL_PRE[entry[0]].concat(SLOT_DATA.slotAlgs[si][entry[1]]);
+      var trial = cube.clone();
+      trial.applySequence(seq);
+      if (slotSolved(trial, s) && crossSolved(trial)) best = Math.min(best, seq.length);
+    }
+    return best;
+  }
+
+  function pairInsertions(cube, si) {
+    var s = SLOTS[si];
+    if (slotSolved(cube, s)) return [[]];
+    var code = pairCode(cube, s);
+    var entry = code >= 0 ? SLOT_DATA.tables[si][String(code)] : null;
+    if (!entry) return [];
+    var seq = SOL_PRE[entry[0]].concat(SLOT_DATA.slotAlgs[si][entry[1]]);
+    var trial = cube.clone();
+    trial.applySequence(seq);
+    return slotSolved(trial, s) ? [seq] : [];
+  }
+
+  function bestTwoPairLen(cube) {
+    var best = Infinity;
+    for (var a = 0; a < 4; a++) {
+      var firsts = pairInsertions(cube, a);
+      for (var fa = 0; fa < firsts.length; fa++) {
+        var c1 = cube.clone();
+        c1.applySequence(firsts[fa]);
+        for (var b = 0; b < 4; b++) {
+          if (b === a) continue;
+          var seconds = pairInsertions(c1, b);
+          for (var fb = 0; fb < seconds.length; fb++) {
+            var c2 = c1.clone();
+            c2.applySequence(seconds[fb]);
+            if (crossSolved(c2) && slotSolved(c2, SLOTS[a]) && slotSolved(c2, SLOTS[b])) {
+              var len = firsts[fa].length + seconds[fb].length;
+              if (len < best) best = len;
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  function crossPlansFor(cube, baseMoves) {
+    var base = cube.clone();
+    base.applySequence(baseMoves);
+    var baseScore = baseMoves.length + bestTwoPairLen(base);
+    var plans = [{ moves: baseMoves.slice(), score: baseScore }];
+    if (!LBL || typeof LBL._crossCandidates !== 'function') return plans;
+    var alts = LBL._crossCandidates(cube, 3, 128) || [];
+    var scored = [];
+    for (var i = 0; i < alts.length; i++) {
+      var c = cube.clone();
+      c.applySequence(alts[i]);
+      if (!crossSolved(c)) continue;
+      var pairLen = bestTwoPairLen(c);
+      if (pairLen === Infinity) continue;
+      scored.push({ moves: alts[i], score: alts[i].length + pairLen });
+    }
+    scored.sort(function (a, b) { return a.score - b.score; });
+    var seen = {};
+    seen[baseMoves.join(' ')] = 1;
+    for (var j = 0; j < scored.length && plans.length < 24; j++) {
+      var sig = scored[j].moves.join(' ');
+      if (seen[sig]) continue;
+      // Only pay for a full F2L/LL search when the setup is genuinely better.
+      if (scored[j].score > baseScore + 1) continue;
+      seen[sig] = 1;
+      plans.push(scored[j]);
+    }
+    return plans;
+  }
+
+  function evaluateCrossPlan(cube, plan) {
+    var work = cube.clone();
+    var st = [];
+    record(work, plan.moves, STAGE.CROSS,
+      '\u767d\u5341\u5b57 BFS\u5019\u9009 (' + plan.moves.length + ' \u6b65)', st, 'Cross');
+    if (!crossSolved(work)) return null;
+    var f = f2lCandidates(work);
+    if (!f.ok) return null;
+    var best = null;
+    for (var ci = 0; ci < f.cands.length && ci < 12; ci++) {
+      var cand = f.cands[ci];
+      var probeSteps = st.concat(cand.steps);
+      var probeCube = cand.cube.clone();
+      var lr = solveLL(probeCube, probeSteps);
+      if (!lr.ok) {
+        if (!lr.fallback) continue;
+        var o = solveOLL2(probeCube, probeSteps);
+        if (!o.ok) continue;
+        var p2 = solvePLL2(probeCube, probeSteps);
+        if (!p2.ok) continue;
+      }
+      var est = simplifyMoves(probeSteps.map(function (x) { return x.move; })).length;
+      if (!best || est < best.est) best = { est: est, steps: probeSteps, cube: probeCube };
+    }
+    return best;
+  }
+
+  function solveCanonical(cubeState) {
     var cube;
     try {
       cube = prepareInput(cubeState);
@@ -706,34 +817,15 @@
     }
     var crossMoves = LBL._solveCross(cube);
     if (!crossMoves) return fail('\u767d\u5341\u5b57\u72b6\u6001\u4e0d\u5728\u53ef\u8fbe\u8868\u4e2d');
-    record(cube, crossMoves, STAGE.CROSS,
-      '\u767d\u5341\u5b57 BFS \u6700\u4f18 (' + crossMoves.length + ' \u6b65)', steps, 'Cross');
-    if (!crossSolved(cube)) return fail('\u767d\u5341\u5b57\u672a\u5b8c\u6210');
-
-    var f = f2lCandidates(cube);
-    if (!f.ok) return fail(f.reason);
+    var plans = crossPlansFor(cube, crossMoves);
     var pick = null;
-    for (var ci = 0; ci < f.cands.length; ci++) {
-      var cand = f.cands[ci];
-      var probeSteps = cand.steps.slice();
-      var lr = solveLL(cand.cube.clone(), probeSteps);
-      if (!lr.ok) continue;
-      var est = simplifyMoves(probeSteps.map(function (s) { return s.move; })).length;
-      if (!pick || est < pick.est) pick = { est: est, cand: cand };
+    for (var pi = 0; pi < plans.length; pi++) {
+      var ev = evaluateCrossPlan(cube, plans[pi]);
+      if (ev && (!pick || ev.est < pick.est)) pick = ev;
     }
-    if (!pick) pick = { est: 0, cand: f.cands[0] };
-    cube.applySequence(pick.cand.steps.map(function (s) { return s.move; }));
-    for (var fi = 0; fi < pick.cand.steps.length; fi++) steps.push(pick.cand.steps[fi]);
-    if (!allSlotsSolved(cube)) return fail('F2L \\u56db\\u7ec4\\u672a\\u5168\\u90e8\\u5b8c\\u6210');
-
-    var ll = solveLL(cube, steps);
-    if (!ll.ok) {
-      if (!ll.fallback) return fail(ll.reason);
-      var o = solveOLL2(cube, steps);
-      if (!o.ok) return fail(o.reason);
-      var p2 = solvePLL2(cube, steps);
-      if (!p2.ok) return fail(p2.reason);
-    }
+    if (!pick) return fail('F2L \u56db\u7ec4\u672a\u5168\u90e8\u5b8c\u6210');
+    cube = pick.cube;
+    steps = pick.steps;
     if (!cube.isSolved()) return fail('\u6c42\u89e3\u5b8c\u6210\u540e\u9b54\u65b9\u4ecd\u672a\u590d\u539f');
 
     var simple = simplifySteps(steps);
@@ -752,6 +844,53 @@
     } catch (e) {
       return fail('\u6c42\u89e3\u5f02\u5e38\uff1a' + (e && e.message ? e.message : e));
     }
+  }
+
+  // The CFOP engine is written in the classic white-bottom frame (cross on D,
+  // last layer on U).  Public input/output is WCA white-top/green-front, so
+  // rotate into the engine frame and rewrite U<->D, R<->L on the way out.
+  function userFormula(text) {
+    return String(text || '').replace(/(^|[^A-Za-z0-9'])([UDLRFB])(2|')?(?![A-Za-z0-9'])/g,
+      function (all, pre, face, suffix) {
+        return pre + CM.rotateMoveName(face + (suffix || ''), CM.ROT_Z_180);
+      });
+  }
+  function mapResultToUser(res, external) {
+    if (!res.ok || res.solvedAlready) return res;
+    var mapped = res.steps.map(function (st) {
+      return {
+        move: CM.rotateMoveName(st.move, CM.ROT_Z_180),
+        stage: st.stage,
+        formula: userFormula(st.formula),
+        case: st.case || ''
+      };
+    });
+    var simple = simplifySteps(mapped);
+    var moves = simple.map(function (st) { return st.move; });
+    var check = external.clone();
+    check.applySequence(moves);
+    if (!check.isSolved()) return fail('朝向映射后的解法未复原');
+    return {
+      ok: true,
+      moves: moves,
+      steps: simple,
+      stages: groupStages(simple),
+      solvedAlready: false,
+      method: res.method || METHOD
+    };
+  }
+
+  function solve(cubeState) {
+    var external;
+    try { external = prepareInput(cubeState); }
+    catch (e) { return fail('状态载入失败：' + (e && e.message ? e.message : e)); }
+    if (!external) return fail('无法识别的魔方状态输入');
+    if (external.isSolved()) {
+      return { ok:true, moves:[], steps:[], stages:[], solvedAlready:true };
+    }
+    var internal = external.reorient(CM.ROT_Z_180);
+    var res = solveCanonical(internal);
+    return mapResultToUser(res, external);
   }
 
   var CubeSolverCFOP = {

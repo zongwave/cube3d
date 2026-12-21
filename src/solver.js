@@ -204,6 +204,8 @@
       return r * 16 + (obit[v0] | (obit[v1] << 1) | (obit[v2] << 2) | (obit[v3] << 3));
     }
     var visited = new Uint8Array(190080);
+    var dist = new Uint8Array(190080);
+    dist.fill(255);
     var parent = new Int32Array(190080);
     var moveIdx = new Uint8Array(190080);
     var queue = new Int32Array(190080 + 8);
@@ -220,6 +222,7 @@
     parent[startIdx] = -1;
     moveIdx[startIdx] = 255;
     visited[startIdx] = 1;
+    dist[startIdx] = 0;
     for (var head = 0; head < count; head++) {
       var k = queue[head];
       var curIdx = qIndex[head];
@@ -238,6 +241,7 @@
         var ni = rr * 16 + (obit[n0] | (obit[n1] << 1) | (obit[n2] << 2) | (obit[n3] << 3));
         if (!visited[ni]) {
           visited[ni] = 1;
+          dist[ni] = dist[curIdx] + 1;
           queue[count] = n0 | (n1 << 7) | (n2 << 14) | (n3 << 21);
           qIndex[count] = ni;
           parent[ni] = curIdx;
@@ -253,7 +257,7 @@
         return visited[idx] ? idx : undefined;
       }
     };
-    return { map: map, parent: parent, moveIdx: moveIdx, count: count };
+    return { map: map, parent: parent, moveIdx: moveIdx, dist: dist, count: count };
   }
   var CROSS_TABLE = null;
   function ensureCrossTable() {
@@ -270,6 +274,56 @@
       idx = tbl.parent[idx];
     }
     return out;
+  }
+
+  // Enumerate cross solutions up to `extra` moves longer than optimal.
+  // The distance field is exact, so this is still a real cross solve (no
+  // heuristic claims); the caller only uses it to look for a better first
+  // F2L pair / XCross-like setup.
+  function crossCandidates(cube, extra, limit) {
+    var tbl = ensureCrossTable();
+    var startState = crossStateOf(cube);
+    var startIdx = tbl.map.get(crossKey(startState));
+    if (startIdx === undefined) return [];
+    var solvedIdx = tbl.map.get(crossKey(crossStateOf(new CM())));
+    if (solvedIdx === undefined) return [];
+    var opt = tbl.dist[startIdx];
+    if (opt === 255) return [];
+    extra = Math.max(0, extra | 0);
+    limit = Math.max(1, limit | 0);
+    var maxDepth = opt + extra;
+    var out = [], path = [];
+
+    function dfs(state, idx, depth, lastFace, target) {
+      if (out.length >= limit) return;
+      if (idx === solvedIdx) {
+        if (depth === target) out.push(path.slice());
+        return;
+      }
+      if (depth >= target) return;
+      if (tbl.dist[idx] > target - depth) return;
+      for (var mi = 0; mi < MOVE_INFO.length; mi++) {
+        var info = MOVE_INFO[mi];
+        var f = FACE_NAMES.indexOf(info.p.face);
+        if (f === lastFace) continue;
+        if (lastFace >= 3 && f === lastFace - 3) continue;
+        var ns = applyCrossState(state, info);
+        var ni = tbl.map.get(crossKey(ns));
+        if (ni === undefined || tbl.dist[ni] > target - depth - 1) continue;
+        path.push(mi);
+        dfs(ns, ni, depth + 1, f, target);
+        path.pop();
+        if (out.length >= limit) return;
+      }
+    }
+
+    for (var target = opt; target <= maxDepth && out.length < limit; target++) {
+      dfs(startState, startIdx, 0, -1, target);
+    }
+    out.sort(function (a, b) { return a.length - b.length; });
+    return out.map(function (seq) {
+      return seq.map(function (mi) { return ALL_MOVES[mi].name; });
+    });
   }
 
   // ---- first layer corners ----
@@ -611,7 +665,7 @@
     return { ok:false, reason:reason, stage:stage || '', moves:[], steps:[], stages:[] };
   }
 
-  function solve(cubeState) {
+  function solveCanonical(cubeState) {
     var cube;
     try {
       if (cubeState && typeof cubeState.toState === 'function' && typeof cubeState.clone === 'function') {
@@ -663,6 +717,61 @@
     };
   }
 
+  // LBL works in the classic white-bottom frame.  Public input/output uses
+  // the WCA white-top/green-front frame, so rotate by 180 deg around z on the
+  // way in and rewrite U<->D, R<->L on the way out.  F/B and amounts stay put.
+  function userFormula(text) {
+    return String(text || '').replace(/(^|[^A-Za-z0-9'])([UDLRFB])(2|')?(?![A-Za-z0-9'])/g,
+      function (all, pre, face, suffix) {
+        return pre + CM.rotateMoveName(face + (suffix || ''), CM.ROT_Z_180);
+      });
+  }
+  function mapResultToUser(res, external) {
+    if (!res.ok || res.solvedAlready) return res;
+    var steps = res.steps.map(function (st) {
+      return {
+        move: CM.rotateMoveName(st.move, CM.ROT_Z_180),
+        stage: st.stage,
+        formula: userFormula(st.formula)
+      };
+    });
+    var moves = steps.map(function (st) { return st.move; });
+    var check = external.clone();
+    check.applySequence(moves);
+    if (!check.isSolved()) return fail('朝向映射后的解法未复原', '顶层排列(PLL)');
+    return {
+      ok: true,
+      moves: moves,
+      steps: steps,
+      stages: groupStages(steps),
+      solvedAlready: false
+    };
+  }
+
+  function solve(cubeState) {
+    var external;
+    try {
+      if (cubeState && typeof cubeState.toState === 'function' && typeof cubeState.clone === 'function') {
+        external = cubeState.clone();
+      } else if (typeof cubeState === 'string') {
+        external = new CM();
+        external.applySequence(cubeState);
+      } else if (cubeState && Array.isArray(cubeState.cubies)) {
+        external = CM.fromState(cubeState);
+      } else {
+        return fail('无法识别的魔方状态输入');
+      }
+    } catch (e) {
+      return fail('状态载入失败：' + (e && e.message ? e.message : e));
+    }
+    if (external.isSolved()) {
+      return { ok:true, moves:[], steps:[], stages:[], solvedAlready:true };
+    }
+    var internal = external.reorient(CM.ROT_Z_180);
+    var res = solveCanonical(internal);
+    return mapResultToUser(res, external);
+  }
+
   var CubeSolver = {
     solve: solve,
     isSolved: function (cubeState) {
@@ -673,6 +782,7 @@
     },
     _crossTableStates: 190080,
     _solveCross: solveCross, // exported for CFOP; the BFS table is built lazily on first use
+    _crossCandidates: crossCandidates,
     _clearCaches: function () { MACRO_CACHE.cross.clear(); MACRO_CACHE.oll.clear(); MACRO_CACHE.pll.clear(); }
   };
 

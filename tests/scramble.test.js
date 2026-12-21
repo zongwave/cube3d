@@ -144,3 +144,18 @@ test('randomState() hands back a fresh, well-formed, unsolved state', () => {
     assert.equal(axes.size, 3);
   }
 });
+
+test('random-state scrambles keep the WCA white-top green-front centres', () => {
+  const rng = RandomState.mulberry32(20261222);
+  for (let i = 0; i < 10; i++) {
+    const res = RandomState.scramble({ rng });
+    const cube = new CubeModel();
+    cube.applySequence(res.moves);
+    const f = cube.getFacelets();
+    assert.equal(f.U[1][1], 'U');
+    assert.equal(f.F[1][1], 'F');
+    assert.equal(CubeModel.faceColors.U, 'white');
+    assert.equal(CubeModel.faceColors.F, 'green');
+    assert.ok(res.moves.every(m => /^[UDLRFB](2|')?$/.test(m)));
+  }
+});

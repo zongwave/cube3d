@@ -70,3 +70,31 @@ test('Singmaster R turns U face top row toward B', () => {
   assert.equal(f.B[1][0], 'U');
   assert.equal(f.U[1][2], 'F');
 });
+
+test('solved cube uses WCA white-top green-front colours', () => {
+  const c = new CubeModel();
+  assert.equal(CubeModel.faceColors.U, 'white');
+  assert.equal(CubeModel.faceColors.D, 'yellow');
+  assert.equal(CubeModel.faceColors.F, 'green');
+  assert.equal(CubeModel.faceColors.B, 'blue');
+  const f = c.getFacelets();
+  // Sticker identity is still the face token; only the colour map changed.
+  assert.equal(f.U[1][1], 'U');
+  assert.equal(f.F[1][1], 'F');
+  assert.deepEqual(f.U.flat(), Array(9).fill('U'));
+  assert.deepEqual(f.F.flat(), Array(9).fill('F'));
+});
+
+test('reorient adapts to the white-bottom solver frame and rotates moves', () => {
+  const seq = "U R F' L2 D' B";
+  assert.deepEqual(CubeModel.rotateSequence(seq, CubeModel.ROT_Z_180),
+    ['D', 'L', "F'", 'R2', "U'", 'B']);
+  const external = new CubeModel();
+  external.applySequence(seq);
+  const direct = external.reorient(CubeModel.ROT_Z_180);
+  const viaMoves = new CubeModel().reorient(CubeModel.ROT_Z_180);
+  viaMoves.applySequence(CubeModel.rotateSequence(seq, CubeModel.ROT_Z_180));
+  assert.deepEqual(direct.getFacelets(), viaMoves.getFacelets());
+  const roundTrip = direct.reorient(CubeModel.ROT_Z_180);
+  assert.deepEqual(roundTrip.getFacelets(), external.getFacelets());
+});
