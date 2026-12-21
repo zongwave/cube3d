@@ -216,25 +216,36 @@
     return out;
   }
 
-  function solveF2L(cube, steps) {
+  // Every successful F2L order, cheapest first.  The caller picks by
+  // F2L + last-layer total: a slightly longer F2L that leaves a much easier
+  // OLL/PLL wins on the total move count (measured: see .bench_moves.js).
+  function f2lCandidates(cube) {
     var orders = getF2LOrders();
-    var best = null;
-    var lastFail = null;
+    var all = [], lastFail = null;
     for (var oi = 0; oi < orders.length; oi++) {
       var cc = cube.clone();
       var ss = [];
       var res = solveF2LOrder(cc, orders[oi], ss);
       if (!res.ok) { lastFail = res; continue; }
-      if (!best || ss.length < best.steps.length) best = { steps: ss, cube: cc };
+      if (!allSlotsSolved(cc)) continue;
+      all.push({ steps: ss, cube: cc, moves: ss.map(function (s) { return s.move; }).join(' ') });
     }
-    if (!best) return lastFail || { ok: false, reason: 'F2L \u65e0\u89e3' };
-    cube.applySequence(best.steps.map(function (s) { return s.move; }));
-    for (var i = 0; i < best.steps.length; i++) steps.push(best.steps[i]);
-    if (!allSlotsSolved(cube)) return { ok: false, reason: 'F2L \u56db\u7ec4\u672a\u5168\u90e8\u5b8c\u6210' };
-    return { ok: true };
+    if (!all.length) return { ok: false, reason: (lastFail && lastFail.reason) || 'F2L \\u65e0\\u89e3' };
+    all.sort(function (x, y) { return x.steps.length - y.steps.length; });
+    // Keep one candidate per distinct last-layer state (different F2L path,
+    // same OLL/PLL case is worthless) and only states whose F2L is not much
+    // worse than the shortest one.
+    var keep = [], seen = {}, bestLen = all[0].steps.length;
+    for (var i = 0; i < all.length && keep.length < 24; i++) {
+      if (all[i].steps.length > bestLen + 12) break;
+      var sig = llKeyOf(all[i].cube, 'oll') + '/' + llKeyOf(all[i].cube, 'pll');
+      if (seen[sig]) continue;
+      seen[sig] = 1;
+      keep.push(all[i]);
+    }
+    return { ok: true, cands: keep };
   }
 
-  // ---------------------------------------------------------------------
   // OLL / PLL key extraction
   // ---------------------------------------------------------------------
   var U_EDGE_POS = [[0, 1, 1], [1, 1, 0], [0, 1, -1], [-1, 1, 0]];
@@ -387,6 +398,176 @@
     return 'U' + (side === 'a' ? 'a' : 'b') + '(\u4e09\u68f1\u5faa\u73af)';
   }
 
+  // ---------------------------------------------------------------------
+  // One-look OLL / PLL.
+  //
+  // The tables below were generated offline (tools/gen_ll_tables.js) by a
+  // Dijkstra search over the legal last-layer state spaces (216 orientation
+  // patterns, 288 permutations) with a pool of verified last-layer "atoms"
+  // (the old 2-look algs, their inverses/U-conjugates and a set of standard
+  // speedcubing algs).  Each entry is the shortest alg found *for that exact
+  // case*, already including its AUF, and is re-verified at solve time before
+  // it is used (a table bug can never corrupt a solve: we fall back to the
+  // 2-look path instead).
+  //
+  // Two extra moves are saved on top of that by choosing, for every last-layer
+  // step, which of the 4 AUF rotations to use (the 4 rotations lead to 4
+  // different, equally valid table algs) so the AUF can merge with the move
+  // that came before it.  OLL and PLL are picked jointly.
+  // ---------------------------------------------------------------------
+  // <<<LL1_START>>>
+  var LL1 = {
+    oll: {"10010000":"U B' R' U' R U B F U R U' R' F'","10010011":"U' R U B' U' R' U R B R'","10010022":"U F U R U' R' F'","10010102":"B' U' R' U R B U2 R U R' U R U2 R'","10010110":"U R U R' U R U2 R' F R U R' U' F'","10010121":"F R U R' U' F' U F U R U' R' F'","10010201":"U2 R' U' R U' R' U2 R U' F R U R' U' F'","10010212":"U' F R U R' U' F' U B' R' U' R U B","10010220":"B' R' U' R U B U2 R U R' U' R' F R F'","10011001":"B' U' R' U R B U'","10011012":"F U R U' R' F' U F U R U' R' F'","10011020":"U F R' F' R U R U' R'","10011100":"B' U' R' U R B U' F R' F' L F R F' L'","10011111":"B' R' U' R U B R U R' U' R' F R F'","10011122":"U B' U' R' U R B F U R U' R' F'","10011202":"R U2 R' U' R U' R' U B' R' U' R U B","10011210":"B' U' R' U R B U2 R U2 R' U' R U' R'","10011221":"F U R U' R' F' B' U' R' U R B U'","10012002":"U2 R' U' F U R U' R' F' R","10012010":"B' U' R' U R B U' R U2 R' U' R U' R'","10012021":"U' F R U R' U' F' U' F R U R' U' F'","10012101":"U2 B' R' U' R U B U' F R U R' U' F'","10012112":"B' R' U' R U R' U' R U B","10012120":"U F U R U' R' F' U' R U R' U R U2 R'","10012200":"U R' U2 R U R' U R U B' R' U' R U B","10012211":"U F R U R' U' R U R' U' F'","10012222":"R' U2 R2 U R2 U R2 U2 R' F U R U' R' F'","10100000":"F U R U' R' F' U2 F U R U' R' F'","10100011":"U' R U R' U' R' F R F'","10100022":"U' F R U R' U' F'","10100102":"U' R B' R' U' R U B U' R'","10100110":"R' U2 R U R' U R U' F U R U' R' F'","10100121":"U2 B' U' R' U R B U' F U R U' R' F'","10100201":"U R B' R' U' R U B U' R'","10100212":"U B' U' R' U R B U F U R U' R' F'","10100220":"U' F R U R' U' R' F' L F R F' L'","10101001":"U R' U' R U' R' U2 R U2 F U R U' R' F'","10101012":"F U R U' R' F' U B' U' R' U R B","10101020":"U' R' F R U R' U' F' U R","10101100":"U R U R' U' R' F R F'","10101111":"R U2 R2 U' R U' R' U2 F R F'","10101122":"U F U R U' R' U R U' R' F'","10101202":"U' F R U R' U' F' R U2 R' U' R U' R'","10101210":"U2 F U R U' R' F' U B' U' R' U R B","10101221":"R U R' U R U' B U' B' R'","10102002":"U B' R' U' R U B F R' F' L F R F' L'","10102010":"U R' F R U R' U' F' U R","10102021":"U B' R' U' R U B U R U R' U R U2 R'","10102101":"B' U' R' U R B U' F U R U' R' F'","10102112":"R B U B' U R' U' R U' R'","10102120":"U' F U R U' R' F' U' B' U' R' U R B U'","10102200":"U B' R' U' R U B","10102211":"U' F U R U' R' U R U' R' F'","10102222":"R U2 R2 U' R2 U' R2 U2 R F U R U' R' F'","11000000":"U B' R' U' R U B U2 F R U R' U' F'","11000011":"U' R' U' F U R U' R' F' R","11000022":"U B' U' R' U R B","11000102":"U2 F R' F' R U R U' R'","11000110":"U2 F U R U' R' F'","11000121":"F R U R' U' F' U' F R U R' U' F'","11000201":"R' F R U R' U' F' U R F R U R' U' F'","11000212":"U' F R U R' U' F' U' F U R U' R' F'","11000220":"R U B' U' R' U R B R'","11001001":"U R' U' R U' R' U2 R F R U R' U' F'","11001012":"U R U2 R' U' R U' R' U B' R' U' R U B","11001020":"R U2 R' U' R U' R' B' U' R' U R B U'","11001100":"R' F R' B2 R F' R' B2 R2 U2 F U R U' R' F'","11001111":"U2 F R U R' U' F' R U R' U' R' F R F'","11001122":"U F U R U' R' F' B' U' R' U R B U'","11001202":"U B' U' R' U R B U R' U' R U' R' U2 R","11001210":"F R U R' U' F' U B' R' U' R U B","11001221":"U2 F R U R' U' R U R' U' F'","11002002":"U B' U' R' U R B F' L F R' F' L' F R","11002010":"R U R' U R U2 R' U B' R' U' R U B","11002021":"U' B' R' U' R U B U' F R U R' U' F'","11002101":"U2 F U R U' R' F' U' R U R' U R U2 R'","11002112":"B' R' U' R U B U2 F U R U' R' F'","11002120":"U F R U R' U' F' U F U R U' R' F'","11002200":"U2 R U R' U R U2 R' F R U R' U' F'","11002211":"U B' R' U' R U B F R U R' U' F'","11002222":"U B' R' U' R U B R U R' U' R' F R F'","11110011":"U' L F R' F' L' F R F'","11110022":"R2 D' R U2 R' D R U2 R","11110102":"U2 F R' F' L F R F' L'","11110110":"U R2 D' R U2 R' D R U2 R","11110121":"U R U R' U R U2 R'","11110201":"F R' F' L F R F' L'","11110212":"U' R U2 R' U' R U' R'","11110220":"L F R' F' L' F R F'","11111001":"U R2 D R' U2 R D' R' U2 R'","11111012":"U R' U' R U' R' U2 R","11111020":"R' U2 R' D' R U2 R' D R2","11111100":"U L F R' F' L' F R F'","11111111":"R U R' U R U' R' U R U2 R'","11111122":"U' R' U2 R2 U R2 U R2 U2 R'","11111202":"R' U' R U' R' U2 R U'","11111210":"R U2 R' U' R U' R'","11111221":"U2 R' U2 R2 U R2 U R2 U2 R'","11112002":"R' F' L F R F' L' F","11112010":"F' L F R' F' L' F R","11112021":"R U R' U R U2 R'","11112101":"U' R U R' U R U2 R'","11112112":"R' U2 R2 U R2 U R2 U2 R'","11112120":"U R' U2 R U R' U R","11112200":"R2 D R' U2 R D' R' U2 R'","11112211":"U R U2 R2 U' R2 U' R2 U2 R","11112222":"R U2 R' U' R U R' U' R U' R'","00000000":"R' U' F U R U' R' F' R U' R B' R' U' R U B U' R'","00000011":"F R' F' R U R U' R' U' F R U R' U' F'","00000022":"U2 F R' F' R U R U' R' U B' R' U' R U B","00000102":"U B' U' R' U R B U' R U R' U' R' F R F'","00000110":"R' F R U R' U' F' U R U F U R U' R' F'","00000121":"F R U R' U' F' U B' U' R' U R B","00000201":"F U R U' R' F' U R U R' U' R' F R F'","00000212":"U' B' R' U' R U B U' F U R U' R' F'","00000220":"R U R' U R U' B U' B' R' F R U R' U' F'","00001001":"U F R' F' R U R U' R' U B' R' U' R U B","00001012":"B' U' R' U R B U' F R U R' U' F'","00001020":"B' U' R' U R B U' R U R' U' R' F R F'","00001100":"F U R U' R' F' U R' F R U R' U' F' U R","00001111":"R U2 R2 F R F' U2 R' F R F'","00001122":"U F R' F' R U2 F R' F' R2 U2 R'","00001202":"U B' R' U' R U B U' F U R U' R' F'","00001210":"B' R' U' R U B U' F U R U' R' F'","00001221":"F R' F' R U2 F R' F' R2 U2 R'","00002002":"U' F R' F' R U R U' R' U' F R U R' U' F'","00002010":"U2 B' U' R' U R B U' R U R' U' R' F R F'","00002021":"U B' U' R' U R B U F R U R' U' F'","00002101":"F U R U' R' F' U B' R' U' R U B","00002112":"U2 F R' F' R U2 F R' F' R2 U2 R'","00002120":"U F R U R' U' F' U B' U' R' U R B","00002200":"F R' F' R U R U' R' U B' R' U' R U B","00002211":"U' F R' F' R U2 F R' F' R2 U2 R'","00002222":"U R U2 R2 F R F' U2 R' F R F'","00110000":"F R U R' U' F' U2 F R U R' U' F'","00110011":"F U R U' R' F' U' F' L F R' F' L' F R","00110022":"R U R' U R U2 R' F R U R' U' F'","00110102":"F U R U' R' F' U R' U2 R U R' U R","00110110":"R' U2 R U R' U R U F R U R' U' F'","00110121":"F U R U' R' F' U' R U R' U R U2 R'","00110201":"F R' F' R U R U' R'","00110212":"R U R' U' R' F R2 U R' U' F'","00110220":"F R U R' U' F' U2 R U R' U' R' F R F'","00111001":"F U R U' R' F'","00111012":"U2 F R U R' U' F' U B' R' U' R U B","00111020":"U R' U2 R U R' U R F U R U' R' F'","00111100":"U R' U' F U R U' R' F' R","00111111":"F R U R' U' F' R U R' U' R' F R F'","00111122":"F U R U' R' F' R U R' U R U2 R'","00111202":"R U2 R' U' R U' R' U' F U R U' R' F'","00111210":"B' R' U' R U B U' B' U' R' U R B U'","00111221":"R' U' R U' R' U2 R U' F U R U' R' F'","00112002":"U2 R U B' U' R' U R B R'","00112010":"F U R U' R' F' U' R U2 R' U' R U' R'","00112021":"U R U R' U R U2 R' F U R U' R' F'","00112101":"R U R' U R U2 R' U2 F R U R' U' F'","00112112":"F R U R' U' R U R' U' F'","00112120":"U B' R' U' R U B U' F R U R' U' F'","00112200":"U' B' U' R' U R B U'","00112211":"F U R U' R' F' R' U' R U' R' U2 R U'","00112222":"R U2 R2 U' R2 U' R2 U2 R B' U' R' U R B U'","01010000":"U' F U R U' R' F' U2 F U R U' R' F'","01010011":"F R U R' U' F' R' U2 R' D' R U2 R' D R2","01010022":"F R U R' U' F' U R' U' R U' R' U2 R","01010102":"R' F R U R' U' F' U R","01010110":"F R U R' U' F'","01010121":"R2 D' R U2 R' D R U2 R F R U R' U' F'","01010201":"U2 R' F R U R' U' F' U R","01010212":"U R' U' R U' R' U2 R F U R U' R' F'","01010220":"R U R' U' R' F R F'","01011001":"U2 F R U R' U' F'","01011012":"F R U R' U' F' R U2 R' U' R U' R'","01011020":"U2 R B' R' U' R U B U' R'","01011100":"F R U R' U' R' F' L F R F' L'","01011111":"F R U R' U' F' L F R' F' L' F R F'","01011122":"U R U R' U R U' B U' B' R'","01011202":"U' F U R U' R' F' U B' U' R' U R B","01011210":"U2 F R U R' U' F' R U2 R' U' R U' R'","01011221":"F U R U' R' U R U' R' F'","01012002":"U2 R U R' U' R' F R F'","01012010":"R B' R' U' R U B U' R'","01012021":"U B' U' R' U R B U' F U R U' R' F'","01012101":"F U R U' R' F' U' B' U' R' U R B U'","01012112":"U2 F U R U' R' U R U' R' F'","01012120":"U' B' U' R' U R B U' F U R U' R' F'","01012200":"B' R' U' R U B U' R U R' U R U2 R'","01012211":"U' R U R' U R U' B U' B' R'","01012222":"U' R U2 R2 U' R U' R' U2 F R F'","01100000":"U B' U' R' U R B U2 F U R U' R' F'","01100011":"U2 B' U' R' U R B U' F R' F' L F R F' L'","01100022":"U2 R' U' R U' R' U2 R F R U R' U' F'","01100102":"R' U' R U' R' U2 R U' F R U R' U' F'","01100110":"U2 B' U' R' U R B U'","01100121":"B' R' U' R U B U' F R U R' U' F'","01100201":"R' U2 R U R' U R F U R U' R' F'","01100212":"U B' U' R' U R B U B' U' R' U R B","01100220":"R' U' F U R U' R' F' R","01101001":"U' R U R' U R U2 R' F R U R' U' F'","01101012":"U' R U R' U' R' F R2 U R' U' F'","01101020":"R U2 R' U' R U' R' U2 F R U R' U' F'","01101100":"U R U B' U' R' U R B R'","01101111":"F R U R' U' F' R' U' F U R U' R' F' R","01101122":"U' F R U R' U' R U R' U' F'","01101202":"U F R U R' U' F' U B' R' U' R U B","01101210":"F R U R' U' F' U' F U R U' R' F'","01101221":"U' F U R U' R' F' R U R' U R U2 R'","01102002":"F U R U' R' F' R' U' F U R U' R' F' R","01102010":"U' F R' F' R U R U' R'","01102021":"U' F U R U' R' F' U' R U R' U R U2 R'","01102101":"F U R U' R' F' U' F U R U' R' F'","01102112":"U R' U2 R U R' U R F R U R' U' F'","01102120":"U F R U R' U' F' U' F R U R' U' F'","01102200":"U' F U R U' R' F'","01102211":"R U2 R' U' R U' R' F R U R' U' F'","01102222":"U' F R U R' U' F' R U R' U' R' F R F'"},
+    pll: {"10230132":"U' R2 F R U R U' R' F' R U2 R' U2 R U2","10230213":"R U2 R D R' U R D' R' U' R' U R U R' U","10230321":"U' R' U' R U' R' U R U R2 F' R U R U' R' F U R U","10231023":"U' L' R' U2 R U R' U2 L U' R U2","10231230":"R' F R' B2 R F' R' B2 R2 U'","10231302":"U' D' R U R' D U' R2 U' R U' R' U R' U R2 U","10232031":"U' R2 U' R U' R U R' U R2 U D' R U' R' D U","10232103":"U' F R U' R' U R U R2 F' R U R U' R' U","10232310":"U' R2 U R' U R' U' R U' R2 U' D R' U R D' U","10233012":"U R2 B2 R F R' B2 R F' R","10233120":"R U R2 F' R U R U' R' F R U' R' U","10233201":"U' D R' U' R D' U R2 U R' U R U' R U' R2 U","10320123":"U' R' F R' B2 R F' R' B2 R2 U R' F R' B2 R F' R' B2 R2","10320231":"U2 R2 D' R2 U R2 D U' R D' R D R' U R U' R U","10320312":"U' R2 D' R2 U R2 D U' R D' R D R' U R U' R U2","10321032":"U' R' U L' U2 R U' L R' U L' U2 R U' L U'","10321203":"F U F' R2 F U' F' U' R2 U R2 U R2 U'","10321320":"R2 D' R2 U R2 D U' R D' R D R' U R U' R U'","10322013":"U R2 U' R2 U' R2 U F U F' R2 F U' F'","10322130":"U2 R2 U' R2 U' R2 U F U F' R2 F U' F' U","10322301":"R2 B2 R F R' B2 R F' R U2 R' F R' B2 R F' R' B2 R2","10323021":"U R2 D' R2 U R2 D U' R D' R D R' U R U' R","10323102":"U' R2 U' R2 U' R2 U F U F' R2 F U' F' U2","10323210":"R U R' U2 R U R2 F' R U R U' R' F R U' R' U' R U' R' U","12030123":"U2 R' F R' B2 R F' R' B2 R2 U2","12030231":"U R2 U' R U' R U R' U R2 U D' R U' R' D","12030312":"R' U2 R U2 R' F R U R' U' R' F' R2","12031032":"U F R U' R' U R U R2 F' R U R U' R'","12031203":"U D R' U' R D' U R2 U R' U R U' R U' R2","12031320":"U D' R U R' D U' R2 U' R U' R' U R' U R2","12032013":"U2 R U2 R D R' U R D' R' U' R' U R U R'","12032130":"U R2 U R' U R' U' R U' R2 U' D R' U R D'","12032301":"U' R2 B2 R F R' B2 R F' R U'","12033021":"R' U L' U2 R U' R' U2 R L","12033102":"U2 R U R2 F' R U R U' R' F R U' R'","12033210":"U R' U' R U' R' U R U R2 F' R U R U' R' F U R","12300132":"B U' B U B U B U' B' U' B2 U","12300213":"R U' R U R U R U' R' U' R2 U","12300321":"R' U R' U' R' U' R' U R U R' U' R U R U R U' R' U' R2 U","12301023":"F U' F U F U F U' F' U' F2 U","12301230":"R2 U2 R U2 R2 U2 R2 U2 R U2 R2 U","12301302":"B2 U B U B' U' B' U' B' U B' U","12302031":"F2 U F U F' U' F' U' F' U F' U","12302103":"R' U R' U' R' U' R' U R U R2 F2 U F U F' U' F' U' F' U F' U","12302310":"R2 U R U R' U' R' U' R' U R' U","12303012":"U","12303120":"R2 U' R' U' R U R U R U' R U","12303201":"R' U R' U' R' U' R' U R U R2 U","13020132":"R2 U' R U' R U R' U R2 U D' R U' R' D U2","13020213":"D R' U' R D' U R2 U R' U R U' R U' R2 U2","13020321":"R' U' R U' R' U R U R2 F' R U R U' R' F U R U2","13021023":"D' R U R' D U' R2 U' R U' R' U R' U R2 U2","13021230":"U2 R2 B2 R F R' B2 R F' R U","13021302":"R2 F R U R U' R' F' R U2 R' U2 R U'","13022031":"L' R' U2 R U R' U2 L U' R U'","13022103":"F R U' R' U R U R2 F' R U R U' R' U2","13022310":"R U' R' U' R U R D R' U' R D' R' U2 R' U","13023012":"U R' F R' B2 R F' R' B2 R2","13023120":"R2 U R' U R' U' R U' R2 U' D R' U R D' U2","13023201":"R U R' F' R U R' U' R' F R2 U' R' U","13200123":"U' R' F R' B2 R F' R' B2 R2 U","13200231":"U2 D R' U' R D' U R2 U R' U R U' R U' R2 U'","13200312":"U2 R U' R' U' R U R D R' U' R D' R' U2 R' U2","13201032":"U2 R' U' R U' R' U R U R2 F' R U R U' R' F U R U'","13201203":"U2 D' R U R' D U' R2 U' R U' R' U R' U R2 U'","13201320":"U2 R2 U R' U R' U' R U' R2 U' D R' U R D' U'","13202013":"U2 L' R' U2 R U R' U2 L U' R","13202130":"U2 R2 U' R U' R U R' U R2 U D' R U' R' D U'","13202301":"R2 B2 R F R' B2 R F' R U2","13203021":"U2 R U R' F' R U R' U' R' F R2 U' R' U2","13203102":"U2 R2 F R U R U' R' F' R U2 R' U2 R","13203210":"U2 F R U' R' U R U R2 F' R U R U' R' U'","20130123":"U2 R2 B2 R F R' B2 R F' R U2","20130231":"R2 F R U R U' R' F' R U2 R' U2 R","20130312":"D' R U R' D U' R2 U' R U' R' U R' U R2 U'","20131032":"F R U' R' U R U R2 F' R U R U' R' U'","20131203":"R U' R' U' R U R D R' U' R D' R' U2 R' U2","20131320":"L' R' U2 R U R' U2 L U' R","20132013":"R2 U R' U R' U' R U' R2 U' D R' U R D' U'","20132130":"R U R' F' R U R' U' R' F R2 U' R' U2","20132301":"U R' F R' B2 R F' R' B2 R2 U","20133021":"R2 U' R U' R U R' U R2 U D' R U' R' D U'","20133102":"D R' U' R D' U R2 U R' U R U' R U' R2 U'","20133210":"R' U' R U' R' U R U R2 F' R U R U' R' F U R U'","20310132":"U2 D' R U R' D U' R2 U' R U' R' U R' U R2","20310213":"U2 R2 U R' U R' U' R U' R2 U' D R' U R D'","20310321":"U2 R' U' R U' R' U R U R2 F' R U R U' R' F U R","20311023":"U2 R2 U' R U' R U R' U R2 U D' R U' R' D","20311230":"R2 B2 R F R' B2 R F' R U'","20311302":"U R' U L' U2 R U' R' U2 R L","20312031":"U R' U2 R U2 R' F R U R' U' R' F' R2","20312103":"U2 F R U' R' U R U R2 F' R U R U' R'","20312310":"U' R U R2 F' R U R U' R' F R U' R'","20313012":"U' R' F R' B2 R F' R' B2 R2 U2","20313120":"U2 D R' U' R D' U R2 U R' U R U' R U' R2","20313201":"U' R U2 R D R' U R D' R' U' R' U R U R'","21030132":"F U F' R2 F U' F' U' R2 U R2 U R2","21030213":"R2 D' R2 U R2 D U' R D' R D R' U R U' R","21030321":"U' R' U L' U2 R U' L R' U L' U2 R U' L","21031023":"U2 R2 U' R2 U' R2 U F U F' R2 F U' F' U2","21031230":"U2 R' F R' B2 R F' R' B2 R2 U R' F R' B2 R F' R' B2 R2","21031302":"U R2 U' R2 U' R2 U F U F' R2 F U' F' U","21032031":"U' R2 U' R2 U' R2 U F U F' R2 F U' F' U'","21032103":"R U R' U2 R U R2 F' R U R U' R' F R U' R' U' R U' R' U2","21032310":"U R2 D' R2 U R2 D U' R D' R D R' U R U' R U","21033012":"U' R2 B2 R F R' B2 R F' R U2 R' F R' B2 R F' R' B2 R2","21033120":"U2 R2 D' R2 U R2 D U' R D' R D R' U R U' R U2","21033201":"U' R2 D' R2 U R2 D U' R D' R D R' U R U' R U'","21300123":"R' F R' B2 R F' R' B2 R2","21300231":"U' D' R U R' D U' R2 U' R U' R' U R' U R2 U2","21300312":"U' L' R' U2 R U R' U2 L U' R U'","21301032":"U' F R U' R' U R U R2 F' R U R U' R' U2","21301203":"U' R2 U R' U R' U' R U' R2 U' D R' U R D' U2","21301320":"U' R2 U' R U' R U R' U R2 U D' R U' R' D U2","21302013":"R U R2 F' R U R U' R' F R U' R' U2","21302130":"U' D R' U' R D' U R2 U R' U R U' R U' R2 U2","21302301":"U R2 B2 R F R' B2 R F' R U","21303021":"U' R2 F R U R U' R' F' R U2 R' U2 R U'","21303102":"R U2 R D R' U R D' R' U' R' U R U R' U2","21303210":"U' R' U' R U' R' U R U R2 F' R U R U' R' F U R U2","23010123":"R2 U2 R U2 R2 U2 R2 U2 R U2 R2 U2","23010231":"B2 U B U B' U' B' U' B' U B' U2","23010312":"F U' F U F U F U' F' U' F2 U2","23011032":"R' U R' U' R' U' R' U R U R2 F2 U F U F' U' F' U' F' U F' U2","23011203":"R2 U R U R' U' R' U' R' U R' U2","23011320":"F2 U F U F' U' F' U' F' U F' U2","23012013":"R2 U' R' U' R U R U R U' R U2","23012130":"R' U R' U' R' U' R' U R U R2 U2","23012301":"U2","23013021":"B U' B U B U B U' B' U' B2 U2","23013102":"R U' R U R U R U' R' U' R2 U2","23013210":"R' U R' U' R' U' R' U R U R' U' R U R U R U' R' U' R2 U2","23100132":"U D R' U' R D' U R2 U R' U R U' R U' R2 U","23100213":"U D' R U R' D U' R2 U' R U' R' U R' U R2 U","23100321":"U F R U' R' U R U R2 F' R U R U' R' U","23101023":"U R2 U R' U R' U' R U' R2 U' D R' U R D' U","23101230":"U' R2 B2 R F R' B2 R F' R","23101302":"U R U' R' U' R U R D R' U' R D' R' U2 R'","23102031":"U R U R' F' R U R' U' R' F R2 U' R'","23102103":"U R' U' R U' R' U R U R2 F' R U R U' R' F U R U","23102310":"R' U L' U2 R U' R' U2 R L U","23103012":"U2 R' F R' B2 R F' R' B2 R2 U'","23103120":"U R2 U' R U' R U R' U R2 U D' R U' R' D U","23103201":"R' U2 R U2 R' F R U R' U' R' F' R2 U","30120132":"R2 U R U R' U' R' U' R' U R' U'","30120213":"F2 U F U F' U' F' U' F' U F' U'","30120321":"R' U R' U' R' U' R' U R U R2 F2 U F U F' U' F' U' F' U F' U'","30121023":"R' U R' U' R' U' R' U R U R2 U'","30121230":"U'","30121302":"R2 U' R' U' R U R U R U' R U'","30122031":"R U' R U R U R U' R' U' R2 U'","30122103":"R' U R' U' R' U' R' U R U R' U' R U R U R U' R' U' R2 U'","30122310":"B U' B U B U B U' B' U' B2 U'","30123012":"R2 U2 R U2 R2 U2 R2 U2 R U2 R2 U'","30123120":"B2 U B U B' U' B' U' B' U B' U'","30123201":"F U' F U F U F U' F' U' F2 U'","30210123":"U' R2 B2 R F R' B2 R F' R U","30210231":"U R U' R' U' R U R D R' U' R D' R' U2 R' U","30210312":"U R2 U R' U R' U' R U' R2 U' D R' U R D' U2","30211032":"U R' U' R U' R' U R U R2 F' R U R U' R' F U R U2","30211203":"R' U L' U2 R U' R' U2 R L U2","30211320":"U R U R' F' R U R' U' R' F R2 U' R' U","30212013":"U R2 U' R U' R U R' U R2 U D' R U' R' D U2","30212130":"R' U2 R U2 R' F R U R' U' R' F' R2 U2","30212301":"U2 R' F R' B2 R F' R' B2 R2","30213021":"U D R' U' R D' U R2 U R' U R U' R U' R2 U2","30213102":"U D' R U R' D U' R2 U' R U' R' U R' U R2 U2","30213210":"U F R U' R' U R U R2 F' R U R U' R' U2","31020123":"R2 B2 R F R' B2 R F' R","31020231":"U2 L' R' U2 R U R' U2 L U' R U2","31020312":"U2 R2 U' R U' R U R' U R2 U D' R U' R' D U","31021032":"U2 F R U' R' U R U R2 F' R U R U' R' U","31021203":"U2 R U R' F' R U R' U' R' F R2 U' R'","31021320":"U2 R2 F R U R U' R' F' R U2 R' U2 R U2","31022013":"U2 D R' U' R D' U R2 U R' U R U' R U' R2 U","31022130":"U2 R U' R' U' R U R D R' U' R D' R' U2 R'","31022301":"U' R' F R' B2 R F' R' B2 R2 U'","31023021":"U2 D' R U R' D U' R2 U' R U' R' U R' U R2 U","31023102":"U2 R2 U R' U R' U' R U' R2 U' D R' U R D' U","31023210":"U2 R' U' R U' R' U R U R2 F' R U R U' R' F U R U","31200132":"R U' R' U' R U R D R' U' R D' R' U2 R' U'","31200213":"L' R' U2 R U R' U2 L U' R U","31200321":"F R U' R' U R U R2 F' R U R U' R'","31201023":"R U R' F' R U R' U' R' F R2 U' R' U'","31201230":"U R' F R' B2 R F' R' B2 R2 U2","31201302":"R2 U R' U R' U' R U' R2 U' D R' U R D'","31202031":"D R' U' R D' U R2 U R' U R U' R U' R2","31202103":"R' U' R U' R' U R U R2 F' R U R U' R' F U R","31202310":"R2 U' R U' R U R' U R2 U D' R U' R' D","31203012":"U2 R2 B2 R F R' B2 R F' R U'","31203120":"R2 F R U R U' R' F' R U2 R' U2 R U","31203201":"D' R U R' D U' R2 U' R U' R' U R' U R2","32010132":"U' R2 U R' U R' U' R U' R2 U' D R' U R D' U'","32010213":"U' R2 U' R U' R U R' U R2 U D' R U' R' D U'","32010321":"U' F R U' R' U R U R2 F' R U R U' R' U'","32011023":"U' D R' U' R D' U R2 U R' U R U' R U' R2 U'","32011230":"U R2 B2 R F R' B2 R F' R U2","32011302":"R U R2 F' R U R U' R' F R U' R' U'","32012031":"R U2 R D R' U R D' R' U' R' U R U R' U'","32012103":"U' R' U' R U' R' U R U R2 F' R U R U' R' F U R U'","32012310":"U' R2 F R U R U' R' F' R U2 R' U2 R","32013012":"R' F R' B2 R F' R' B2 R2 U","32013120":"U' D' R U R' D U' R2 U' R U' R' U R' U R2 U'","32013201":"U' L' R' U2 R U R' U2 L U' R","32100123":"U2 R2 B2 R F R' B2 R F' R U2 R' F R' B2 R F' R' B2 R2","32100231":"U R2 U' R2 U' R2 U F U F' R2 F U' F' U2","32100312":"U2 R2 U' R2 U' R2 U F U F' R2 F U' F' U'","32101032":"R U R' U2 R U R2 F' R U R U' R' F R U' R' U' R U' R' U'","32101203":"U R2 D' R2 U R2 D U' R D' R D R' U R U' R U2","32101320":"U' R2 U' R2 U' R2 U F U F' R2 F U' F'","32102013":"U2 R2 D' R2 U R2 D U' R D' R D R' U R U' R U'","32102130":"U' R2 D' R2 U R2 D U' R D' R D R' U R U' R","32102301":"R' F R' B2 R F' R' B2 R2 U2 R2 B2 R F R' B2 R F' R","32103021":"F U F' R2 F U' F' U' R2 U R2 U R2 U","32103102":"R2 D' R2 U R2 D U' R D' R D R' U R U' R U","32103210":"U' R' U L' U2 R U' L R' U L' U2 R U' L U","01230231":"R2 U' R' U' R U R U R U' R","01230312":"R' U R' U' R' U' R' U R U R2","01231032":"R' U R' U' R' U' R' U R U R' U' R U R U R U' R' U' R2","01231203":"B U' B U B U B U' B' U' B2","01231320":"R U' R U R U R U' R' U' R2","01232013":"B2 U B U B' U' B' U' B' U B'","01232130":"F U' F U F U F U' F' U' F2","01232301":"R2 U2 R U2 R2 U2 R2 U2 R U2 R2","01233021":"R2 U R U R' U' R' U' R' U R'","01233102":"F2 U F U F' U' F' U' F' U F'","01233210":"R' U R' U' R' U' R' U R U R2 F2 U F U F' U' F' U' F' U F'","01320132":"R' U L' U2 R U' R' U2 R L U'","01320213":"U R U R' F' R U R' U' R' F R2 U' R' U2","01320321":"U R' U' R U' R' U R U R2 F' R U R U' R' F U R U'","01321023":"R' U2 R U2 R' F R U R' U' R' F' R2 U'","01321230":"U2 R' F R' B2 R F' R' B2 R2 U","01321302":"U R2 U' R U' R U R' U R2 U D' R U' R' D U'","01322031":"U D' R U R' D U' R2 U' R U' R' U R' U R2 U'","01322103":"U F R U' R' U R U R2 F' R U R U' R' U'","01322310":"U D R' U' R D' U R2 U R' U R U' R U' R2 U'","01323012":"U' R2 B2 R F R' B2 R F' R U2","01323120":"U R U' R' U' R U R D R' U' R D' R' U2 R' U2","01323201":"U R2 U R' U R' U' R U' R2 U' D R' U R D' U'","02130132":"U2 R U R' F' R U R' U' R' F R2 U' R' U","02130213":"U2 R2 F R U R U' R' F' R U2 R' U2 R U'","02130321":"U2 F R U' R' U R U R2 F' R U R U' R' U2","02131023":"U2 R U' R' U' R U R D R' U' R D' R' U2 R' U","02131230":"U' R' F R' B2 R F' R' B2 R2","02131302":"U2 D R' U' R D' U R2 U R' U R U' R U' R2 U2","02132031":"U2 R2 U R' U R' U' R U' R2 U' D R' U R D' U2","02132103":"U2 R' U' R U' R' U R U R2 F' R U R U' R' F U R U2","02132310":"U2 D' R U R' D U' R2 U' R U' R' U R' U R2 U2","02133012":"R2 B2 R F R' B2 R F' R U","02133120":"U2 L' R' U2 R U R' U2 L U' R U'","02133201":"U2 R2 U' R U' R U R' U R2 U D' R U' R' D U2","02310123":"U R' F R' B2 R F' R' B2 R2 U'","02310231":"R2 U R' U R' U' R U' R2 U' D R' U R D' U","02310312":"R U R' F' R U R' U' R' F R2 U' R'","02311032":"R' U' R U' R' U R U R2 F' R U R U' R' F U R U","02311203":"R2 U' R U' R U R' U R2 U D' R U' R' D U","02311320":"D R' U' R D' U R2 U R' U R U' R U' R2 U","02312013":"R2 F R U R U' R' F' R U2 R' U2 R U2","02312130":"D' R U R' D U' R2 U' R U' R' U R' U R2 U","02312301":"U2 R2 B2 R F R' B2 R F' R","02313021":"R U' R' U' R U R D R' U' R D' R' U2 R'","02313102":"L' R' U2 R U R' U2 L U' R U2","02313210":"F R U' R' U R U R2 F' R U R U' R' U","03120123":"U R2 B2 R F R' B2 R F' R U'","03120231":"R U R2 F' R U R U' R' F R U' R'","03120312":"U' D R' U' R D' U R2 U R' U R U' R U' R2","03121032":"U' R' U' R U' R' U R U R2 F' R U R U' R' F U R","03121203":"U2 R' U2 R U2 R' F R U R' U' R' F' R2","03121320":"R U2 R D R' U R D' R' U' R' U R U R'","03122013":"U' D' R U R' D U' R2 U' R U' R' U R' U R2","03122130":"U2 R' U L' U2 R U' R' U2 R L","03122301":"R' F R' B2 R F' R' B2 R2 U2","03123021":"U' R2 U R' U R' U' R U' R2 U' D R' U R D'","03123102":"U' R2 U' R U' R U R' U R2 U D' R U' R' D","03123210":"U' F R U' R' U R U R2 F' R U R U' R'","03210132":"U R2 D' R2 U R2 D U' R D' R D R' U R U' R U'","03210213":"U' R2 U' R2 U' R2 U F U F' R2 F U' F' U","03210321":"R U R' U2 R U R2 F' R U R U' R' F R U' R' U' R U' R'","03211023":"U' R2 D' R2 U R2 D U' R D' R D R' U R U' R U","03211230":"R2 B2 R F R' B2 R F' R U' R2 B2 R F R' B2 R F' R","03211302":"U2 R2 D' R2 U R2 D U' R D' R D R' U R U' R","03212031":"R2 D' R2 U R2 D U' R D' R D R' U R U' R U2","03212103":"U' R' U L' U2 R U' L R' U L' U2 R U' L U2","03212310":"F U F' R2 F U' F' U' R2 U R2 U R2 U2","03213012":"R' F R' B2 R F' R' B2 R2 U R' F R' B2 R F' R' B2 R2","03213120":"U R2 U' R2 U' R2 U F U F' R2 F U' F' U'","03213201":"U2 R2 U' R2 U' R2 U F U F' R2 F U' F'"}
+  };
+  // <<<LL1_END>>>
+
+  var AUF_SEQ = [[], ['U'], ['U2'], ["U'"]];
+
+  function oriSolved(cube) {
+    return edgeMaskKey(cube) === '1111' && cornerKey(cube) === '0000';
+  }
+  function pllSolved(cube) {
+    return cornerPerm(cube) === '0123' && edgePerm(cube) === '0123';
+  }
+  function llKeyOf(cube, kind) {
+    if (kind === 'oll') {
+      var ck = cornerKey(cube);
+      return ck === null ? null : edgeMaskKey(cube) + ck;
+    }
+    var cp = cornerPerm(cube), ep = edgePerm(cube);
+    return (cp === null || ep === null) ? null : cp + ep;
+  }
+  function llSolvedWith(cube, kind) {
+    return kind === 'oll' ? oriSolved(cube) : (oriSolved(cube) && pllSolved(cube));
+  }
+
+  // simplify a move-string list (adjacent same-face turns) and return it
+  function simplifyMoves(list) {
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var p = CM.parseMove(list[i]);
+      if (out.length) {
+        var q = CM.parseMove(out[out.length - 1]);
+        if (p.face === q.face) {
+          var amt = (q.amount + p.amount) % 4;
+          if (amt === 0) { out.pop(); continue; }
+          out[out.length - 1] = p.face + (amt === 1 ? '' : (amt === 2 ? '2' : "'"));
+          continue;
+        }
+      }
+      out.push(p.name);
+    }
+    return out;
+  }
+
+  // All table algs that solve `cube` for this stage, one per AUF rotation.
+  // Every candidate is executed on a probe cube first; anything that does not
+  // actually finish the stage is dropped.
+  function llOptions(cube, kind) {
+    var tbl = kind === 'oll' ? LL1.oll : LL1.pll;
+    var out = [];
+    for (var b = 0; b < 4; b++) {
+      var probe = cube.clone();
+      if (b) probe.applySequence(AUF_SEQ[b]);
+      if (llSolvedWith(probe, kind)) {  // AUF-only finish (skip case)
+        out.push({ pre: AUF_SEQ[b], body: [], key: "", seq: AUF_SEQ[b].slice() });
+        continue;
+      }
+      var key = llKeyOf(probe, kind);
+      if (!key) continue;
+      var alg = tbl[key];
+      if (!alg) continue;
+      var body = alg.split(' ');
+      probe.applySequence(body);
+      if (!llSolvedWith(probe, kind)) continue;
+      out.push({ pre: AUF_SEQ[b], body: body, key: key, seq: AUF_SEQ[b].concat(body) });
+    }
+    return out;
+  }
+
+  // index of the first prefix that satisfies `pred` (0 = already satisfied)
+  function checkpoint(cube, seq, pred) {
+    var c = cube.clone();
+    if (pred(c)) return 0;
+    for (var k = 0; k < seq.length; k++) {
+      c.applySequence([seq[k]]);
+      if (pred(c)) return k + 1;
+    }
+    return seq.length;
+  }
+
+  function pushAlg(cube, seq, splitAt, stageA, stageB, formula, caseName, steps) {
+    for (var i = 0; i < seq.length; i++) {
+      var st = i < splitAt ? stageA : stageB;
+      cube.applyMove(seq[i]);
+      steps.push({ move: seq[i], stage: st, formula: formula, case: caseName });
+    }
+  }
+
+  function ollName(key) {
+    if (!key) return 'OLL skip';
+    return eoCaseName(parseInt(key.slice(0, 4), 2)) + ' / ' + coCaseName(key.slice(4));
+  }
+  function pllName(key) {
+    if (!key) return 'PLL skip';
+    return cpCaseName(key.slice(0, 4)) + ' + ' + epCaseName(key.slice(4));
+  }
+
+  // One-look OLL + PLL, with joint AUF-aware selection.
+  function solveLL(cube, steps) {
+    var lastMove = steps.length ? steps[steps.length - 1].move : null;
+    var ollChoices = oriSolved(cube) ? [{ seq: [], key: '', pre: [], body: [] }] : llOptions(cube, 'oll');
+    if (!ollChoices.length) return { ok: false, fallback: true, reason: 'OLL-1look table miss' };
+
+    var best = null;
+    for (var i = 0; i < ollChoices.length; i++) {
+      var oc = ollChoices[i];
+      var c1 = cube.clone();
+      if (oc.seq.length) c1.applySequence(oc.seq);
+      var ollMerged = simplifyMoves((lastMove ? [lastMove] : []).concat(oc.seq));
+      var ollLast = ollMerged.length ? ollMerged[ollMerged.length - 1] : lastMove;
+      if (pllSolved(c1)) {
+        if (!best || ollMerged.length < best.total) {
+          best = { total: ollMerged.length, oc: oc, pc: null };
+        }
+        continue;
+      }
+      var pllChoices = llOptions(c1, 'pll');
+      if (!pllChoices.length) continue;
+      for (var j = 0; j < pllChoices.length; j++) {
+        var pc = pllChoices[j];
+        var merged = simplifyMoves((lastMove ? [lastMove] : []).concat(oc.seq, pc.seq));
+        if (!best || merged.length < best.total) {
+          best = { total: merged.length, oc: oc, pc: pc };
+        }
+      }
+      if (ollLast === null) break;
+    }
+    if (!best) return { ok: false, fallback: true, reason: 'PLL-1look table miss' };
+
+    // OLL: split at the move that completes edge orientation (the alg is a
+    // single look, but the demo still shows when the edges become oriented).
+    var oc2 = best.oc, pc2 = best.pc;
+    if (oc2.seq.length) {
+      var split = checkpoint(cube, oc2.seq, function (c) { return edgeMaskKey(c) === '1111'; });
+      var name = ollName(oc2.key);
+      pushAlg(cube, oc2.seq, split, STAGE.OLL_E, STAGE.OLL_C,
+        'OLL-1look ' + name + ' \u00b7 ' + (oc2.pre.concat(oc2.body)).join(' '), name, steps);
+      if (!oriSolved(cube)) return { ok: false, reason: 'OLL-1look \u672a\u5b8c\u6210\u68f1/\u89d2\u671d\u5411' };
+    }
+    if (pc2 && pc2.seq.length) {
+      var split2 = checkpoint(cube, pc2.seq, function (c) { return cornerPerm(c) === '0123'; });
+      var name2 = pllName(pc2.key);
+      pushAlg(cube, pc2.seq, split2, STAGE.PLL_C, STAGE.PLL_E,
+        'PLL-1look ' + name2 + ' \u00b7 ' + (pc2.pre.concat(pc2.body)).join(' '), name2, steps);
+    }
+    return { ok: true };
+  }
+
+  // ---------------------------------------------------------------------
+  // Legacy 2-look path (fallback only).
+  // ---------------------------------------------------------------------
   function applyEntry(cube, entry, stage, caseName, steps) {
     if (!entry || !entry.moves) return false;
     record(cube, entry.moves, stage,
@@ -394,7 +575,7 @@
     return true;
   }
 
-  function solveOLL(cube, steps) {
+  function solveOLL2(cube, steps) {
     var maskKey = edgeMaskKey(cube);
     if (maskKey !== '1111') {
       var eo = TABLES.EO[maskKey];
@@ -414,7 +595,7 @@
     return { ok: true };
   }
 
-  function solvePLL(cube, steps) {
+  function solvePLL2(cube, steps) {
     var cp = cornerPerm(cube);
     if (cp === null) return { ok: false, reason: 'PLL-\u89d2\u6392\u5217\u72b6\u6001\u65e0\u6548' };
     if (cp !== '0123') {
@@ -529,15 +710,30 @@
       '\u767d\u5341\u5b57 BFS \u6700\u4f18 (' + crossMoves.length + ' \u6b65)', steps, 'Cross');
     if (!crossSolved(cube)) return fail('\u767d\u5341\u5b57\u672a\u5b8c\u6210');
 
-    var f = solveF2L(cube, steps);
+    var f = f2lCandidates(cube);
     if (!f.ok) return fail(f.reason);
+    var pick = null;
+    for (var ci = 0; ci < f.cands.length; ci++) {
+      var cand = f.cands[ci];
+      var probeSteps = cand.steps.slice();
+      var lr = solveLL(cand.cube.clone(), probeSteps);
+      if (!lr.ok) continue;
+      var est = simplifyMoves(probeSteps.map(function (s) { return s.move; })).length;
+      if (!pick || est < pick.est) pick = { est: est, cand: cand };
+    }
+    if (!pick) pick = { est: 0, cand: f.cands[0] };
+    cube.applySequence(pick.cand.steps.map(function (s) { return s.move; }));
+    for (var fi = 0; fi < pick.cand.steps.length; fi++) steps.push(pick.cand.steps[fi]);
+    if (!allSlotsSolved(cube)) return fail('F2L \\u56db\\u7ec4\\u672a\\u5168\\u90e8\\u5b8c\\u6210');
 
-    var o = solveOLL(cube, steps);
-    if (!o.ok) return fail(o.reason);
-
-    var p = solvePLL(cube, steps);
-    if (!p.ok) return fail(p.reason);
-
+    var ll = solveLL(cube, steps);
+    if (!ll.ok) {
+      if (!ll.fallback) return fail(ll.reason);
+      var o = solveOLL2(cube, steps);
+      if (!o.ok) return fail(o.reason);
+      var p2 = solvePLL2(cube, steps);
+      if (!p2.ok) return fail(p2.reason);
+    }
     if (!cube.isSolved()) return fail('\u6c42\u89e3\u5b8c\u6210\u540e\u9b54\u65b9\u4ecd\u672a\u590d\u539f');
 
     var simple = simplifySteps(steps);
