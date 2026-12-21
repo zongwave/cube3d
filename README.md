@@ -2,9 +2,9 @@
   <img src="assets/logo.png" width="120" alt="Cube3D logo">
 </p>
 
-# Cube3D · 浏览器 3D 魔方（离线单文件）
+# Cube3D · 浏览器 3D 魔方
 
-一个完全离线的浏览器 3D 魔方游戏：没有 CDN、npm 包、网络字体或外部图片，`index.html` 双击即可通过 `file://` 打开。内置 **CFOP（速拧，默认）** 与 **LBL（分层法）** 两套求解器，可在控制栏切换。
+内置 **CFOP（速拧，默认）** 与 **LBL（分层法）** 两套求解器。
 
 **在线试玩：** https://zongwave.github.io/cube3d/
 
@@ -29,11 +29,13 @@
 ## URL 参数
 
 ```text
-?scramble=R%20U%20R'     复现打乱
-?moves=R%20U%20R'        直接注入走法序列
-?method=CFOP|LBL         指定本次解法（默认 CFOP）
-?nosound=1               静音
+?scramble=R U R'     复现打乱
+?moves=R U R'        直接注入走法序列
+?method=CFOP|LBL     指定本次解法（默认 CFOP）
+?nosound=1           静音
 ```
+
+走法中的空格在真实 URL 里写作 `%20` 或 `+`，例如 `?scramble=R%20U%20R'`。
 
 可以同时带 `scramble` 和 `moves`，按先后顺序应用。解法选择持久化在 `localStorage`（键 `cube3d.solverMethod`）。
 
