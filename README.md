@@ -26,17 +26,6 @@
 
 按钮还提供：打乱、自动复原、暂停/继续、单步、0.25×–4× 调速、进度条、撤销/重做、重置、音效开关、跳过打乱动画。
 
-## URL 参数
-
-| 参数 | 说明 | 示例 |
-| --- | --- | --- |
-| `scramble` | 复现打乱 | `?scramble=R%20U%20R'` |
-| `moves` | 直接注入走法序列 | `?moves=R%20U%20R'` |
-| `method` | 指定解法，`CFOP`（默认）或 `LBL` | `?method=LBL` |
-| `nosound` | 静音 | `?nosound=1` |
-
-`scramble` 与 `moves` 可同时携带，按先后顺序应用；解法选择持久化在 `localStorage`（键 `cube3d.solverMethod`）。
-
 ## 项目结构
 
 ```text
