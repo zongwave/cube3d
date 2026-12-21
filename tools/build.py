@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Build the offline single-file Cube3D app from src/*.js and inline CSS."""
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+OUT = ROOT / "index.html"
+
+CSS = r"""
+:root {
+  --bg: #070b12;
+  --panel: rgba(13, 21, 35, 0.82);
+  --panel-2: rgba(18, 29, 47, 0.9);
+  --line: rgba(120, 160, 210, 0.22);
+  --text: #e8eefb;
+  --muted: #8ea0bd;
+  --accent: #ffd94a;
+  --accent-2: #48c6ef;
+  --danger: #ff6b6b;
+  --good: #42d392;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.46);
+}
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+#app { position: fixed; inset: 0; overflow: hidden; }
+#cubeCanvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+#cubeCanvas:active { cursor: grabbing; }
+.topbar {
+  position: absolute; top: 18px; left: 22px; right: 22px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; pointer-events: none; z-index: 5;
+}
+.brand {
+  display: flex; align-items: baseline; gap: 8px;
+  font-weight: 800; letter-spacing: 0.12em;
+  font-size: 20px; text-shadow: 0 2px 18px rgba(72,198,239,0.25);
+}
+.brand .logo { color: var(--accent); font-size: 18px; }
+.brand .accent { color: var(--accent); }
+.brand small {
+  color: var(--muted); font-size: 10px; letter-spacing: 0.16em;
+  font-weight: 600; margin-left: 6px;
+}
+.top-actions { display: flex; gap: 8px; pointer-events: auto; flex-wrap: wrap; justify-content: flex-end; }
+.btn, .select {
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(28,45,72,0.88), rgba(14,24,40,0.92));
+  color: var(--text);
+  border-radius: 12px;
+  padding: 9px 13px;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.22);
+  transition: transform .12s ease, border-color .12s ease, background .12s ease, opacity .12s ease;
+  white-space: nowrap;
+}
+.btn:hover, .select:hover { border-color: rgba(255,217,74,0.55); transform: translateY(-1px); }
+.btn:active { transform: translateY(0) scale(0.985); }
+.btn:disabled { opacity: .36; cursor: not-allowed; transform: none; }
+.btn.primary {
+  background: linear-gradient(180deg, rgba(255,217,74,0.98), rgba(230,178,18,0.96));
+  color: #231b02; border-color: rgba(255,235,150,0.8);
+  box-shadow: 0 8px 24px rgba(255,196,30,0.18);
+}
+.btn.danger { border-color: rgba(255,107,107,0.45); color: #ffb3b3; }
+.btn.ghost { background: rgba(10,18,31,0.55); }
+.btn.mini { padding: 6px 9px; font-size: 11px; border-radius: 9px; margin-top: 8px; }
+.hud-toggle { display: none; }
+.hud {
+  position: absolute; top: 76px; left: 22px; width: 292px;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 18px; padding: 14px 14px 13px;
+  box-shadow: var(--shadow); backdrop-filter: blur(12px);
+  z-index: 4; max-height: calc(100vh - 220px); overflow: auto;
+}
+.hud-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.hud-head strong { font-size: 13px; letter-spacing: .08em; color: #d7e5fb; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid rgba(66,211,146,0.42);
+  color: var(--good); background: rgba(66,211,146,0.08);
+  padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+}
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.stat {
+  background: rgba(6,12,22,0.45); border: 1px solid rgba(120,160,210,0.12);
+  border-radius: 12px; padding: 8px 9px; min-width: 0;
+}
+.stat span { display: block; color: var(--muted); font-size: 10px; letter-spacing: .08em; margin-bottom: 3px; }
+.stat strong { font-size: 15px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.hud-line { margin-top: 10px; }
+.hud-line > span { display: block; color: var(--muted); font-size: 10px; letter-spacing: .08em; margin-bottom: 4px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 11px; line-height: 1.45; word-break: break-word; }
+.scramble { color: #ffdf77; max-height: 58px; overflow: auto; }
+.stage-badge {
+  position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+  min-width: 280px; max-width: min(620px, calc(100vw - 44px));
+  text-align: center; background: rgba(8,14,25,0.72);
+  border: 1px solid rgba(255,217,74,0.28);
+  border-radius: 14px; padding: 9px 14px; z-index: 4;
+  backdrop-filter: blur(10px); box-shadow: 0 12px 32px rgba(0,0,0,0.3);
+}
+.stage-label { color: var(--muted); font-size: 9px; letter-spacing: .2em; margin-bottom: 2px; }
+#stageNow { color: var(--accent); font-weight: 800; font-size: 13px; }
+.formula { color: #b9cbe8; font-size: 11px; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.progress-wrap {
+  position: absolute; left: 50%; bottom: 94px; transform: translateX(-50%);
+  width: min(620px, calc(100vw - 44px)); z-index: 4;
+  display: flex; align-items: center; gap: 10px;
+}
+.progress-track {
+  flex: 1; height: 7px; border-radius: 999px; overflow: hidden;
+  background: rgba(255,255,255,0.08); border: 1px solid rgba(120,160,210,0.14);
+}
+.progress-bar { width: 0%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .16s linear; }
+.progress-text { width: 54px; text-align: right; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+"""
+CSS += r"""
+.controls {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  width: min(980px, calc(100vw - 24px));
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 8px; padding: 10px 12px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 18px; box-shadow: var(--shadow); backdrop-filter: blur(12px);
+  z-index: 5;
+}
+.select { appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, #9fb4d6 50%), linear-gradient(135deg, #9fb4d6 50%, transparent 50%); background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+.hint {
+  position: absolute; left: 50%; bottom: 78px; transform: translateX(-50%);
+  color: rgba(174,193,222,0.72); font-size: 10px; letter-spacing: .04em;
+  z-index: 3; text-align: center; width: min(760px, calc(100vw - 40px));
+  pointer-events: none;
+}
+.toast {
+  position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%) translateY(10px);
+  background: rgba(8,14,25,0.94); color: #f3f7ff; border: 1px solid rgba(120,160,210,0.3);
+  padding: 10px 16px; border-radius: 12px; font-size: 13px;
+  opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease;
+  z-index: 20; box-shadow: var(--shadow); max-width: calc(100vw - 30px);
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.hidden { display: none !important; }
+.modal {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgba(2,6,12,0.72); backdrop-filter: blur(7px);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.modal-panel {
+  width: min(820px, 100%); max-height: min(86vh, 900px); overflow: auto;
+  background: linear-gradient(180deg, rgba(18,30,49,0.98), rgba(9,16,28,0.99));
+  border: 1px solid rgba(120,160,210,0.28);
+  border-radius: 20px; padding: 18px 20px 20px; box-shadow: 0 30px 90px rgba(0,0,0,0.6);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.modal-head h2 { margin: 0; font-size: 18px; letter-spacing: .04em; }
+.modal h3 { margin: 18px 0 8px; font-size: 13px; color: var(--accent); letter-spacing: .06em; }
+.help-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+.help-card { background: rgba(5,10,18,0.45); border: 1px solid rgba(120,160,210,0.14); border-radius: 12px; padding: 10px 12px; }
+.help-card b { color: #fff; font-size: 12px; }
+.help-card p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.help-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.help-table th, .help-table td { border-bottom: 1px solid rgba(120,160,210,0.13); padding: 7px 6px; text-align: left; vertical-align: top; }
+.help-table th { color: var(--muted); font-weight: 600; }
+.help-table td:first-child { color: #ffdf77; white-space: nowrap; }
+.help-table code { color: #c9e6ff; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; }
+.muted { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.mono.warn { color: #ffb3b3; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(130,170,220,0.22); border-radius: 8px; }
+@media (max-width: 780px) {
+  .topbar { top: 8px; left: 10px; right: 10px; }
+  .brand { font-size: 15px; }
+  .brand small { display: none; }
+  .hud-toggle { display: inline-flex; }
+  .hud { top: 58px; left: 10px; right: 10px; width: auto; max-height: 42vh; padding: 11px 12px; }
+  .hud.collapsed .hud-details { display: none; }
+  .stage-badge { top: auto; bottom: 154px; min-width: 0; width: calc(100vw - 20px); padding: 7px 10px; }
+  .progress-wrap { bottom: 112px; width: calc(100vw - 20px); }
+  .controls { gap: 6px; padding: 8px; bottom: 8px; border-radius: 15px; }
+  .controls .btn, .controls .select { padding: 7px 9px; font-size: 11px; border-radius: 10px; }
+  .hint { display: none; }
+  .help-grid { grid-template-columns: 1fr; }
+  .modal-panel { padding: 14px; }
+}
+@media (max-width: 460px) {
+  .top-actions .btn { padding: 7px 9px; font-size: 11px; }
+  .hud .stats { grid-template-columns: 1fr 1fr; }
+}
+"""
+HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cube3D · 浏览器 3D 魔方</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="cubeCanvas" aria-label="3D 魔方画布"></canvas>
+
+  <header class="topbar">
+    <div class="brand"><span class="logo">◆</span>CUBE<span class="accent">3D</span><small>OFFLINE SINGLE FILE</small></div>
+    <div class="top-actions">
+      <button id="hudToggle" class="btn ghost hud-toggle" type="button">信息</button>
+      <button id="btnHelp" class="btn ghost" type="button">帮助 H</button>
+      <button id="btnSound" class="btn ghost" type="button">音效：开</button>
+    </div>
+  </header>
+
+  <aside id="hud" class="hud" aria-label="状态面板">
+    <div class="hud-head"><strong>状态面板</strong><span class="pill" id="status">已复原</span></div>
+    <div class="hud-details">
+      <div class="stats">
+        <div class="stat"><span>计时</span><strong id="timer">00:00.0</strong></div>
+        <div class="stat"><span>步数</span><strong id="moveCount">0</strong></div>
+        <div class="stat"><span>最佳时间</span><strong id="bestTime">--:--</strong></div>
+        <div class="stat"><span>最少步数</span><strong id="bestMoves">--</strong></div>
+      </div>
+      <div class="hud-line"><span>最近 8 步</span><div id="recentMoves" class="mono">—</div></div>
+      <div class="hud-line"><span>本次解法 / 步数 / 阶段分布</span><div id="solveInfo" class="mono">—</div></div>
+      <div id="solveWarn" class="mono warn hidden"></div>
+      <div class="hud-line"><span>打乱序列（可复制分享）</span><div id="scrambleText" class="mono scramble">—</div></div>
+      <button id="btnCopyScramble" class="btn mini" type="button">复制分享链接</button>
+    </div>
+  </aside>
+
+  <div id="stageBadge" class="stage-badge hidden">
+    <div class="stage-label">当前阶段</div>
+    <div id="stageNow"></div>
+    <div id="formulaNow" class="formula"></div>
+  </div>
+
+  <div class="progress-wrap">
+    <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+    <div id="progressText" class="progress-text">0 / 0</div>
+  </div>
+
+  <div class="controls">
+    <button id="btnScramble" class="btn primary" type="button">打乱 S</button>
+    <button id="btnSolve" class="btn primary" type="button">自动复原</button>
+    <button id="btnPause" class="btn" type="button">暂停</button>
+    <button id="btnStep" class="btn" type="button">单步</button>
+    <select id="speedSelect" class="select" aria-label="演示速度">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+      <option value="2">2×</option>
+      <option value="4">4×</option>
+    </select>
+    <select id="solverSelect" class="select" aria-label="解法选择">
+      <option value="CFOP" selected>CFOP（速拧）</option>
+      <option value="LBL">LBL（分层法）</option>
+    </select>
+    <button id="btnUndo" class="btn" type="button">撤销</button>
+    <button id="btnRedo" class="btn" type="button">重做</button>
+    <button id="btnReset" class="btn danger" type="button">重置</button>
+    <button id="btnSkip" class="btn ghost hidden" type="button">跳过动画</button>
+  </div>
+
+  <div class="hint">拖拽旋转视角 · 滚轮缩放 · 双击复位 · 点击小面后点弧形箭头转动</div>
+  <div id="toast" class="toast"></div>
+
+  <div id="helpModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="modal-panel">
+      <div class="modal-head"><h2 id="helpTitle">操作与求解公式</h2><button id="btnCloseHelp" class="btn ghost" type="button">关闭</button></div>
+      <div class="help-grid">
+        <div class="help-card"><b>键盘转面</b><p>小写 <code>u d l r f b</code> = 顺时针；<code>Shift + 字母</code> = 逆时针。例：<code>r</code> 是 R，<code>Shift+r</code> 是 R'。</p></div>
+        <div class="help-card"><b>视角</b><p>鼠标左键拖拽或单指拖拽旋转；滚轮缩放；双击复位。可选 <code>X/Y/Z</code> 微调视角。</p></div>
+        <div class="help-card"><b>鼠标转面</b><p>点击任意小面，该面所属外层层会高亮，并出现两个弧形箭头：顺时针 / 逆时针。点击箭头执行。</p></div>
+        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 暂停/继续自动演示 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
+      </div>
+      <h3>CFOP 速拧阶段说明（默认）</h3>
+      <div class="help-grid">
+        <div class="help-card"><b>Cross（十字）</b><p>白中心朝下，复用 190,080 状态 BFS 表，把 4 条白棱最短归位（≤8 步）。</p></div>
+        <div class="help-card"><b>F2L（前两层）</b><p>角块 + 棱块成对插入 4 个槽位；识别 41 个标准 case，必要时先取出再重试；会尝试 24 种槽位顺序取最短。</p></div>
+        <div class="help-card"><b>OLL（顶层朝向）</b><p>两段式：先顶面十字（点 / 线 / L），再做 7 个顶面朝向 case（Sune / Antisune / H / Pi / T / U / L）。</p></div>
+        <div class="help-card"><b>PLL（顶层排列）</b><p>两段式：先排角（Aa / Ab / T / Y / E 等），再排棱（Ua / Ub / H；Z 使用组合公式）。</p></div>
+      </div>
+      <h3>LBL 阶段公式表</h3>
+      <table class="help-table">
+        <tr><th>阶段</th><th>常用公式 / 做法</th></tr>
+        <tr><td>十字(白)</td><td>白中心朝下，逐条棱落位；程序使用状态查表插入。</td></tr>
+        <tr><td>第一层角</td><td><code>R U R'</code> · <code>F' U' F</code> · <code>R U2 R' U' R U R'</code>（白面朝上）</td></tr>
+        <tr><td>中棱(F2L)</td><td><code>U R U' R' U' F' U F</code> · <code>U' F' U F U R U' R'</code></td></tr>
+        <tr><td>顶面十字</td><td><code>F R U R' U' F'</code> 及其逆公式</td></tr>
+        <tr><td>顶面朝向(OLL)</td><td><code>Sune: R U R' U R U2 R'</code> · <code>Antisune: R U2 R' U' R U' R'</code></td></tr>
+        <tr><td>顶层排列(PLL)</td><td>T 交换、U 棱三循环、角三循环，配合 U 层调整。</td></tr>
+      </table>
+      <p class="muted">解法选择会保存到 <code>localStorage</code>；CFOP 失败时会自动回落到 LBL 并在状态面板显式提示。URL 参数：<code>?scramble=R%20U%20R'</code> 复现打乱；<code>?moves=...</code> 注入走法；<code>?method=CFOP|LBL</code> 指定解法；<code>?nosound=1</code> 静音。求解器不依赖反转打乱序列。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+/*__MODEL__*/
+</script>
+<script>
+/*__SOLVER__*/
+</script>
+<script>
+/*__SOLVER_CFOP__*/
+</script>
+<script>
+/*__RENDER__*/
+</script>
+<script>
+/*__APP__*/
+</script>
+</body>
+</html>
+"""
+
+
+def read_source(name: str) -> str:
+    text = (SRC / name).read_text(encoding="utf-8")
+    text = re.sub(r"/\* NODE_ONLY_START \*/.*?/\* NODE_ONLY_END \*/", "", text, flags=re.S)
+    return text
+
+
+def main() -> None:
+    model = read_source("model.js")
+    solver = read_source("solver.js")
+    solver_cfop = read_source("solver_cfop.js")
+    render = read_source("render.js")
+    app = read_source("app.js")
+    html = HTML.replace("/*__CSS__*/", CSS)
+    html = html.replace("/*__MODEL__*/", model)
+    html = html.replace("/*__SOLVER__*/", solver)
+    html = html.replace("/*__SOLVER_CFOP__*/", solver_cfop)
+    html = html.replace("/*__RENDER__*/", render)
+    html = html.replace("/*__APP__*/", app)
+    for bad in ("import ", "require("):
+        if bad in html:
+            raise SystemExit("build failed: forbidden browser-side token: " + bad)
+    OUT.write_text(html, encoding="utf-8")
+    print("built:", OUT)
+    print("bytes:", OUT.stat().st_size)
+    print("lines:", len(html.splitlines()))
+    print("CubeModel occurrences:", html.count("CubeModel"))
+    print("forbidden import/require: none")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cube3D · 浏览器 3D 魔方</title>
+<style>
+
+:root {
+  --bg: #070b12;
+  --panel: rgba(13, 21, 35, 0.82);
+  --panel-2: rgba(18, 29, 47, 0.9);
+  --line: rgba(120, 160, 210, 0.22);
+  --text: #e8eefb;
+  --muted: #8ea0bd;
+  --accent: #ffd94a;
+  --accent-2: #48c6ef;
+  --danger: #ff6b6b;
+  --good: #42d392;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.46);
+}
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+#app { position: fixed; inset: 0; overflow: hidden; }
+#cubeCanvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+#cubeCanvas:active { cursor: grabbing; }
+.topbar {
+  position: absolute; top: 18px; left: 22px; right: 22px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; pointer-events: none; z-index: 5;
+}
+.brand {
+  display: flex; align-items: baseline; gap: 8px;
+  font-weight: 800; letter-spacing: 0.12em;
+  font-size: 20px; text-shadow: 0 2px 18px rgba(72,198,239,0.25);
+}
+.brand .logo { color: var(--accent); font-size: 18px; }
+.brand .accent { color: var(--accent); }
+.brand small {
+  color: var(--muted); font-size: 10px; letter-spacing: 0.16em;
+  font-weight: 600; margin-left: 6px;
+}
+.top-actions { display: flex; gap: 8px; pointer-events: auto; flex-wrap: wrap; justify-content: flex-end; }
+.btn, .select {
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(28,45,72,0.88), rgba(14,24,40,0.92));
+  color: var(--text);
+  border-radius: 12px;
+  padding: 9px 13px;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.22);
+  transition: transform .12s ease, border-color .12s ease, background .12s ease, opacity .12s ease;
+  white-space: nowrap;
+}
+.btn:hover, .select:hover { border-color: rgba(255,217,74,0.55); transform: translateY(-1px); }
+.btn:active { transform: translateY(0) scale(0.985); }
+.btn:disabled { opacity: .36; cursor: not-allowed; transform: none; }
+.btn.primary {
+  background: linear-gradient(180deg, rgba(255,217,74,0.98), rgba(230,178,18,0.96));
+  color: #231b02; border-color: rgba(255,235,150,0.8);
+  box-shadow: 0 8px 24px rgba(255,196,30,0.18);
+}
+.btn.danger { border-color: rgba(255,107,107,0.45); color: #ffb3b3; }
+.btn.ghost { background: rgba(10,18,31,0.55); }
+.btn.mini { padding: 6px 9px; font-size: 11px; border-radius: 9px; margin-top: 8px; }
+.hud-toggle { display: none; }
+.hud {
+  position: absolute; top: 76px; left: 22px; width: 292px;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 18px; padding: 14px 14px 13px;
+  box-shadow: var(--shadow); backdrop-filter: blur(12px);
+  z-index: 4; max-height: calc(100vh - 220px); overflow: auto;
+}
+.hud-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.hud-head strong { font-size: 13px; letter-spacing: .08em; color: #d7e5fb; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid rgba(66,211,146,0.42);
+  color: var(--good); background: rgba(66,211,146,0.08);
+  padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+}
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.stat {
+  background: rgba(6,12,22,0.45); border: 1px solid rgba(120,160,210,0.12);
+  border-radius: 12px; padding: 8px 9px; min-width: 0;
+}
+.stat span { display: block; color: var(--muted); font-size: 10px; letter-spacing: .08em; margin-bottom: 3px; }
+.stat strong { font-size: 15px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.hud-line { margin-top: 10px; }
+.hud-line > span { display: block; color: var(--muted); font-size: 10px; letter-spacing: .08em; margin-bottom: 4px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 11px; line-height: 1.45; word-break: break-word; }
+.scramble { color: #ffdf77; max-height: 58px; overflow: auto; }
+.stage-badge {
+  position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+  min-width: 280px; max-width: min(620px, calc(100vw - 44px));
+  text-align: center; background: rgba(8,14,25,0.72);
+  border: 1px solid rgba(255,217,74,0.28);
+  border-radius: 14px; padding: 9px 14px; z-index: 4;
+  backdrop-filter: blur(10px); box-shadow: 0 12px 32px rgba(0,0,0,0.3);
+}
+.stage-label { color: var(--muted); font-size: 9px; letter-spacing: .2em; margin-bottom: 2px; }
+#stageNow { color: var(--accent); font-weight: 800; font-size: 13px; }
+.formula { color: #b9cbe8; font-size: 11px; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.progress-wrap {
+  position: absolute; left: 50%; bottom: 94px; transform: translateX(-50%);
+  width: min(620px, calc(100vw - 44px)); z-index: 4;
+  display: flex; align-items: center; gap: 10px;
+}
+.progress-track {
+  flex: 1; height: 7px; border-radius: 999px; overflow: hidden;
+  background: rgba(255,255,255,0.08); border: 1px solid rgba(120,160,210,0.14);
+}
+.progress-bar { width: 0%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .16s linear; }
+.progress-text { width: 54px; text-align: right; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.controls {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  width: min(980px, calc(100vw - 24px));
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 8px; padding: 10px 12px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 18px; box-shadow: var(--shadow); backdrop-filter: blur(12px);
+  z-index: 5;
+}
+.select { appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, #9fb4d6 50%), linear-gradient(135deg, #9fb4d6 50%, transparent 50%); background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+.hint {
+  position: absolute; left: 50%; bottom: 78px; transform: translateX(-50%);
+  color: rgba(174,193,222,0.72); font-size: 10px; letter-spacing: .04em;
+  z-index: 3; text-align: center; width: min(760px, calc(100vw - 40px));
+  pointer-events: none;
+}
+.toast {
+  position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%) translateY(10px);
+  background: rgba(8,14,25,0.94); color: #f3f7ff; border: 1px solid rgba(120,160,210,0.3);
+  padding: 10px 16px; border-radius: 12px; font-size: 13px;
+  opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease;
+  z-index: 20; box-shadow: var(--shadow); max-width: calc(100vw - 30px);
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.hidden { display: none !important; }
+.modal {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgba(2,6,12,0.72); backdrop-filter: blur(7px);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.modal-panel {
+  width: min(820px, 100%); max-height: min(86vh, 900px); overflow: auto;
+  background: linear-gradient(180deg, rgba(18,30,49,0.98), rgba(9,16,28,0.99));
+  border: 1px solid rgba(120,160,210,0.28);
+  border-radius: 20px; padding: 18px 20px 20px; box-shadow: 0 30px 90px rgba(0,0,0,0.6);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.modal-head h2 { margin: 0; font-size: 18px; letter-spacing: .04em; }
+.modal h3 { margin: 18px 0 8px; font-size: 13px; color: var(--accent); letter-spacing: .06em; }
+.help-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+.help-card { background: rgba(5,10,18,0.45); border: 1px solid rgba(120,160,210,0.14); border-radius: 12px; padding: 10px 12px; }
+.help-card b { color: #fff; font-size: 12px; }
+.help-card p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.help-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.help-table th, .help-table td { border-bottom: 1px solid rgba(120,160,210,0.13); padding: 7px 6px; text-align: left; vertical-align: top; }
+.help-table th { color: var(--muted); font-weight: 600; }
+.help-table td:first-child { color: #ffdf77; white-space: nowrap; }
+.help-table code { color: #c9e6ff; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; }
+.muted { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.mono.warn { color: #ffb3b3; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(130,170,220,0.22); border-radius: 8px; }
+@media (max-width: 780px) {
+  .topbar { top: 8px; left: 10px; right: 10px; }
+  .brand { font-size: 15px; }
+  .brand small { display: none; }
+  .hud-toggle { display: inline-flex; }
+  .hud { top: 58px; left: 10px; right: 10px; width: auto; max-height: 42vh; padding: 11px 12px; }
+  .hud.collapsed .hud-details { display: none; }
+  .stage-badge { top: auto; bottom: 154px; min-width: 0; width: calc(100vw - 20px); padding: 7px 10px; }
+  .progress-wrap { bottom: 112px; width: calc(100vw - 20px); }
+  .controls { gap: 6px; padding: 8px; bottom: 8px; border-radius: 15px; }
+  .controls .btn, .controls .select { padding: 7px 9px; font-size: 11px; border-radius: 10px; }
+  .hint { display: none; }
+  .help-grid { grid-template-columns: 1fr; }
+  .modal-panel { padding: 14px; }
+}
+@media (max-width: 460px) {
+  .top-actions .btn { padding: 7px 9px; font-size: 11px; }
+  .hud .stats { grid-template-columns: 1fr 1fr; }
+}
+
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="cubeCanvas" aria-label="3D 魔方画布"></canvas>
+
+  <header class="topbar">
+    <div class="brand"><span class="logo">◆</span>CUBE<span class="accent">3D</span><small>OFFLINE SINGLE FILE</small></div>
+    <div class="top-actions">
+      <button id="hudToggle" class="btn ghost hud-toggle" type="button">信息</button>
+      <button id="btnHelp" class="btn ghost" type="button">帮助 H</button>
+      <button id="btnSound" class="btn ghost" type="button">音效：开</button>
+    </div>
+  </header>
+
+  <aside id="hud" class="hud" aria-label="状态面板">
+    <div class="hud-head"><strong>状态面板</strong><span class="pill" id="status">已复原</span></div>
+    <div class="hud-details">
+      <div class="stats">
+        <div class="stat"><span>计时</span><strong id="timer">00:00.0</strong></div>
+        <div class="stat"><span>步数</span><strong id="moveCount">0</strong></div>
+        <div class="stat"><span>最佳时间</span><strong id="bestTime">--:--</strong></div>
+        <div class="stat"><span>最少步数</span><strong id="bestMoves">--</strong></div>
+      </div>
+      <div class="hud-line"><span>最近 8 步</span><div id="recentMoves" class="mono">—</div></div>
+      <div class="hud-line"><span>本次解法 / 步数 / 阶段分布</span><div id="solveInfo" class="mono">—</div></div>
+      <div id="solveWarn" class="mono warn hidden"></div>
+      <div class="hud-line"><span>打乱序列（可复制分享）</span><div id="scrambleText" class="mono scramble">—</div></div>
+      <button id="btnCopyScramble" class="btn mini" type="button">复制分享链接</button>
+    </div>
+  </aside>
+
+  <div id="stageBadge" class="stage-badge hidden">
+    <div class="stage-label">当前阶段</div>
+    <div id="stageNow"></div>
+    <div id="formulaNow" class="formula"></div>
+  </div>
+
+  <div class="progress-wrap">
+    <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
+    <div id="progressText" class="progress-text">0 / 0</div>
+  </div>
+
+  <div class="controls">
+    <button id="btnScramble" class="btn primary" type="button">打乱 S</button>
+    <button id="btnSolve" class="btn primary" type="button">自动复原</button>
+    <button id="btnPause" class="btn" type="button">暂停</button>
+    <button id="btnStep" class="btn" type="button">单步</button>
+    <select id="speedSelect" class="select" aria-label="演示速度">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+      <option value="2">2×</option>
+      <option value="4">4×</option>
+    </select>
+    <select id="solverSelect" class="select" aria-label="解法选择">
+      <option value="CFOP" selected>CFOP（速拧）</option>
+      <option value="LBL">LBL（分层法）</option>
+    </select>
+    <button id="btnUndo" class="btn" type="button">撤销</button>
+    <button id="btnRedo" class="btn" type="button">重做</button>
+    <button id="btnReset" class="btn danger" type="button">重置</button>
+    <button id="btnSkip" class="btn ghost hidden" type="button">跳过动画</button>
+  </div>
+
+  <div class="hint">拖拽旋转视角 · 滚轮缩放 · 双击复位 · 点击小面后点弧形箭头转动</div>
+  <div id="toast" class="toast"></div>
+
+  <div id="helpModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="modal-panel">
+      <div class="modal-head"><h2 id="helpTitle">操作与求解公式</h2><button id="btnCloseHelp" class="btn ghost" type="button">关闭</button></div>
+      <div class="help-grid">
+        <div class="help-card"><b>键盘转面</b><p>小写 <code>u d l r f b</code> = 顺时针；<code>Shift + 字母</code> = 逆时针。例：<code>r</code> 是 R，<code>Shift+r</code> 是 R'。</p></div>
+        <div class="help-card"><b>视角</b><p>鼠标左键拖拽或单指拖拽旋转；滚轮缩放；双击复位。可选 <code>X/Y/Z</code> 微调视角。</p></div>
+        <div class="help-card"><b>鼠标转面</b><p>点击任意小面，该面所属外层层会高亮，并出现两个弧形箭头：顺时针 / 逆时针。点击箭头执行。</p></div>
+        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 暂停/继续自动演示 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
+      </div>
+      <h3>CFOP 速拧阶段说明（默认）</h3>
+      <div class="help-grid">
+        <div class="help-card"><b>Cross（十字）</b><p>白中心朝下，复用 190,080 状态 BFS 表，把 4 条白棱最短归位（≤8 步）。</p></div>
+        <div class="help-card"><b>F2L（前两层）</b><p>角块 + 棱块成对插入 4 个槽位；识别 41 个标准 case，必要时先取出再重试；会尝试 24 种槽位顺序取最短。</p></div>
+        <div class="help-card"><b>OLL（顶层朝向）</b><p>两段式：先顶面十字（点 / 线 / L），再做 7 个顶面朝向 case（Sune / Antisune / H / Pi / T / U / L）。</p></div>
+        <div class="help-card"><b>PLL（顶层排列）</b><p>两段式：先排角（Aa / Ab / T / Y / E 等），再排棱（Ua / Ub / H；Z 使用组合公式）。</p></div>
+      </div>
+      <h3>LBL 阶段公式表</h3>
+      <table class="help-table">
+        <tr><th>阶段</th><th>常用公式 / 做法</th></tr>
+        <tr><td>十字(白)</td><td>白中心朝下，逐条棱落位；程序使用状态查表插入。</td></tr>
+        <tr><td>第一层角</td><td><code>R U R'</code> · <code>F' U' F</code> · <code>R U2 R' U' R U R'</code>（白面朝上）</td></tr>
+        <tr><td>中棱(F2L)</td><td><code>U R U' R' U' F' U F</code> · <code>U' F' U F U R U' R'</code></td></tr>
+        <tr><td>顶面十字</td><td><code>F R U R' U' F'</code> 及其逆公式</td></tr>
+        <tr><td>顶面朝向(OLL)</td><td><code>Sune: R U R' U R U2 R'</code> · <code>Antisune: R U2 R' U' R U' R'</code></td></tr>
+        <tr><td>顶层排列(PLL)</td><td>T 交换、U 棱三循环、角三循环，配合 U 层调整。</td></tr>
+      </table>
+      <p class="muted">解法选择会保存到 <code>localStorage</code>；CFOP 失败时会自动回落到 LBL 并在状态面板显式提示。URL 参数：<code>?scramble=R%20U%20R'</code> 复现打乱；<code>?moves=...</code> 注入走法；<code>?method=CFOP|LBL</code> 指定解法；<code>?nosound=1</code> 静音。求解器不依赖反转打乱序列。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+(function (root) {
+  'use strict';
+
+  // Coordinate convention: +x = R, -x = L, +y = U, -y = D, +z = F, -z = B.
+  // Face colors: U=white, D=yellow, R=red, L=orange, F=green, B=blue.
+  var FACE_COLORS = {
+    U: 'yellow', D: 'white', R: 'red', L: 'orange', F: 'green', B: 'blue'
+  };
+  var AXIS_FACE = {
+    '0,1,0': 'U', '0,-1,0': 'D', '1,0,0': 'R', '-1,0,0': 'L', '0,0,1': 'F', '0,0,-1': 'B'
+  };
+
+  var IDENTITY = [1,0,0, 0,1,0, 0,0,1];
+
+  // Right-handed rotations. Positive means +90 degrees around the named axis.
+  var ROT_X_POS = [1,0,0, 0,0,-1, 0,1,0];
+  var ROT_X_NEG = [1,0,0, 0,0,1, 0,-1,0];
+  var ROT_Y_POS = [0,0,1, 0,1,0, -1,0,0];
+  var ROT_Y_NEG = [0,0,-1, 0,1,0, 1,0,0];
+  var ROT_Z_POS = [0,-1,0, 1,0,0, 0,0,1];
+  var ROT_Z_NEG = [0,1,0, -1,0,0, 0,0,1];
+
+  // Clockwise Singmaster turn as seen from outside the face.
+  // For an outward normal, clockwise = -90 degrees around that normal.
+  var MOVE_DEFS = {
+    U: { axis: 'y', layer: 1, cw: ROT_Y_NEG },
+    D: { axis: 'y', layer: -1, cw: ROT_Y_POS },
+    R: { axis: 'x', layer: 1, cw: ROT_X_NEG },
+    L: { axis: 'x', layer: -1, cw: ROT_X_POS },
+    F: { axis: 'z', layer: 1, cw: ROT_Z_NEG },
+    B: { axis: 'z', layer: -1, cw: ROT_Z_POS }
+  };
+
+  function cloneMatrix(m) { return m.slice(); }
+  function mul3(a, b) {
+    var out = new Array(9);
+    for (var r = 0; r < 3; r++) {
+      for (var c = 0; c < 3; c++) {
+        out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+      }
+    }
+    return out;
+  }
+  function mulVec(m, v) {
+    return [
+      m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+      m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+      m[6] * v[0] + m[7] * v[1] + m[8] * v[2]
+    ];
+  }
+  function keyVec(v) { return v[0] + ',' + v[1] + ',' + v[2]; }
+  function faceFromNormal(n) { return AXIS_FACE[keyVec(n)] || null; }
+
+  function invertMatrix(m) {
+    // Rotation matrices are orthonormal: inverse == transpose.
+    return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+  }
+
+  function makeCubie(type, pos, stickers) {
+    return {
+      type: type,
+      pos: pos.slice(),
+      rot: IDENTITY.slice(),
+      stickers: stickers.map(function (s) { return { local: s.local.slice(), color: s.color }; })
+    };
+  }
+
+  function buildSolvedCubies() {
+    var list = [];
+    for (var x = -1; x <= 1; x++) {
+      for (var y = -1; y <= 1; y++) {
+        for (var z = -1; z <= 1; z++) {
+          if (x === 0 && y === 0 && z === 0) continue;
+          var nonZero = (x !== 0 ? 1 : 0) + (y !== 0 ? 1 : 0) + (z !== 0 ? 1 : 0);
+          var type = nonZero === 3 ? 'corner' : (nonZero === 2 ? 'edge' : 'center');
+          var localDirs = [];
+          if (x !== 0) localDirs.push([x, 0, 0]);
+          if (y !== 0) localDirs.push([0, y, 0]);
+          if (z !== 0) localDirs.push([0, 0, z]);
+          var stickers = localDirs.map(function (d) { return { local: d, color: faceFromNormal(d) }; });
+          list.push(makeCubie(type, [x, y, z], stickers));
+        }
+      }
+    }
+    return list;
+  }
+
+  function CubeModel() {
+    this.cubies = buildSolvedCubies();
+  }
+
+  CubeModel.prototype.clone = function () {
+    var c = Object.create(CubeModel.prototype);
+    c.cubies = this.cubies.map(function (cu) {
+      return {
+        type: cu.type,
+        pos: cu.pos.slice(),
+        rot: cu.rot.slice(),
+        stickers: cu.stickers.map(function (s) { return { local: s.local.slice(), color: s.color }; })
+      };
+    });
+    return c;
+  };
+
+  CubeModel.prototype.toState = function () {
+    return {
+      cubies: this.cubies.map(function (cu) {
+        return {
+          type: cu.type,
+          pos: cu.pos.slice(),
+          rot: cu.rot.slice(),
+          stickers: cu.stickers.map(function (s) { return { local: s.local.slice(), color: s.color }; })
+        };
+      })
+    };
+  };
+
+  CubeModel.fromState = function (state) {
+    var c = Object.create(CubeModel.prototype);
+    if (!state || !Array.isArray(state.cubies) || state.cubies.length !== 26) {
+      throw new Error('Invalid cube state');
+    }
+    c.cubies = state.cubies.map(function (cu) {
+      return {
+        type: cu.type,
+        pos: cu.pos.slice(),
+        rot: cu.rot.slice(),
+        stickers: cu.stickers.map(function (s) { return { local: s.local.slice(), color: s.color }; })
+      };
+    });
+    return c;
+  };
+
+  CubeModel.prototype.applyMove = function (move) {
+    var parsed = CubeModel.parseMove(move);
+    if (!parsed) throw new Error('Unknown move: ' + move);
+    var def = MOVE_DEFS[parsed.face];
+    var rot;
+    if (parsed.amount === 1) rot = def.cw;
+    else if (parsed.amount === 2) rot = mul3(def.cw, def.cw);
+    else if (parsed.amount === 3) rot = mul3(def.cw, mul3(def.cw, def.cw));
+    else throw new Error('Bad move amount');
+    var axisIndex = def.axis === 'x' ? 0 : (def.axis === 'y' ? 1 : 2);
+    for (var i = 0; i < this.cubies.length; i++) {
+      var cu = this.cubies[i];
+      if (cu.pos[axisIndex] !== def.layer) continue;
+      cu.pos = mulVec(rot, cu.pos);
+      cu.rot = mul3(rot, cu.rot);
+    }
+    return this;
+  };
+
+  CubeModel.prototype.applySequence = function (seq) {
+    var moves = CubeModel.parseSequence(seq);
+    for (var i = 0; i < moves.length; i++) this.applyMove(moves[i]);
+    return this;
+  };
+
+  CubeModel.prototype.isSolved = function () {
+    var faces = this.getFacelets();
+    for (var k in faces) {
+      if (!Object.prototype.hasOwnProperty.call(faces, k)) continue;
+      var f = faces[k];
+      var first = f[1][1];
+      for (var r = 0; r < 3; r++) {
+        for (var c = 0; c < 3; c++) {
+          if (f[r][c] !== first) return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  CubeModel.prototype.getFacelets = function () {
+    var faces = {};
+    var names = ['U','D','R','L','F','B'];
+    for (var i = 0; i < names.length; i++) {
+      faces[names[i]] = [[null,null,null],[null,null,null],[null,null,null]];
+    }
+    for (var j = 0; j < this.cubies.length; j++) {
+      var cu = this.cubies[j];
+      for (var k = 0; k < cu.stickers.length; k++) {
+        var st = cu.stickers[k];
+        var n = mulVec(cu.rot, st.local);
+        var face = faceFromNormal(n);
+        if (!face) continue;
+        var r, c;
+        if (face === 'U') { r = 1 - cu.pos[2]; c = cu.pos[0] + 1; }
+        else if (face === 'D') { r = cu.pos[2] + 1; c = cu.pos[0] + 1; }
+        else if (face === 'F') { r = 1 - cu.pos[1]; c = cu.pos[0] + 1; }
+        else if (face === 'B') { r = 1 - cu.pos[1]; c = 1 - cu.pos[0]; }
+        else if (face === 'R') { r = 1 - cu.pos[1]; c = 1 - cu.pos[2]; }
+        else if (face === 'L') { r = 1 - cu.pos[1]; c = cu.pos[2] + 1; }
+        faces[face][r][c] = st.color;
+      }
+    }
+    return faces;
+  };
+
+  // Return the world-space color on a cubie in a given world-normal direction.
+  CubeModel.prototype.colorAt = function (cu, worldNormal) {
+    var inv = invertMatrix(cu.rot);
+    var local = mulVec(inv, worldNormal);
+    var key = keyVec(local);
+    for (var i = 0; i < cu.stickers.length; i++) {
+      if (keyVec(cu.stickers[i].local) === key) return cu.stickers[i].color;
+    }
+    return null;
+  };
+
+  CubeModel.prototype.getCubies = function () { return this.cubies; };
+
+  CubeModel.prototype.findCubieByColors = function (colors) {
+    var want = colors.slice().sort().join('');
+    for (var i = 0; i < this.cubies.length; i++) {
+      var c = this.cubies[i];
+      var got = c.stickers.map(function (s) { return s.color; }).sort().join('');
+      if (got === want) return c;
+    }
+    return null;
+  };
+
+  CubeModel.prototype.countUnsolvedFace = function (face) {
+    var f = this.getFacelets()[face];
+    var center = f[1][1];
+    var n = 0;
+    for (var r = 0; r < 3; r++) for (var c = 0; c < 3; c++) if (f[r][c] !== center) n++;
+    return n;
+  };
+
+  CubeModel.prototype.scramble = function (min, max) {
+    min = min || 20;
+    max = max || 25;
+    var faces = ['U','D','L','R','F','B'];
+    var suffixes = ['', "'", '2'];
+    var len = min + Math.floor(Math.random() * (max - min + 1));
+    var moves = [];
+    var prev = null;
+    for (var i = 0; i < len; i++) {
+      var f;
+      do { f = faces[Math.floor(Math.random() * faces.length)]; } while (f === prev);
+      prev = f;
+      moves.push(f + suffixes[Math.floor(Math.random() * suffixes.length)]);
+    }
+    this.applySequence(moves);
+    return moves;
+  };
+
+  CubeModel.parseMove = function (move) {
+    if (typeof move !== 'string') return null;
+    var m = move.trim().toUpperCase();
+    if (!/^[UDLRFB]('|2)?$/.test(m)) return null;
+    var face = m[0];
+    if (!MOVE_DEFS[face]) return null;
+    var amount = 1;
+    if (m.slice(1) === "'") amount = 3;
+    else if (m.slice(1) === '2') amount = 2;
+    else if (m.length !== 1) return null;
+    return { face: face, amount: amount, name: face + (amount === 1 ? '' : (amount === 2 ? '2' : "'")), axis: MOVE_DEFS[face].axis, layer: MOVE_DEFS[face].layer };
+  };
+
+  CubeModel.parseSequence = function (seq) {
+    if (Array.isArray(seq)) {
+      var out = [];
+      for (var i = 0; i < seq.length; i++) {
+        var p = CubeModel.parseMove(String(seq[i]));
+        if (!p) throw new Error('Unknown move: ' + seq[i]);
+        out.push(p.name);
+      }
+      return out;
+    }
+    if (typeof seq !== 'string') return [];
+    return seq.trim().split(/\s+/).filter(Boolean).map(function (m) {
+      var p = CubeModel.parseMove(m);
+      if (!p) throw new Error('Unknown move: ' + m);
+      return p.name;
+    });
+  };
+
+  CubeModel.invertMove = function (move) {
+    var p = CubeModel.parseMove(move);
+    if (!p) throw new Error('Unknown move: ' + move);
+    return p.face + (p.amount === 1 ? "'" : (p.amount === 2 ? '2' : ''));
+  };
+
+  CubeModel.invertSequence = function (seq) {
+    var moves = CubeModel.parseSequence(seq);
+    var out = [];
+    for (var i = moves.length - 1; i >= 0; i--) out.push(CubeModel.invertMove(moves[i]));
+    return out;
+  };
+
+  CubeModel.faceColors = FACE_COLORS;
+  CubeModel.moveDefs = MOVE_DEFS;
+  CubeModel.identity = IDENTITY;
+  CubeModel.rotation = {
+    xPos: ROT_X_POS, xNeg: ROT_X_NEG,
+    yPos: ROT_Y_POS, yNeg: ROT_Y_NEG,
+    zPos: ROT_Z_POS, zNeg: ROT_Z_NEG
+  };
+  CubeModel.mul3 = mul3;
+  CubeModel.mulVec = mulVec;
+  CubeModel.faceFromNormal = faceFromNormal;
+
+  root.CubeModel = CubeModel;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalThis !== 'undefined' ? globalThis : this).CubeModel };
+
+</script>
+<script>
+(function (root) {
+  'use strict';
+  var CM = root.CubeModel;
+  
+  if (!CM) throw new Error('CubeModel is required before CubeSolver');
+
+  var FACE_NAMES = ['U', 'D', 'R', 'L', 'F', 'B'];
+  var NORMALS = [[0,1,0],[0,-1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
+  var DIR = { U:[0,1,0], D:[0,-1,0], R:[1,0,0], L:[-1,0,0], F:[0,0,1], B:[0,0,-1] };
+  var U_EDGE_POS = [[0,1,1],[1,1,0],[0,1,-1],[-1,1,0]];
+  var U_CORNER_POS = [[1,1,1],[-1,1,1],[-1,1,-1],[1,1,-1]];
+  var U_CORNER_SIDES = [
+    [[1,0,0],[0,0,1]],
+    [[-1,0,0],[0,0,1]],
+    [[-1,0,0],[0,0,-1]],
+    [[1,0,0],[0,0,-1]]
+  ];
+  var U_CORNER_SETS = [['U','R','F'],['U','F','L'],['U','L','B'],['U','B','R']];
+  var U_EDGE_SETS = [['U','F'],['U','R'],['U','B'],['U','L']];
+
+  function cubieAt(cube, pos) {
+    var arr = cube.getCubies();
+    for (var i = 0; i < arr.length; i++) {
+      var p = arr[i].pos;
+      if (p[0] === pos[0] && p[1] === pos[1] && p[2] === pos[2]) return arr[i];
+    }
+    return null;
+  }
+  function keyOfPos(p) { return p[0] + ',' + p[1] + ',' + p[2]; }
+  function hasColors(cu, colors) {
+    var got = cu.stickers.map(function (s) { return s.color; }).sort().join('');
+    var want = colors.slice().sort().join('');
+    return got === want;
+  }
+  function findByColors(cube, colors) { return cube.findCubieByColors(colors); }
+  function colorSetKey(cu) {
+    var a = [];
+    for (var i = 0; i < cu.stickers.length; i++) a.push(cu.stickers[i].color);
+    a.sort();
+    return a.join('');
+  }
+  function permIndex(cu, sets, fallback) {
+    var k = colorSetKey(cu);
+    for (var i = 0; i < sets.length; i++) {
+      var b = sets[i].slice().sort().join('');
+      if (b === k) return i;
+    }
+    return fallback;
+  }
+  function crossSolved(c) {
+    var targets = [
+      [['D','F'], [0,-1,1]],
+      [['D','R'], [1,-1,0]],
+      [['D','B'], [0,-1,-1]],
+      [['D','L'], [-1,-1,0]]
+    ];
+    for (var i = 0; i < targets.length; i++) {
+      var cu = findByColors(c, targets[i][0]);
+      if (!cu || keyOfPos(cu.pos) !== keyOfPos(targets[i][1])) return false;
+      if (c.colorAt(cu, DIR.D) !== 'D') return false;
+    }
+    return true;
+  }
+  function firstLayerSolved(c) {
+    var f = c.getFacelets();
+    for (var r = 0; r < 3; r++) for (var q = 0; q < 3; q++) if (f.D[r][q] !== 'D') return false;
+    var sides = ['F','R','B','L'];
+    for (var i = 0; i < sides.length; i++) {
+      var face = sides[i], center = f[face][1][1];
+      for (var q2 = 0; q2 < 3; q2++) if (f[face][2][q2] !== center) return false;
+    }
+    return true;
+  }
+  function f2lSolved(c) {
+    var f = c.getFacelets();
+    for (var r = 0; r < 3; r++) for (var q = 0; q < 3; q++) if (f.D[r][q] !== 'D') return false;
+    var sides = ['F','R','B','L'];
+    for (var i = 0; i < sides.length; i++) {
+      var face = sides[i], center = f[face][1][1];
+      for (var rr = 1; rr < 3; rr++) for (var cc = 0; cc < 3; cc++) {
+        if (f[face][rr][cc] !== center) return false;
+      }
+    }
+    return true;
+  }
+
+  // ---- white cross lookup table ----
+  var SLOTS = [];
+  for (var sx = -1; sx <= 1; sx++) for (var sy = -1; sy <= 1; sy++) for (var sz = -1; sz <= 1; sz++) {
+    var nonz = (sx !== 0 ? 1 : 0) + (sy !== 0 ? 1 : 0) + (sz !== 0 ? 1 : 0);
+    if (nonz === 2) SLOTS.push([sx, sy, sz]);
+  }
+  var SLOT_INDEX = {};
+  for (var si0 = 0; si0 < SLOTS.length; si0++) SLOT_INDEX[keyOfPos(SLOTS[si0])] = si0;
+  var NORMAL_INDEX = {};
+  for (var ni0 = 0; ni0 < NORMALS.length; ni0++) NORMAL_INDEX[keyOfPos(NORMALS[ni0])] = ni0;
+  var ALL_MOVES = [];
+  for (var fi = 0; fi < FACE_NAMES.length; fi++) {
+    for (var ai = 1; ai <= 3; ai++) {
+      ALL_MOVES.push(CM.parseMove(FACE_NAMES[fi] + (ai === 1 ? '' : (ai === 2 ? '2' : "'"))));
+    }
+  }
+  function rotationFor(p) {
+    var def = CM.moveDefs[p.face];
+    var R = def.cw;
+    if (p.amount === 2) R = CM.mul3(R, R);
+    if (p.amount === 3) R = CM.mul3(R, CM.mul3(R, R));
+    return R;
+  }
+  var MOVE_INFO = ALL_MOVES.map(function (p) {
+    var def = CM.moveDefs[p.face];
+    var inv = CM.invertMove(p.name);
+    var invIdx = -1;
+    for (var i = 0; i < ALL_MOVES.length; i++) if (ALL_MOVES[i].name === inv) { invIdx = i; break; }
+    return {
+      p: p, R: rotationFor(p), invIdx: invIdx,
+      axis: def.axis === 'x' ? 0 : (def.axis === 'y' ? 1 : 2),
+      layer: def.layer
+    };
+  });
+  function applyCrossState(state, m) {
+    var out = state.slice();
+    for (var i = 0; i < 4; i++) {
+      var e = state[i], slot = e & 15, normal = e >> 4;
+      var pos = SLOTS[slot];
+      if (pos[m.axis] !== m.layer) continue;
+      var np = CM.mulVec(m.R, pos);
+      var nn = CM.mulVec(m.R, NORMALS[normal]);
+      out[i] = SLOT_INDEX[keyOfPos(np)] | (NORMAL_INDEX[keyOfPos(nn)] << 4);
+    }
+    return out;
+  }
+  function crossKey(state) {
+    return state[0] | (state[1] << 7) | (state[2] << 14) | (state[3] << 21);
+  }
+  function crossStateOf(cube) {
+    var st = [];
+    var colors = [['D','F'],['D','R'],['D','B'],['D','L']];
+    for (var i = 0; i < colors.length; i++) {
+      var cu = findByColors(cube, colors[i]);
+      var si = SLOT_INDEX[keyOfPos(cu.pos)];
+      var white = null;
+      for (var j = 0; j < cu.stickers.length; j++) if (cu.stickers[j].color === 'D') white = cu.stickers[j];
+      var n = CM.mulVec(cu.rot, white.local);
+      st.push(si | (NORMAL_INDEX[keyOfPos(n)] << 4));
+    }
+    return st;
+  }
+  // Same BFS over the 190,080 white-cross states.  A perfect rank over
+  // (ordered 4 slots, 4 orientation bits) gives a direct-address visited
+  // table, which keeps the one-time build fast.
+  function buildCrossTable() {
+    var trans = new Uint8Array(MOVE_INFO.length * 96);
+    for (var mi = 0; mi < MOVE_INFO.length; mi++) {
+      var info = MOVE_INFO[mi];
+      var base = mi * 96;
+      for (var s = 0; s < 12; s++) {
+        for (var o = 0; o < 6; o++) {
+          var v = s | (o << 4);
+          var pos = SLOTS[s];
+          if (pos[info.axis] === info.layer) {
+            var np = CM.mulVec(info.R, pos);
+            var nn = CM.mulVec(info.R, NORMALS[o]);
+            v = SLOT_INDEX[keyOfPos(np)] | (NORMAL_INDEX[keyOfPos(nn)] << 4);
+          }
+          trans[base + (s | (o << 4))] = v;
+        }
+      }
+    }
+    var obit = new Int8Array(96).fill(-1);
+    for (var si = 0; si < 12; si++) {
+      var sp = SLOTS[si];
+      var ns = [];
+      for (var a = 0; a < 3; a++) {
+        if (sp[a] !== 0) {
+          var un = [0, 0, 0];
+          un[a] = sp[a];
+          ns.push(NORMAL_INDEX[keyOfPos(un)]);
+        }
+      }
+      ns.sort(function (x, y) { return x - y; });
+      obit[si | (ns[0] << 4)] = 0;
+      obit[si | (ns[1] << 4)] = 1;
+    }
+    var pop = new Uint8Array(4096);
+    for (var pi = 1; pi < 4096; pi++) pop[pi] = pop[pi >> 1] + (pi & 1);
+    var low = new Uint16Array(12);
+    for (var li = 0; li < 12; li++) low[li] = (1 << li) - 1;
+    function indexOfKey(k) {
+      var v0 = k & 127, v1 = (k >> 7) & 127, v2 = (k >> 14) & 127, v3 = (k >> 21) & 127;
+      var s0 = v0 & 15, s1 = v1 & 15, s2 = v2 & 15, s3 = v3 & 15;
+      var used = 1 << s0;
+      var r = s0 * 990;
+      r += (s1 - pop[used & low[s1]]) * 90;
+      used |= 1 << s1;
+      r += (s2 - pop[used & low[s2]]) * 9;
+      used |= 1 << s2;
+      r += s3 - pop[used & low[s3]];
+      return r * 16 + (obit[v0] | (obit[v1] << 1) | (obit[v2] << 2) | (obit[v3] << 3));
+    }
+    var visited = new Uint8Array(190080);
+    var parent = new Int32Array(190080);
+    var moveIdx = new Uint8Array(190080);
+    var queue = new Int32Array(190080 + 8);
+    var qIndex = new Int32Array(190080 + 8);
+    var targets = [[0,-1,1],[1,-1,0],[0,-1,-1],[-1,-1,0]];
+    var start = 0;
+    for (var ti = 0; ti < 4; ti++) {
+      start |= (SLOT_INDEX[keyOfPos(targets[ti])] | (1 << 4)) << (7 * ti);
+    }
+    var count = 1;
+    var startIdx = indexOfKey(start);
+    queue[0] = start;
+    qIndex[0] = startIdx;
+    parent[startIdx] = -1;
+    moveIdx[startIdx] = 255;
+    visited[startIdx] = 1;
+    for (var head = 0; head < count; head++) {
+      var k = queue[head];
+      var curIdx = qIndex[head];
+      var a0 = k & 127, a1 = (k >> 7) & 127, a2 = (k >> 14) & 127, a3 = (k >> 21) & 127;
+      for (var m = 0; m < MOVE_INFO.length; m++) {
+        var tb = m * 96;
+        var n0 = trans[tb + a0], n1 = trans[tb + a1], n2 = trans[tb + a2], n3 = trans[tb + a3];
+        var b0 = n0 & 15, b1 = n1 & 15, b2 = n2 & 15, b3 = n3 & 15;
+        var used2 = 1 << b0;
+        var rr = b0 * 990;
+        rr += (b1 - pop[used2 & low[b1]]) * 90;
+        used2 |= 1 << b1;
+        rr += (b2 - pop[used2 & low[b2]]) * 9;
+        used2 |= 1 << b2;
+        rr += b3 - pop[used2 & low[b3]];
+        var ni = rr * 16 + (obit[n0] | (obit[n1] << 1) | (obit[n2] << 2) | (obit[n3] << 3));
+        if (!visited[ni]) {
+          visited[ni] = 1;
+          queue[count] = n0 | (n1 << 7) | (n2 << 14) | (n3 << 21);
+          qIndex[count] = ni;
+          parent[ni] = curIdx;
+          moveIdx[ni] = m;
+          count++;
+        }
+      }
+    }
+    var map = {
+      size: count,
+      get: function (key) {
+        var idx = indexOfKey(key);
+        return visited[idx] ? idx : undefined;
+      }
+    };
+    return { map: map, parent: parent, moveIdx: moveIdx, count: count };
+  }
+  var CROSS_TABLE = null;
+  function ensureCrossTable() {
+    if (!CROSS_TABLE) CROSS_TABLE = buildCrossTable();
+    return CROSS_TABLE;
+  }
+  function solveCross(cube) {
+    var tbl = ensureCrossTable();
+    var idx = tbl.map.get(crossKey(crossStateOf(cube)));
+    if (idx === undefined) return null;
+    var out = [];
+    while (tbl.parent[idx] !== -1) {
+      out.push(CM.invertMove(ALL_MOVES[tbl.moveIdx[idx]].name));
+      idx = tbl.parent[idx];
+    }
+    return out;
+  }
+
+  // ---- first layer corners ----
+  var CORNERS = [
+    { name:'DFR', colors:['D','R','F'], pos:[1,-1,1], up:[1,1,1], A:'R', B:'F', eject:["R","U'","R'"],
+      algs:{ U:["R U2 R' U' R U R'","F' U2 F U F' U' F"], R:["R U R'"], F:["F' U' F"] } },
+    { name:'DFL', colors:['D','F','L'], pos:[-1,-1,1], up:[-1,1,1], A:'L', B:'F', eject:["L'","U","L"],
+      algs:{ U:["L' U2 L U L' U' L","F U2 F' U' F U F'"], L:["L' U' L"], F:["F U F'"] } },
+    { name:'DBL', colors:['D','L','B'], pos:[-1,-1,-1], up:[-1,1,-1], A:'L', B:'B', eject:["L","U'","L'"],
+      algs:{ U:["L U2 L' U' L U L'","B' U2 B U B' U' B"], L:["L U L'"], B:["B' U' B"] } },
+    { name:'DBR', colors:['D','B','R'], pos:[1,-1,-1], up:[1,1,-1], A:'R', B:'B', eject:["R'","U","R"],
+      algs:{ U:["R' U2 R U R' U' R","B U2 B' U' B U B'"], R:["R' U' R"], B:["B U B'"] } }
+  ];
+  function cornerSolved(c, t) {
+    var cu = findByColors(c, t.colors);
+    return !!cu && keyOfPos(cu.pos) === keyOfPos(t.pos) && c.colorAt(cu, DIR.D) === 'D';
+  }
+  function cornersKeep(c, idx) {
+    if (!crossSolved(c)) return false;
+    for (var i = 0; i < idx; i++) if (!cornerSolved(c, CORNERS[i])) return false;
+    return true;
+  }
+  function applyAndRecord(cube, seq, stage, formula, steps) {
+    cube.applySequence(seq);
+    var moves = CM.parseSequence(seq);
+    for (var i = 0; i < moves.length; i++) steps.push({ move: moves[i], stage: stage, formula: formula });
+    return moves;
+  }
+  function solveCorners(cube, steps) {
+    for (var idx = 0; idx < CORNERS.length; idx++) {
+      var t = CORNERS[idx];
+      if (cornerSolved(cube, t)) continue;
+      var cu = findByColors(cube, t.colors);
+      if (!cu) return false;
+      if (cu.pos[1] === -1) {
+        var slot = null;
+        for (var i = 0; i < CORNERS.length; i++) {
+          if (CORNERS[i].pos[0] === cu.pos[0] && CORNERS[i].pos[2] === cu.pos[2]) slot = CORNERS[i];
+        }
+        if (!slot) return false;
+        var test = cube.clone();
+        test.applySequence(slot.eject);
+        if (!cornersKeep(test, idx)) return false;
+        applyAndRecord(cube, slot.eject, '第一层角', '角块取出：' + CM.parseSequence(slot.eject).join(' '), steps);
+        cu = findByColors(cube, t.colors);
+      }
+      if (cu.pos[1] !== 1) return false;
+      var prefixes = ['', 'U', 'U2', "U'"];
+      var aligned = false;
+      for (var pi = 0; pi < prefixes.length; pi++) {
+        var d = cube.clone();
+        if (prefixes[pi]) d.applySequence(prefixes[pi]);
+        var y = findByColors(d, t.colors);
+        if (y && keyOfPos(y.pos) === keyOfPos(t.up)) {
+          if (prefixes[pi]) applyAndRecord(cube, prefixes[pi], '第一层角', 'U 层调整', steps);
+          aligned = true;
+          break;
+        }
+      }
+      if (!aligned) return false;
+      cu = findByColors(cube, t.colors);
+      var orient = null;
+      if (cube.colorAt(cu, DIR.U) === 'D') orient = 'U';
+      else if (cube.colorAt(cu, DIR[t.A]) === 'D') orient = t.A;
+      else if (cube.colorAt(cu, DIR[t.B]) === 'D') orient = t.B;
+      if (!orient) return false;
+      var algList = t.algs[orient];
+      var done = false;
+      for (var ai = 0; ai < algList.length; ai++) {
+        var alg = algList[ai];
+        var trial = cube.clone();
+        trial.applySequence(alg);
+        if (cornerSolved(trial, t) && cornersKeep(trial, idx)) {
+          applyAndRecord(cube, alg, '第一层角', '角块插入：' + alg, steps);
+          done = true;
+          break;
+        }
+      }
+      if (!done) return false;
+    }
+    return firstLayerSolved(cube);
+  }
+
+  // ---- second layer edges ----
+  var MIDS = [
+    { name:'FR', colors:['F','R'], pos:[1,0,1], A:'R', B:'F', algs:[
+      "U R U' R' U' F' U F", "U' F' U F U R U' R'", "U R U R' U' F' U' F",
+      "U' F' U' F U R U R'", "R U' R' U' F' U F", "F' U F U R U' R'"] },
+    { name:'FL', colors:['F','L'], pos:[-1,0,1], A:'L', B:'F', algs:[
+      "U' L' U L U F U' F'", "U F U' F' U' L' U L", "U' L' U' L U F U F'",
+      "U F U F' U' L' U' L", "L' U L U F U' F'", "F U' F' U' L' U L"] },
+    { name:'BL', colors:['B','L'], pos:[-1,0,-1], A:'L', B:'B', algs:[
+      "U L U' L' U' B' U B", "U' B' U B U L U' L'", "U L U L' U' B' U' B",
+      "U' B' U' B U L U L'", "L U' L' U' B' U B", "B' U B U L U' L'"] },
+    { name:'BR', colors:['B','R'], pos:[1,0,-1], A:'R', B:'B', algs:[
+      "U' R' U R U B U' B'", "U B U' B' U' R' U R", "U' R' U' R U B U B'",
+      "U B U B' U' R' U' R", "R' U R U B U' B'", "B U' B' U' R' U R"] }
+  ];
+  function midSolved(c, t) {
+    var cu = findByColors(c, t.colors);
+    if (!cu || keyOfPos(cu.pos) !== keyOfPos(t.pos)) return false;
+    return c.colorAt(cu, DIR[t.A]) === t.A && c.colorAt(cu, DIR[t.B]) === t.B;
+  }
+  function midsKeep(c, idx) {
+    if (!firstLayerSolved(c)) return false;
+    for (var i = 0; i < idx; i++) if (!midSolved(c, MIDS[i])) return false;
+    return true;
+  }
+  function solveMids(cube, steps) {
+    for (var idx = 0; idx < MIDS.length; idx++) {
+      var t = MIDS[idx];
+      if (midSolved(cube, t)) continue;
+      var cu = findByColors(cube, t.colors);
+      if (!cu) return false;
+      if (cu.pos[1] === 0) {
+        var slot = null;
+        for (var i = 0; i < MIDS.length; i++) {
+          if (MIDS[i].pos[0] === cu.pos[0] && MIDS[i].pos[2] === cu.pos[2]) slot = MIDS[i];
+        }
+        if (!slot) return false;
+        var ejected = false;
+        for (var ei = 0; ei < slot.algs.length; ei++) {
+          var et = cube.clone();
+          et.applySequence(slot.algs[ei]);
+          var eu = findByColors(et, t.colors);
+          if (eu && eu.pos[1] === 1 && midsKeep(et, idx)) {
+            applyAndRecord(cube, slot.algs[ei], '中棱(F2L)', '中棱取出：' + slot.algs[ei], steps);
+            ejected = true;
+            break;
+          }
+        }
+        if (!ejected) return false;
+        cu = findByColors(cube, t.colors);
+      }
+      if (cu.pos[1] !== 1) return false;
+      var best = null;
+      var prefixes = ['', 'U', 'U2', "U'"];
+      for (var pi = 0; pi < prefixes.length; pi++) {
+        for (var ai = 0; ai < t.algs.length; ai++) {
+          var dt = cube.clone();
+          if (prefixes[pi]) dt.applySequence(prefixes[pi]);
+          dt.applySequence(t.algs[ai]);
+          if (midSolved(dt, t) && midsKeep(dt, idx)) {
+            var len = (prefixes[pi] ? 1 : 0) + CM.parseSequence(t.algs[ai]).length;
+            if (!best || len < best.len) best = { pre: prefixes[pi], alg: t.algs[ai], len: len };
+          }
+        }
+      }
+      if (!best) return false;
+      if (best.pre) applyAndRecord(cube, best.pre, '中棱(F2L)', 'U 层调整', steps);
+      applyAndRecord(cube, best.alg, '中棱(F2L)', '中棱插入：' + best.alg, steps);
+    }
+    return f2lSolved(cube);
+  }
+
+  // ---- last layer ----
+  function topEdgeKey(c) {
+    var out = '';
+    for (var i = 0; i < U_EDGE_POS.length; i++) {
+      var cu = cubieAt(c, U_EDGE_POS[i]);
+      out += (cu && c.colorAt(cu, DIR.U) === 'U') ? '1' : '0';
+    }
+    return out;
+  }
+  function topCornerKey(c) {
+    var out = '';
+    for (var i = 0; i < U_CORNER_POS.length; i++) {
+      var cu = cubieAt(c, U_CORNER_POS[i]);
+      if (!cu) return '????';
+      if (c.colorAt(cu, DIR.U) === 'U') out += '0';
+      else if (c.colorAt(cu, U_CORNER_SIDES[i][0]) === 'U') out += '1';
+      else if (c.colorAt(cu, U_CORNER_SIDES[i][1]) === 'U') out += '2';
+      else out += '?';
+    }
+    return out;
+  }
+  function pllKey(c) {
+    var cp = '', ep = '';
+    for (var i = 0; i < U_CORNER_POS.length; i++) {
+      var cu = cubieAt(c, U_CORNER_POS[i]);
+      if (!cu) return '????|????';
+      cp += permIndex(cu, U_CORNER_SETS, '?');
+    }
+    for (var j = 0; j < U_EDGE_POS.length; j++) {
+      var ce = cubieAt(c, U_EDGE_POS[j]);
+      if (!ce) return '????|????';
+      ep += permIndex(ce, U_EDGE_SETS, '?');
+    }
+    return cp + '|' + ep;
+  }
+  var CROSS_MACROS = [
+    { name:'U 层调整', moves:["U"] },
+    { name:'U 层调整', moves:["U'"] },
+    { name:'U 层调整', moves:["U2"] },
+    { name:"顶面十字公式 F R U R' U' F'", moves:["F","R","U","R'","U'","F'"] },
+    { name:"顶面十字逆公式 F U R U' R' F'", moves:["F","U","R","U'","R'","F'"] }
+  ];
+  var OLL_MACROS = [
+    { name:'U 层调整', moves:["U"] },
+    { name:'U 层调整', moves:["U'"] },
+    { name:'U 层调整', moves:["U2"] },
+    { name:"Sune R U R' U R U2 R'", moves:["R","U","R'","U","R","U2","R'"] },
+    { name:"Antisune R U2 R' U' R U' R'", moves:["R","U2","R'","U'","R","U'","R'"] },
+    { name:"左 Sune L' U' L U' L' U2 L", moves:["L'","U'","L","U'","L'","U2","L"] },
+    { name:"左 Antisune L U2 L' U L U' L'", moves:["L","U2","L'","U","L","U'","L'"] }
+  ];
+  var PLL_MACROS = [
+    { name:'U 层调整', moves:["U"] },
+    { name:'U 层调整', moves:["U'"] },
+    { name:'U 层调整', moves:["U2"] },
+    { name:"T 交换 R U R' U' R' F R2 U' R' U' R U R' F'", moves:["R","U","R'","U'","R'","F","R2","U'","R'","U'","R","U","R'","F'"] },
+    { name:"U 棱三循环(顺) R U' R U R U R U' R' U' R2", moves:["R","U'","R","U","R","U","R","U'","R'","U'","R2"] },
+    { name:"U 棱三循环(逆) R2 U R U R' U' R' U' R' U R'", moves:["R2","U","R","U","R'","U'","R'","U'","R'","U","R'"] },
+    { name:"角三循环 U R U' L' U R' U' L", moves:["U","R","U'","L'","U","R'","U'","L"] }
+  ];
+  var MACRO_CACHE = { cross:new Map(), oll:new Map(), pll:new Map() };
+  function searchMacros(start, keyFn, goalKey, macros, cache, maxNodes, checkFn) {
+    var startKey = keyFn(start);
+    if (cache.has(startKey)) return cache.get(startKey).slice();
+    var nodes = [{ cube:start, key:startKey, cost:0, parent:-1, action:-1 }];
+    var best = new Map();
+    best.set(startKey, 0);
+    var open = [0];
+    var goal = -1;
+    while (open.length && nodes.length < maxNodes) {
+      var oi = 0;
+      for (var i = 1; i < open.length; i++) if (nodes[open[i]].cost < nodes[open[oi]].cost) oi = i;
+      var ni = open.splice(oi, 1)[0];
+      var node = nodes[ni];
+      if (node.key === goalKey) { goal = ni; break; }
+      if (best.get(node.key) !== node.cost) continue;
+      for (var ai = 0; ai < macros.length; ai++) {
+        var d = node.cube.clone();
+        d.applySequence(macros[ai].moves);
+        if (!checkFn(d)) continue;
+        var k = keyFn(d);
+        if (k.indexOf('?') >= 0) continue;
+        var nc = node.cost + macros[ai].moves.length;
+        if (!best.has(k) || nc < best.get(k)) {
+          best.set(k, nc);
+          var idx = nodes.length;
+          nodes.push({ cube:d, key:k, cost:nc, parent:ni, action:ai });
+          open.push(idx);
+        }
+      }
+    }
+    if (goal < 0) return null;
+    var acts = [];
+    var x = goal;
+    while (nodes[x].parent !== -1) {
+      acts.push(nodes[x].action);
+      x = nodes[x].parent;
+    }
+    acts.reverse();
+    cache.set(startKey, acts);
+    return acts.slice();
+  }
+  function applyMacroPath(cube, acts, macros, stage, steps) {
+    for (var i = 0; i < acts.length; i++) {
+      var m = macros[acts[i]];
+      applyAndRecord(cube, m.moves, stage, m.name, steps);
+    }
+  }
+  function solveLastLayer(cube, steps) {
+    var acts = searchMacros(cube, topEdgeKey, '1111', CROSS_MACROS, MACRO_CACHE.cross, 2000,
+      function (d) { return f2lSolved(d); });
+    if (acts === null) return false;
+    applyMacroPath(cube, acts, CROSS_MACROS, '顶面十字', steps);
+    if (topEdgeKey(cube) !== '1111') return false;
+
+    acts = searchMacros(cube, topCornerKey, '0000', OLL_MACROS, MACRO_CACHE.oll, 4000,
+      function (d) { return f2lSolved(d) && topEdgeKey(d) === '1111'; });
+    if (acts === null) return false;
+    applyMacroPath(cube, acts, OLL_MACROS, '顶面朝向(OLL)', steps);
+    if (topCornerKey(cube) !== '0000' || topEdgeKey(cube) !== '1111') return false;
+
+    acts = searchMacros(cube, pllKey, '0123|0123', PLL_MACROS, MACRO_CACHE.pll, 5000,
+      function (d) { return f2lSolved(d) && topEdgeKey(d) === '1111' && topCornerKey(d) === '0000'; });
+    if (acts === null) return false;
+    applyMacroPath(cube, acts, PLL_MACROS, '顶层排列(PLL)', steps);
+    return cube.isSolved();
+  }
+
+  function groupStages(steps) {
+    var stages = [];
+    for (var i = 0; i < steps.length; i++) {
+      var s = steps[i];
+      var last = stages.length ? stages[stages.length - 1] : null;
+      if (!last || last.name !== s.stage) {
+        last = { name:s.stage, moves:[], steps:[] };
+        stages.push(last);
+      }
+      last.moves.push(s.move);
+      last.steps.push(s);
+    }
+    return stages;
+  }
+
+  function simplifySteps(list) {
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var cur = list[i];
+      var cp = CM.parseMove(cur.move);
+      if (out.length) {
+        var prev = out[out.length - 1];
+        var pp = CM.parseMove(prev.move);
+        if (pp.face === cp.face) {
+          var amount = (pp.amount + cp.amount) % 4;
+          if (amount === 0) {
+            out.pop();
+            continue;
+          }
+          out[out.length - 1] = {
+            move: pp.face + (amount === 1 ? '' : (amount === 2 ? '2' : "'")),
+            stage: prev.stage,
+            formula: prev.formula
+          };
+          continue;
+        }
+      }
+      out.push({ move: cp.name, stage: cur.stage, formula: cur.formula });
+    }
+    return out;
+  }
+
+  function simplifyAndGroup(steps) {
+    var stages = groupStages(steps);
+    var flat = [];
+    for (var i = 0; i < stages.length; i++) {
+      var simple = simplifySteps(stages[i].steps);
+      stages[i].steps = simple;
+      stages[i].moves = simple.map(function (s) { return s.move; });
+      for (var j = 0; j < simple.length; j++) flat.push(simple[j]);
+    }
+    return { stages: stages, steps: flat };
+  }
+
+  function fail(reason, stage) {
+    return { ok:false, reason:reason, stage:stage || '', moves:[], steps:[], stages:[] };
+  }
+
+  function solve(cubeState) {
+    var cube;
+    try {
+      if (cubeState && typeof cubeState.toState === 'function' && typeof cubeState.clone === 'function') {
+        cube = cubeState.clone();
+      } else if (typeof cubeState === 'string') {
+        cube = new CM();
+        cube.applySequence(cubeState);
+      } else if (cubeState && Array.isArray(cubeState.cubies)) {
+        cube = CM.fromState(cubeState);
+      } else {
+        return fail('无法识别的魔方状态输入');
+      }
+    } catch (e) {
+      return fail('状态载入失败：' + (e && e.message ? e.message : e));
+    }
+
+    if (cube.isSolved()) {
+      return { ok:true, moves:[], steps:[], stages:[], solvedAlready:true };
+    }
+    var original = cube.clone();
+
+    var steps = [];
+    var crossMoves = solveCross(cube);
+    if (!crossMoves) return fail('白十字状态不在可达表中', '十字(白)');
+    applyAndRecord(cube, crossMoves, '十字(白)', '白十字基础插入', steps);
+    if (!crossSolved(cube)) return fail('白十字未完成', '十字(白)');
+
+    if (!solveCorners(cube, steps)) return fail('第一层角块插入失败', '第一层角');
+    if (!firstLayerSolved(cube)) return fail('第一层未完成', '第一层角');
+
+    if (!solveMids(cube, steps)) return fail('中层棱块插入失败', '中棱(F2L)');
+    if (!f2lSolved(cube)) return fail('前两层未完成', '中棱(F2L)');
+
+    if (!solveLastLayer(cube, steps)) return fail('顶层搜索未找到解', '顶层排列(PLL)');
+    if (!cube.isSolved()) return fail('求解完成后状态仍未复原', '顶层排列(PLL)');
+
+    var simplified = simplifyAndGroup(steps);
+    var check = original.clone();
+    check.applySequence(simplified.steps.map(function (s) { return s.move; }));
+    if (!check.isSolved()) {
+      simplified = { steps: steps, stages: groupStages(steps) };
+    }
+    return {
+      ok:true,
+      moves: simplified.steps.map(function (s) { return s.move; }),
+      steps: simplified.steps,
+      stages: simplified.stages,
+      solvedAlready:false
+    };
+  }
+
+  var CubeSolver = {
+    solve: solve,
+    isSolved: function (cubeState) {
+      try {
+        var c = cubeState && typeof cubeState.clone === 'function' ? cubeState : CM.fromState(cubeState);
+        return c.isSolved();
+      } catch (e) { return false; }
+    },
+    _crossTableStates: 190080,
+    _solveCross: solveCross, // exported for CFOP; the BFS table is built lazily on first use
+    _clearCaches: function () { MACRO_CACHE.cross.clear(); MACRO_CACHE.oll.clear(); MACRO_CACHE.pll.clear(); }
+  };
+
+  root.CubeSolver = CubeSolver;
+  
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+<script>
+﻿(function (root) {
+  'use strict';
+
+  var CM = root.CubeModel;
+  var LBL = root.CubeSolver;
+  
+  if (!CM) throw new Error('CubeModel is required before CubeSolverCFOP');
+
+  var METHOD = 'CFOP';
+  var STAGE = {
+    CROSS: '\u5341\u5b57(\u767d)',
+    F2L: ['F2L-1', 'F2L-2', 'F2L-3', 'F2L-4'],
+    OLL_E: 'OLL-\u68f1\u671d\u5411',
+    OLL_C: 'OLL-\u89d2\u671d\u5411',
+    PLL_C: 'PLL-\u89d2\u6392\u5217',
+    PLL_E: 'PLL-\u68f1\u6392\u5217'
+  };
+
+  var N = {
+    U: [0, 1, 0], D: [0, -1, 0], R: [1, 0, 0],
+    L: [-1, 0, 0], F: [0, 0, 1], B: [0, 0, -1]
+  };
+  var NORMALS = [N.U, N.D, N.R, N.L, N.F, N.B];
+
+  // ---------------------------------------------------------------------
+  // Embedded case tables.  They were generated once with the same
+  // CubeModel move engine and then re-verified by tests/cfop.test.js.
+  // ---------------------------------------------------------------------
+  var SLOT_DATA = {"slotAlgs":[[["R","U'","R'","U2","F'","U'","F"],["R","U'","R'","U","R","U","R'"],["F'","U","F"],["F'","U2","F","U'","R","U","R'"],["F'","U2","F","U2","F'","U","F"],["R","U","R'"],["R","U2","R'","U","R","U","R'"],["F'","U'","F","U","R","U'","R'"],["R","U'","R'","U'","R","U","R'"],["F'","U'","F","U2","F'","U","F"],["R","U2","R'","U","F'","U'","F"],["R","U'","R'"],["F'","U","F","U'","F'","U'","F"],["F'","U","F","U2","R","U","R'"],["F'","U'","F","U'","F'","U'","F"],["R","U","R'","U2","R","U'","R'"],["R","U'","R'","U2","R","U'","R'"],["R","U'","R'","U'","F'","U'","F"],["R","U2","R'","U2","R","U'","R'"],["F'","U'","F"],["R","U","R'","F'","U2","F","R","U","R'"],["R","U2","R'","U'","R","U","R'"],["F'","U2","F","U","F'","U'","F"],["R","U","R'","F'","U","F","R","U","R'"],["R","U","R'","F'","U'","F"],["R","U2","R'","U","R","U'","R'"],["R","U2","R'","F'","U2","F","U'","R","U","R'"],["F'","U2","F","R","U","R'"],["F'","U'","F","R","U","R'"],["F'","U2","F","U'","F'","U","F"],["R","U","R'","U'","F'","U'","F"],["F'","U","F","U","R","U'","R'"],["F'","U","F","U'","R","U2","R'","U2","R","U'","R'"],["R","U'","R'","F'","U'","F"],["F'","U2","F","R","U2","R'"],["R","U'","R'","U'","R","U","R'","U2","R","U'","R'"],["F'","U","F","R","U'","R'","U2","R","U","R'"],["R","U2","R'","F'","U2","F"],["F'","U","F","R","U","R'"],["R","U'","R'","U","R","U2","R'","U","R","U'","R'"],["R","U'","R'","F'","U","F","U2","F'","U'","F"]],[["B","U'","B'","U2","R'","U'","R"],["B","U'","B'","U","B","U","B'"],["R'","U","R"],["R'","U2","R","U'","B","U","B'"],["R'","U2","R","U2","R'","U","R"],["B","U","B'"],["B","U2","B'","U","B","U","B'"],["R'","U'","R","U","B","U'","B'"],["B","U'","B'","U'","B","U","B'"],["R'","U'","R","U2","R'","U","R"],["B","U2","B'","U","R'","U'","R"],["B","U'","B'"],["R'","U","R","U'","R'","U'","R"],["R'","U","R","U2","B","U","B'"],["R'","U'","R","U'","R'","U'","R"],["B","U","B'","U2","B","U'","B'"],["B","U'","B'","U2","B","U'","B'"],["B","U'","B'","U'","R'","U'","R"],["B","U2","B'","U2","B","U'","B'"],["R'","U'","R"],["B","U","B'","R'","U2","R","B","U","B'"],["B","U2","B'","U'","B","U","B'"],["R'","U2","R","U","R'","U'","R"],["B","U","B'","R'","U","R","B","U","B'"],["B","U","B'","R'","U'","R"],["B","U2","B'","U","B","U'","B'"],["B","U2","B'","R'","U2","R","U'","B","U","B'"],["R'","U2","R","B","U","B'"],["R'","U'","R","B","U","B'"],["R'","U2","R","U'","R'","U","R"],["B","U","B'","U'","R'","U'","R"],["R'","U","R","U","B","U'","B'"],["R'","U","R","U'","B","U2","B'","U2","B","U'","B'"],["B","U'","B'","R'","U'","R"],["R'","U2","R","B","U2","B'"],["B","U'","B'","U'","B","U","B'","U2","B","U'","B'"],["R'","U","R","B","U'","B'","U2","B","U","B'"],["B","U2","B'","R'","U2","R"],["R'","U","R","B","U","B'"],["B","U'","B'","U","B","U2","B'","U","B","U'","B'"],["B","U'","B'","R'","U","R","U2","R'","U'","R"]],[["L","U'","L'","U2","B'","U'","B"],["L","U'","L'","U","L","U","L'"],["B'","U","B"],["B'","U2","B","U'","L","U","L'"],["B'","U2","B","U2","B'","U","B"],["L","U","L'"],["L","U2","L'","U","L","U","L'"],["B'","U'","B","U","L","U'","L'"],["L","U'","L'","U'","L","U","L'"],["B'","U'","B","U2","B'","U","B"],["L","U2","L'","U","B'","U'","B"],["L","U'","L'"],["B'","U","B","U'","B'","U'","B"],["B'","U","B","U2","L","U","L'"],["B'","U'","B","U'","B'","U'","B"],["L","U","L'","U2","L","U'","L'"],["L","U'","L'","U2","L","U'","L'"],["L","U'","L'","U'","B'","U'","B"],["L","U2","L'","U2","L","U'","L'"],["B'","U'","B"],["L","U","L'","B'","U2","B","L","U","L'"],["L","U2","L'","U'","L","U","L'"],["B'","U2","B","U","B'","U'","B"],["L","U","L'","B'","U","B","L","U","L'"],["L","U","L'","B'","U'","B"],["L","U2","L'","U","L","U'","L'"],["L","U2","L'","B'","U2","B","U'","L","U","L'"],["B'","U2","B","L","U","L'"],["B'","U'","B","L","U","L'"],["B'","U2","B","U'","B'","U","B"],["L","U","L'","U'","B'","U'","B"],["B'","U","B","U","L","U'","L'"],["B'","U","B","U'","L","U2","L'","U2","L","U'","L'"],["L","U'","L'","B'","U'","B"],["B'","U2","B","L","U2","L'"],["L","U'","L'","U'","L","U","L'","U2","L","U'","L'"],["B'","U","B","L","U'","L'","U2","L","U","L'"],["L","U2","L'","B'","U2","B"],["B'","U","B","L","U","L'"],["L","U'","L'","U","L","U2","L'","U","L","U'","L'"],["L","U'","L'","B'","U","B","U2","B'","U'","B"]],[["F","U'","F'","U2","L'","U'","L"],["F","U'","F'","U","F","U","F'"],["L'","U","L"],["L'","U2","L","U'","F","U","F'"],["L'","U2","L","U2","L'","U","L"],["F","U","F'"],["F","U2","F'","U","F","U","F'"],["L'","U'","L","U","F","U'","F'"],["F","U'","F'","U'","F","U","F'"],["L'","U'","L","U2","L'","U","L"],["F","U2","F'","U","L'","U'","L"],["F","U'","F'"],["L'","U","L","U'","L'","U'","L"],["L'","U","L","U2","F","U","F'"],["L'","U'","L","U'","L'","U'","L"],["F","U","F'","U2","F","U'","F'"],["F","U'","F'","U2","F","U'","F'"],["F","U'","F'","U'","L'","U'","L"],["F","U2","F'","U2","F","U'","F'"],["L'","U'","L"],["F","U","F'","L'","U2","L","F","U","F'"],["F","U2","F'","U'","F","U","F'"],["L'","U2","L","U","L'","U'","L"],["F","U","F'","L'","U","L","F","U","F'"],["F","U","F'","L'","U'","L"],["F","U2","F'","U","F","U'","F'"],["F","U2","F'","L'","U2","L","U'","F","U","F'"],["L'","U2","L","F","U","F'"],["L'","U'","L","F","U","F'"],["L'","U2","L","U'","L'","U","L"],["F","U","F'","U'","L'","U'","L"],["L'","U","L","U","F","U'","F'"],["L'","U","L","U'","F","U2","F'","U2","F","U'","F'"],["F","U'","F'","L'","U'","L"],["L'","U2","L","F","U2","F'"],["F","U'","F'","U'","F","U","F'","U2","F","U'","F'"],["L'","U","L","F","U'","F'","U2","F","U","F'"],["F","U2","F'","L'","U2","L"],["L'","U","L","F","U","F'"],["F","U'","F'","U","F","U2","F'","U","F","U'","F'"],["F","U'","F'","L'","U","L","U2","L'","U'","L"]]],"slotCaseNos":[[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41]],"tables":[{"5874":[2,21,22],"5877":[3,20,21],"5922":[2,23,24],"5927":[2,22,23],"5934":[1,25,26],"5938":[0,24,25],"5972":[3,27,28],"5974":[2,26,27],"5982":[0,28,29],"5984":[3,29,30],"6360":[3,1,2],"6363":[2,0,1],"6408":[1,3,4],"6413":[3,2,3],"6420":[2,5,6],"6424":[1,4,5],"6458":[0,7,8],"6460":[3,6,7],"6468":[0,8,9],"6470":[1,9,10],"6684":[1,11,12],"6687":[3,10,11],"6732":[2,13,14],"6737":[1,12,13],"6744":[3,15,16],"6748":[1,14,15],"6782":[0,17,18],"6784":[3,16,17],"6792":[3,18,19],"6794":[2,19,20],"7818":[1,23,24],"7821":[1,22,23],"7866":[3,28,29],"7871":[2,29,30],"7878":[1,21,22],"7882":[2,20,21],"7916":[2,27,28],"7918":[1,26,27],"7926":[0,25,26],"7928":[3,24,25],"8304":[1,13,14],"8307":[0,12,13],"8352":[2,18,19],"8357":[1,19,20],"8364":[0,11,12],"8368":[2,10,11],"8402":[3,17,18],"8404":[2,16,17],"8412":[2,15,16],"8414":[0,14,15],"8466":[0,3,4],"8469":[2,2,3],"8514":[3,8,9],"8519":[0,9,10],"8526":[2,1,2],"8530":[1,0,1],"8564":[3,7,8],"8566":[2,6,7],"8574":[1,5,6],"8576":[0,4,5],"19644":[3,31,32],"19647":[0,30,31],"19692":[0,31,32],"19697":[1,30,31],"19704":[2,31,32],"19708":[3,30,31],"19742":[3,32,33],"19752":[1,31,32],"19754":[2,30,31],"19806":[0,38,39],"19809":[1,37,38],"19854":[1,38,39],"19859":[2,37,38],"19866":[3,38,39],"19870":[0,37,38],"19904":[3,40,41],"19906":[3,39,40],"19914":[2,38,39],"19916":[3,37,38],"20130":[2,34,35],"20133":[3,33,34],"20178":[3,34,35],"20183":[0,33,34],"20190":[1,34,35],"20194":[2,33,34],"20228":[3,36,37],"20230":[3,35,36],"20238":[0,34,35],"20240":[1,33,34],"23370":[2,25,26],"23373":[1,24,25],"23418":[3,21,22],"23423":[0,20,21],"23430":[1,28,29],"23434":[0,29,30],"23468":[0,27,28],"23470":[3,26,27],"23478":[3,23,24],"23480":[3,22,23],"23694":[0,15,16],"23697":[2,14,15],"23742":[2,11,12],"23747":[0,10,11],"23754":[0,18,19],"23758":[3,19,20],"23792":[1,17,18],"23794":[0,16,17],"23802":[3,13,14],"23804":[2,12,13],"24180":[3,5,6],"24183":[2,4,5],"24228":[0,1,2],"24233":[3,0,1],"24240":[1,8,9],"24244":[2,9,10],"24278":[1,7,8],"24280":[0,6,7],"24288":[2,3,4],"24290":[0,2,3],"25314":[2,28,29],"25317":[1,29,30],"25362":[3,25,26],"25367":[2,24,25],"25374":[0,23,24],"25378":[0,22,23],"25412":[1,27,28],"25414":[0,26,27],"25422":[0,21,22],"25424":[1,20,21],"25638":[2,8,9],"25641":[3,9,10],"25686":[0,5,6],"25691":[3,4,5],"25698":[3,3,4],"25702":[1,2,3],"25736":[2,7,8],"25738":[1,6,7],"25746":[1,1,2],"25748":[0,0,1],"25962":[1,18,19],"25965":[0,19,20],"26010":[1,15,16],"26015":[3,14,15],"26022":[0,13,14],"26026":[3,12,13],"26060":[2,17,18],"26062":[1,16,17],"26070":[3,11,12],"26072":[1,10,11]},{"5874":[0,20,21],"5877":[3,21,22],"5922":[3,22,23],"5927":[3,23,24],"5934":[1,24,25],"5938":[2,25,26],"5960":[0,27,28],"5963":[3,26,27],"5982":[0,29,30],"5984":[1,28,29],"6360":[3,0,1],"6363":[0,1,2],"6408":[0,2,3],"6413":[2,3,4],"6420":[2,4,5],"6424":[3,5,6],"6446":[1,7,8],"6449":[0,6,7],"6468":[2,9,10],"6470":[1,8,9],"6684":[0,10,11],"6687":[2,11,12],"6732":[2,12,13],"6737":[3,13,14],"6744":[2,14,15],"6748":[0,15,16],"6770":[1,17,18],"6773":[0,16,17],"6792":[3,19,20],"6794":[0,18,19],"7818":[2,22,23],"7821":[2,23,24],"7866":[3,29,30],"7871":[0,28,29],"7878":[3,20,21],"7882":[2,21,22],"7904":[3,27,28],"7907":[2,26,27],"7926":[0,24,25],"7928":[1,25,26],"8304":[1,12,13],"8307":[2,13,14],"8352":[2,19,20],"8357":[3,18,19],"8364":[3,10,11],"8368":[1,11,12],"8390":[0,17,18],"8393":[3,16,17],"8412":[1,14,15],"8414":[3,15,16],"8466":[3,2,3],"8469":[1,3,4],"8514":[1,9,10],"8519":[0,8,9],"8526":[2,0,1],"8530":[3,1,2],"8552":[0,7,8],"8555":[3,6,7],"8574":[1,4,5],"8576":[2,5,6],"17700":[1,30,31],"17703":[0,31,32],"17748":[2,30,31],"17753":[1,31,32],"17760":[0,30,31],"17764":[3,31,32],"17786":[3,32,33],"17808":[3,30,31],"17810":[2,31,32],"17862":[0,33,34],"17865":[3,34,35],"17910":[1,33,34],"17915":[0,34,35],"17922":[3,33,34],"17926":[2,34,35],"17948":[3,36,37],"17951":[3,35,36],"17970":[2,33,34],"17972":[1,34,35],"18348":[2,37,38],"18351":[1,38,39],"18396":[3,37,38],"18401":[2,38,39],"18408":[1,37,38],"18412":[0,38,39],"18434":[3,40,41],"18437":[3,39,40],"18456":[0,37,38],"18458":[3,38,39],"23370":[2,24,25],"23373":[3,25,26],"23418":[1,20,21],"23423":[0,21,22],"23430":[1,29,30],"23434":[2,28,29],"23456":[1,27,28],"23459":[0,26,27],"23478":[0,22,23],"23480":[0,23,24],"23694":[3,14,15],"23697":[1,15,16],"23742":[1,10,11],"23747":[3,11,12],"23754":[0,19,20],"23758":[1,18,19],"23780":[2,17,18],"23783":[1,16,17],"23802":[3,12,13],"23804":[0,13,14],"24180":[3,4,5],"24183":[0,5,6],"24228":[0,0,1],"24233":[1,1,2],"24240":[3,9,10],"24244":[2,8,9],"24266":[2,7,8],"24269":[1,6,7],"24288":[1,2,3],"24290":[3,3,4],"25314":[2,29,30],"25317":[3,28,29],"25362":[3,24,25],"25367":[0,25,26],"25374":[1,22,23],"25378":[1,23,24],"25400":[2,27,28],"25403":[1,26,27],"25422":[2,20,21],"25424":[1,21,22],"25638":[0,9,10],"25641":[3,8,9],"25686":[0,4,5],"25691":[1,5,6],"25698":[2,2,3],"25702":[0,3,4],"25724":[3,7,8],"25727":[2,6,7],"25746":[1,0,1],"25748":[2,1,2],"25962":[1,19,20],"25965":[2,18,19],"26010":[0,14,15],"26015":[2,15,16],"26022":[0,12,13],"26026":[1,13,14],"26048":[3,17,18],"26051":[2,16,17],"26070":[2,10,11],"26072":[0,11,12]},{"183":[3,32,33],"204":[1,31,32],"207":[2,30,31],"252":[2,31,32],"257":[3,30,31],"264":[0,31,32],"268":[1,30,31],"312":[3,31,32],"314":[0,30,31],"507":[3,40,41],"509":[3,39,40],"528":[2,38,39],"531":[3,37,38],"576":[3,38,39],"581":[0,37,38],"588":[1,38,39],"592":[2,37,38],"636":[0,38,39],"638":[1,37,38],"831":[3,36,37],"833":[3,35,36],"852":[0,34,35],"855":[1,33,34],"900":[1,34,35],"905":[2,33,34],"912":[3,34,35],"916":[0,33,34],"960":[2,34,35],"962":[3,33,34],"5853":[1,27,28],"5855":[0,26,27],"5874":[0,21,22],"5877":[1,20,21],"5922":[0,23,24],"5927":[0,22,23],"5934":[3,25,26],"5938":[2,24,25],"5982":[2,28,29],"5984":[1,29,30],"6339":[2,7,8],"6341":[1,6,7],"6360":[1,1,2],"6363":[0,0,1],"6408":[3,3,4],"6413":[1,2,3],"6420":[0,5,6],"6424":[3,4,5],"6468":[2,8,9],"6470":[3,9,10],"6663":[2,17,18],"6665":[1,16,17],"6684":[3,11,12],"6687":[1,10,11],"6732":[0,13,14],"6737":[3,12,13],"6744":[1,15,16],"6748":[3,14,15],"6792":[1,18,19],"6794":[0,19,20],"7797":[0,27,28],"7799":[3,26,27],"7818":[3,23,24],"7821":[3,22,23],"7866":[1,28,29],"7871":[0,29,30],"7878":[3,21,22],"7882":[0,20,21],"7926":[2,25,26],"7928":[1,24,25],"8283":[1,17,18],"8285":[0,16,17],"8304":[3,13,14],"8307":[2,12,13],"8352":[0,18,19],"8357":[3,19,20],"8364":[2,11,12],"8368":[0,10,11],"8412":[0,15,16],"8414":[2,14,15],"8445":[1,7,8],"8447":[0,6,7],"8466":[2,3,4],"8469":[0,2,3],"8514":[1,8,9],"8519":[2,9,10],"8526":[0,1,2],"8530":[3,0,1],"8574":[3,5,6],"8576":[2,4,5],"23349":[2,27,28],"23351":[1,26,27],"23370":[0,25,26],"23373":[3,24,25],"23418":[1,21,22],"23423":[2,20,21],"23430":[3,28,29],"23434":[2,29,30],"23478":[1,23,24],"23480":[1,22,23],"23673":[3,17,18],"23675":[2,16,17],"23694":[2,15,16],"23697":[0,14,15],"23742":[0,11,12],"23747":[2,10,11],"23754":[2,18,19],"23758":[1,19,20],"23802":[1,13,14],"23804":[0,12,13],"24159":[3,7,8],"24161":[2,6,7],"24180":[1,5,6],"24183":[0,4,5],"24228":[2,1,2],"24233":[1,0,1],"24240":[3,8,9],"24244":[0,9,10],"24288":[0,3,4],"24290":[2,2,3],"25293":[3,27,28],"25295":[2,26,27],"25314":[0,28,29],"25317":[3,29,30],"25362":[1,25,26],"25367":[0,24,25],"25374":[2,23,24],"25378":[2,22,23],"25422":[2,21,22],"25424":[3,20,21],"25617":[0,7,8],"25619":[3,6,7],"25638":[0,8,9],"25641":[1,9,10],"25686":[2,5,6],"25691":[1,4,5],"25698":[1,3,4],"25702":[3,2,3],"25746":[3,1,2],"25748":[2,0,1],"25941":[0,17,18],"25943":[3,16,17],"25962":[3,18,19],"25965":[2,19,20],"26010":[3,15,16],"26015":[1,14,15],"26022":[2,13,14],"26026":[1,12,13],"26070":[1,11,12],"26072":[3,10,11]},{"2139":[3,32,33],"2148":[3,30,31],"2151":[2,31,32],"2196":[0,30,31],"2201":[3,31,32],"2208":[2,30,31],"2212":[1,31,32],"2256":[1,30,31],"2258":[0,31,32],"2463":[3,36,37],"2464":[3,35,36],"2472":[2,33,34],"2475":[1,34,35],"2520":[3,33,34],"2525":[2,34,35],"2532":[1,33,34],"2536":[0,34,35],"2580":[0,33,34],"2582":[3,34,35],"2625":[3,40,41],"2626":[3,39,40],"2634":[0,37,38],"2637":[3,38,39],"2682":[1,37,38],"2687":[0,38,39],"2694":[3,37,38],"2698":[2,38,39],"2742":[2,37,38],"2744":[1,38,39],"5865":[2,27,28],"5866":[1,26,27],"5874":[2,20,21],"5877":[1,21,22],"5922":[1,22,23],"5927":[1,23,24],"5934":[3,24,25],"5938":[0,25,26],"5982":[2,29,30],"5984":[3,28,29],"6351":[3,7,8],"6352":[2,6,7],"6360":[1,0,1],"6363":[2,1,2],"6408":[2,2,3],"6413":[0,3,4],"6420":[0,4,5],"6424":[1,5,6],"6468":[0,9,10],"6470":[3,8,9],"6675":[3,17,18],"6676":[2,16,17],"6684":[2,10,11],"6687":[0,11,12],"6732":[0,12,13],"6737":[1,13,14],"6744":[0,14,15],"6748":[2,15,16],"6792":[1,19,20],"6794":[2,18,19],"7809":[1,27,28],"7810":[0,26,27],"7818":[0,22,23],"7821":[0,23,24],"7866":[1,29,30],"7871":[2,28,29],"7878":[1,20,21],"7882":[0,21,22],"7926":[2,24,25],"7928":[3,25,26],"8295":[2,17,18],"8296":[1,16,17],"8304":[3,12,13],"8307":[0,13,14],"8352":[0,19,20],"8357":[1,18,19],"8364":[1,10,11],"8368":[3,11,12],"8412":[3,14,15],"8414":[1,15,16],"8457":[2,7,8],"8458":[1,6,7],"8466":[1,2,3],"8469":[3,3,4],"8514":[3,9,10],"8519":[2,8,9],"8526":[0,0,1],"8530":[1,1,2],"8574":[3,4,5],"8576":[0,5,6],"23361":[3,27,28],"23362":[2,26,27],"23370":[0,24,25],"23373":[1,25,26],"23418":[3,20,21],"23423":[2,21,22],"23430":[3,29,30],"23434":[0,28,29],"23478":[2,22,23],"23480":[2,23,24],"23685":[0,17,18],"23686":[3,16,17],"23694":[1,14,15],"23697":[3,15,16],"23742":[3,10,11],"23747":[1,11,12],"23754":[2,19,20],"23758":[3,18,19],"23802":[1,12,13],"23804":[2,13,14],"24171":[0,7,8],"24172":[3,6,7],"24180":[1,4,5],"24183":[2,5,6],"24228":[2,0,1],"24233":[3,1,2],"24240":[1,9,10],"24244":[0,8,9],"24288":[3,2,3],"24290":[1,3,4],"25305":[0,27,28],"25306":[3,26,27],"25314":[0,29,30],"25317":[1,28,29],"25362":[1,24,25],"25367":[2,25,26],"25374":[3,22,23],"25378":[3,23,24],"25422":[0,20,21],"25424":[3,21,22],"25629":[1,7,8],"25630":[0,6,7],"25638":[2,9,10],"25641":[1,8,9],"25686":[2,4,5],"25691":[3,5,6],"25698":[0,2,3],"25702":[2,3,4],"25746":[3,0,1],"25748":[0,1,2],"25953":[1,17,18],"25954":[0,16,17],"25962":[3,19,20],"25965":[0,18,19],"26010":[2,14,15],"26015":[0,15,16],"26022":[2,12,13],"26026":[3,13,14],"26070":[0,10,11],"26072":[2,11,12]}]};
+  var TABLES = {"EO":{"1001":{"moves":["B'","U'","R'","U","R","B","U'"],"label":"inv inv:B' U' R' U R B + AUF U"},"1010":{"moves":["U'","B'","R'","U'","R","U","B","U'"],"label":"AUF U + inv B' U' R' U R B + AUF U"},"1100":{"moves":["U","B'","U'","R'","U","R","B","U'"],"label":"AUF U' + inv inv:B' U' R' U R B + AUF U"},"1111":{"moves":[],"label":"已朝向"},"0000":{"moves":["F","R'","F'","R","U2","F","R'","F'","R2","U2","R'","U'"],"label":"inv R U2 R2 F R F' U2 R' F R F' + AUF U"},"0011":{"moves":["F","U","R","U'","R'","F'","U'"],"label":"inv F R U R' U' F' + AUF U"},"0110":{"moves":["U2","B'","U'","R'","U","R","B","U'"],"label":"AUF U2 + inv inv:B' U' R' U R B + AUF U"},"0101":{"moves":["B'","R'","U'","R","U","B","U'"],"label":"inv B' U' R' U R B + AUF U"}},"CO":{"1001":{"moves":["U","R2","D","R'","U2","R","D'","R'","U2","R'","U'"],"label":"AUF U' + inv inv:R2 D R' U2 R D' R' U2 R' + AUF U"},"1012":{"moves":["U","R'","U'","R","U'","R'","U2","R","U'"],"label":"AUF U' + inv inv:R' U' R U' R' U2 R + AUF U"},"1020":{"moves":["U","R","U2","R","D","R'","U2","R","D'","R2","U'"],"label":"AUF U' + inv R2 D R' U2 R D' R' U2 R' + AUF U"},"1100":{"moves":["R'","U2","R","U","R'","U","R2","U2","R'","U'","R","U'","R'","U'"],"label":"inv R U R' U R U2 R2 U' R U' R' U2 R + AUF U"},"1111":{"moves":["R","U","R'","U","R","U'","R'","U","R","U2","R'","U'"],"label":"inv inv:R U R' U R U' R' U R U2 R' + AUF U"},"1122":{"moves":["U'","R'","U2","R2","U","R2","U","R2","U2","R'","U'"],"label":"AUF U + inv R U2 R2 U' R2 U' R2 U2 R + AUF U"},"1202":{"moves":["R'","U'","R","U'","R'","U2","R","U'"],"label":"inv inv:R' U' R U' R' U2 R + AUF U"},"1210":{"moves":["R","U2","R'","U'","R","U'","R'","U'"],"label":"inv R U R' U R U2 R' + AUF U"},"1221":{"moves":["U2","R'","U2","R2","U","R2","U","R2","U2","R'","U'"],"label":"AUF U2 + inv R U2 R2 U' R2 U' R2 U2 R + AUF U"},"2002":{"moves":["U","R'","U2","R","U","R'","U","R2","U2","R'","U'","R","U'","R'","U'"],"label":"AUF U' + inv R U R' U R U2 R2 U' R U' R' U2 R + AUF U"},"2010":{"moves":["U'","R","U2","R","D","R'","U2","R","D'","R2","U'"],"label":"AUF U + inv R2 D R' U2 R D' R' U2 R' + AUF U"},"2021":{"moves":["R","U","R'","U","R","U2","R'","U'"],"label":"inv inv:R U R' U R U2 R' + AUF U"},"2101":{"moves":["U2","R'","U2","R","U","R'","U","R","U'"],"label":"AUF U2 + inv R' U' R U' R' U2 R + AUF U"},"2112":{"moves":["R'","U2","R2","U","R2","U","R2","U2","R'","U'"],"label":"inv R U2 R2 U' R2 U' R2 U2 R + AUF U"},"2120":{"moves":["U","R'","U2","R","U","R'","U","R","U'"],"label":"AUF U' + inv R' U' R U' R' U2 R + AUF U"},"2200":{"moves":["R2","D","R'","U2","R","D'","R'","U2","R'","U'"],"label":"inv inv:R2 D R' U2 R D' R' U2 R' + AUF U"},"2211":{"moves":["U","R'","U2","R2","U","R2","U","R2","U2","R'","U'"],"label":"AUF U' + inv R U2 R2 U' R2 U' R2 U2 R + AUF U"},"2222":{"moves":["R","U2","R'","U'","R","U","R'","U'","R","U'","R'","U'"],"label":"inv R U R' U R U' R' U R U2 R' + AUF U"},"0000":{"moves":[],"label":"已朝向"},"0201":{"moves":["R","U2","R","D","R'","U2","R","D'","R2","U'"],"label":"inv R2 D R' U2 R D' R' U2 R' + AUF U"},"0121":{"moves":["R'","U2","R","U","R'","U","R","U'"],"label":"inv R' U' R U' R' U2 R + AUF U"},"0102":{"moves":["U2","R","U2","R","D","R'","U2","R","D'","R2","U'"],"label":"AUF U2 + inv R2 D R' U2 R D' R' U2 R' + AUF U"},"0212":{"moves":["U2","R'","U'","R","U'","R'","U2","R","U'"],"label":"AUF U2 + inv inv:R' U' R U' R' U2 R + AUF U"},"0022":{"moves":["U2","R2","D","R'","U2","R","D'","R'","U2","R'","U'"],"label":"AUF U2 + inv inv:R2 D R' U2 R D' R' U2 R' + AUF U"},"0220":{"moves":["U'","R'","U2","R","U","R'","U","R2","U2","R'","U'","R","U'","R'","U'"],"label":"AUF U + inv R U R' U R U2 R2 U' R U' R' U2 R + AUF U"},"0011":{"moves":["U2","R'","U2","R","U","R'","U","R2","U2","R'","U'","R","U'","R'","U'"],"label":"AUF U2 + inv R U R' U R U2 R2 U' R U' R' U2 R + AUF U"},"0110":{"moves":["U'","R2","D","R'","U2","R","D'","R'","U2","R'","U'"],"label":"AUF U + inv inv:R2 D R' U2 R D' R' U2 R' + AUF U"}},"CP":{"1023":{"moves":["R'","F","R'","B2","R","F'","R'","B2","R2","U'"],"label":"inv(R2 B2 R F R' B2 R F' R) + AUF U"},"1032":{"moves":["F","U","F'","R2","F","U'","F'","U'","R2","U","R2","U","R2","U'"],"label":"inv(R2 U' R2 U' R2 U F U F' R2 F U' F') + AUF U"},"1203":{"moves":["U'","R2","B2","R","F","R'","B2","R","F'","R","U'"],"label":"AUF U + inv(R' F R' B2 R F' R' B2 R2) + AUF U"},"1230":{"moves":["U"],"label":"AUF U'"},"1302":{"moves":["U2","R2","B2","R","F","R'","B2","R","F'","R","U"],"label":"AUF U2 + inv(R' F R' B2 R F' R' B2 R2) + AUF U'"},"1320":{"moves":["R2","B2","R","F","R'","B2","R","F'","R","U2"],"label":"inv(R' F R' B2 R F' R' B2 R2) + AUF U2"},"2013":{"moves":["U2","R2","B2","R","F","R'","B2","R","F'","R","U2"],"label":"AUF U2 + inv(R' F R' B2 R F' R' B2 R2) + AUF U2"},"2031":{"moves":["R2","B2","R","F","R'","B2","R","F'","R","U'"],"label":"inv(R' F R' B2 R F' R' B2 R2) + AUF U"},"2103":{"moves":["L'","U","R'","U2","L","U'","R","L'","U","R'","U2","L","U'","R","U"],"label":"inv(R' U L' U2 R U' L R' U L' U2 R U' L) + AUF U'"},"2130":{"moves":["R'","F","R'","B2","R","F'","R'","B2","R2","U","U'"],"label":"inv(R2 B2 R F R' B2 R F' R) + AUF U' + AUF U"},"2301":{"moves":["U2"],"label":"AUF U2"},"2310":{"moves":["U2","R'","F","R'","B2","R","F'","R'","B2","R2","U'"],"label":"AUF U2 + inv(R2 B2 R F R' B2 R F' R) + AUF U"},"3012":{"moves":["U'"],"label":"AUF U"},"3021":{"moves":["U'","R2","B2","R","F","R'","B2","R","F'","R","U"],"label":"AUF U + inv(R' F R' B2 R F' R' B2 R2) + AUF U'"},"3102":{"moves":["R2","B2","R","F","R'","B2","R","F'","R","U","U'"],"label":"inv(R' F R' B2 R F' R' B2 R2) + AUF U' + AUF U"},"3120":{"moves":["U2","R2","B2","R","F","R'","B2","R","F'","R","U'"],"label":"AUF U2 + inv(R' F R' B2 R F' R' B2 R2) + AUF U"},"3201":{"moves":["R'","F","R'","B2","R","F'","R'","B2","R2","U"],"label":"inv(R2 B2 R F R' B2 R F' R) + AUF U'"},"3210":{"moves":["F","U","F'","R2","F","U'","F'","U'","R2","U","R2","U","R2","U"],"label":"inv(R2 U' R2 U' R2 U F U F' R2 F U' F') + AUF U'"},"0123":{"moves":[],"label":"已归位"},"0213":{"moves":["R2","B2","R","F","R'","B2","R","F'","R","U"],"label":"inv(R' F R' B2 R F' R' B2 R2) + AUF U'"},"0312":{"moves":["R'","F","R'","B2","R","F'","R'","B2","R2","U2"],"label":"inv(R2 B2 R F R' B2 R F' R) + AUF U2"},"0231":{"moves":["U","R'","F","R'","B2","R","F'","R'","B2","R2","U'"],"label":"AUF U' + inv(R2 B2 R F R' B2 R F' R) + AUF U"},"0321":{"moves":["F","U","F'","R2","F","U'","F'","U'","R2","U","R2","U","R2","U2"],"label":"inv(R2 U' R2 U' R2 U F U F' R2 F U' F') + AUF U2"},"0132":{"moves":["U'","R2","B2","R","F","R'","B2","R","F'","R","U2"],"label":"AUF U + inv(R' F R' B2 R F' R' B2 R2) + AUF U2"}}};
+  var EP_GRIP = {"1032":{"moves":["R2","U","R","U","R'","U'","R'","U'","R'","U","R'","R2","U'","R'","U'","R","U","R","U","R","U'","R"],"label":"inv(grip0 R U' R U R U R U' R' U' R2) + inv(R' U R' U' R' U' R' U R U R2)"},"1203":{"moves":["B","U'","B","U","B","U","B","U'","B'","U'","B2"],"label":"inv(inv grip1 R U' R U R U R U' R' U' R2)"},"1320":{"moves":["R","U'","R","U","R","U","R","U'","R'","U'","R2"],"label":"inv(inv grip0 R U' R U R U R U' R' U' R2)"},"2013":{"moves":["B2","U","B","U","B'","U'","B'","U'","B'","U","B'"],"label":"inv(grip1 R U' R U R U R U' R' U' R2)"},"2130":{"moves":["F","U'","F","U","F","U","F","U'","F'","U'","F2"],"label":"inv(inv grip3 R U' R U R U R U' R' U' R2)"},"2301":{"moves":["R2","U2","R'","U2","R2","U2","R2","U2","R'","U2","R2"],"label":"inv(grip0 R2 U2 R U2 R2 U2 R2 U2 R U2 R2)"},"3021":{"moves":["R2","U","R","U","R'","U'","R'","U'","R'","U","R'"],"label":"inv(grip0 R U' R U R U R U' R' U' R2)"},"3102":{"moves":["F2","U","F","U","F'","U'","F'","U'","F'","U","F'"],"label":"inv(grip3 R U' R U R U R U' R' U' R2)"},"3210":{"moves":["F","U'","F","U","F","U","F","U'","F'","U'","F2","R2","U'","R'","U'","R","U","R","U","R","U'","R"],"label":"inv(inv grip3 R U' R U R U R U' R' U' R2) + inv(R' U R' U' R' U' R' U R U R2)"},"0123":{"moves":[],"label":"已归位"},"0231":{"moves":["R2","U'","R'","U'","R","U","R","U","R","U'","R"],"label":"inv(R' U R' U' R' U' R' U R U R2)"},"0312":{"moves":["R'","U","R'","U'","R'","U'","R'","U","R","U","R2"],"label":"inv(inv R' U R' U' R' U' R' U R U R2)"}};
+
+  var SOL_PRE = [[], ["U'"], ['U2'], ['U']];
+  var U_TURNS = [[], ['U'], ['U2'], ["U'"]];
+
+  // ---------------------------------------------------------------------
+  // Small helpers
+  // ---------------------------------------------------------------------
+  function kp(p) { return p[0] + ',' + p[1] + ',' + p[2]; }
+  function samePos(a, b) { return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
+  function cubieAt(cube, p) {
+    var arr = cube.getCubies();
+    for (var i = 0; i < arr.length; i++) {
+      if (samePos(arr[i].pos, p)) return arr[i];
+    }
+    return null;
+  }
+  function colorNormal(cube, cu, color) {
+    if (!cu) return null;
+    for (var i = 0; i < cu.stickers.length; i++) {
+      if (cu.stickers[i].color === color) return CM.mulVec(cu.rot, cu.stickers[i].local);
+    }
+    return null;
+  }
+  function posCode(p) { return ((p[0] + 1) * 3 + (p[1] + 1)) * 3 + (p[2] + 1); }
+  function normCode(n) {
+    if (!n) return -1;
+    for (var i = 0; i < 6; i++) {
+      if (NORMALS[i][0] === n[0] && NORMALS[i][1] === n[1] && NORMALS[i][2] === n[2]) return i;
+    }
+    return -1;
+  }
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+
+  function record(cube, moves, stage, formula, steps, caseName) {
+    var norm = CM.parseSequence(moves);
+    cube.applySequence(norm);
+    for (var i = 0; i < norm.length; i++) {
+      steps.push({
+        move: norm[i],
+        stage: stage,
+        formula: formula,
+        case: caseName || ''
+      });
+    }
+    return norm;
+  }
+
+  // ---------------------------------------------------------------------
+  // F2L
+  // ---------------------------------------------------------------------
+  var SLOTS = [
+    {
+      name: 'FR', corner: ['D', 'R', 'F'], cornerHome: [1, -1, 1],
+      edge: ['F', 'R'], edgeHome: [1, 0, 1],
+      faces: [{ n: N.F, c: 'F' }, { n: N.R, c: 'R' }],
+      eject: ['R', 'U', "R'"]
+    },
+    {
+      name: 'BR', corner: ['D', 'B', 'R'], cornerHome: [1, -1, -1],
+      edge: ['B', 'R'], edgeHome: [1, 0, -1],
+      faces: [{ n: N.B, c: 'B' }, { n: N.R, c: 'R' }],
+      eject: ["R'", "U'", 'R']
+    },
+    {
+      name: 'BL', corner: ['D', 'L', 'B'], cornerHome: [-1, -1, -1],
+      edge: ['B', 'L'], edgeHome: [-1, 0, -1],
+      faces: [{ n: N.B, c: 'B' }, { n: N.L, c: 'L' }],
+      eject: ['L', 'U', "L'"]
+    },
+    {
+      name: 'FL', corner: ['D', 'F', 'L'], cornerHome: [-1, -1, 1],
+      edge: ['F', 'L'], edgeHome: [-1, 0, 1],
+      faces: [{ n: N.F, c: 'F' }, { n: N.L, c: 'L' }],
+      eject: ["L'", "U'", 'L']
+    }
+  ];
+
+  function slotSolved(cube, s) {
+    var cu = cube.findCubieByColors(s.corner);
+    if (!cu || !samePos(cu.pos, s.cornerHome)) return false;
+    if (cube.colorAt(cu, N.D) !== 'D') return false;
+    var e = cube.findCubieByColors(s.edge);
+    if (!e || !samePos(e.pos, s.edgeHome)) return false;
+    if (cube.colorAt(e, s.faces[0].n) !== s.faces[0].c) return false;
+    if (cube.colorAt(e, s.faces[1].n) !== s.faces[1].c) return false;
+    return true;
+  }
+  function allSlotsSolved(cube) {
+    for (var i = 0; i < 4; i++) if (!slotSolved(cube, SLOTS[i])) return false;
+    return true;
+  }
+  function otherSlotsSolved(cube, skip) {
+    for (var i = 0; i < 4; i++) if (i !== skip && !slotSolved(cube, SLOTS[i])) return false;
+    return true;
+  }
+  function pairCode(cube, s) {
+    var cu = cube.findCubieByColors(s.corner);
+    var e = cube.findCubieByColors(s.edge);
+    if (!cu || !e) return -1;
+    var cd = colorNormal(cube, cu, 'D');
+    var en = colorNormal(cube, e, s.edge[0]);
+    if (!cd || !en) return -1;
+    var cn = normCode(cd), xn = normCode(en);
+    if (cn < 0 || xn < 0) return -1;
+    return ((posCode(cu.pos) * 6 + cn) * 27 + posCode(e.pos)) * 6 + xn;
+  }
+
+  function ejectSlotFor(cube, targetSlot) {
+    var corner = cube.findCubieByColors(targetSlot.corner);
+    var edge = cube.findCubieByColors(targetSlot.edge);
+    if (corner && corner.pos[1] === -1 && !samePos(corner.pos, targetSlot.cornerHome)) {
+      for (var i = 0; i < 4; i++) if (samePos(SLOTS[i].cornerHome, corner.pos)) return SLOTS[i];
+    }
+    if (edge && edge.pos[1] === 0 && !samePos(edge.pos, targetSlot.edgeHome)) {
+      for (var j = 0; j < 4; j++) if (samePos(SLOTS[j].edgeHome, edge.pos)) return SLOTS[j];
+    }
+    if ((corner && samePos(corner.pos, targetSlot.cornerHome)) ||
+        (edge && samePos(edge.pos, targetSlot.edgeHome))) return targetSlot;
+    return null;
+  }
+
+  function solveF2LOrder(cube, order, steps) {
+    var solvedOrder = [];
+    for (var oi = 0; oi < 4; oi++) {
+      var si = order[oi];
+      var stage = STAGE.F2L[oi];
+      var s = SLOTS[si];
+      var done = false;
+      var guard = {};
+      for (var attempt = 0; attempt < 16; attempt++) {
+        if (slotSolved(cube, s)) { done = true; break; }
+        var code = pairCode(cube, s);
+        var entry = code >= 0 ? SLOT_DATA.tables[si][String(code)] : null;
+        if (entry) {
+          var pre = SOL_PRE[entry[0]];
+          var alg = SLOT_DATA.slotAlgs[si][entry[1]];
+          var caseNo = entry[2];
+          var seq = pre.concat(alg);
+          var trial = cube.clone();
+          record(trial, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', [], 'F2L-' + pad2(caseNo));
+          if (slotSolved(trial, s)) {
+            var keep = true;
+            for (var ki = 0; ki < solvedOrder.length; ki++) if (!slotSolved(trial, SLOTS[solvedOrder[ki]])) keep = false;
+            if (!keep) return { ok: false, reason: 'F2L-' + (oi + 1) + ' \u7834\u574f\u4e86\u5df2\u5b8c\u6210\u7684\u69fd\u4f4d' };
+            record(cube, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', steps, 'F2L-' + pad2(caseNo));
+            done = true;
+            break;
+          }
+          return { ok: false, reason: 'F2L case ' + caseNo + ' \u516c\u5f0f\u672a\u89e3\u51fa\u69fd\u4f4d ' + s.name };
+        }
+        var ej = ejectSlotFor(cube, s);
+        if (!ej) return { ok: false, reason: 'F2L \u65e0\u6cd5\u8bc6\u522b (' + s.name + ', code=' + code + ')' };
+        var guardKey = String(code) + '/' + ej.name;
+        if (guard[guardKey]) {
+          if (ej !== s) ej = s;
+          else return { ok: false, reason: 'F2L \u53d6\u51fa\u5faa\u73af (' + s.name + ')' };
+        }
+        guard[guardKey] = true;
+        record(cube, ej.eject, stage, 'F2L \u53d6\u51fa(' + ej.name + ') ' + ej.eject.join(' '), steps, 'F2L \u53d6\u51fa');
+      }
+      if (!done) return { ok: false, reason: 'F2L-' + (oi + 1) + ' \u672a\u5b8c\u6210' };
+      solvedOrder.push(si);
+    }
+    if (!allSlotsSolved(cube)) return { ok: false, reason: 'F2L \u56db\u7ec4\u672a\u5168\u90e8\u5b8c\u6210' };
+    return { ok: true };
+  }
+
+  var F2L_ORDERS = null;
+  function getF2LOrders() {
+    if (F2L_ORDERS) return F2L_ORDERS;
+    var out = [];
+    function permute(a, k) {
+      if (k === 4) { out.push(a.slice()); return; }
+      for (var i = k; i < 4; i++) {
+        var tmp = a[k]; a[k] = a[i]; a[i] = tmp;
+        permute(a, k + 1);
+        tmp = a[k]; a[k] = a[i]; a[i] = tmp;
+      }
+    }
+    permute([0, 1, 2, 3], 0);
+    F2L_ORDERS = out;
+    return out;
+  }
+
+  function solveF2L(cube, steps) {
+    var orders = getF2LOrders();
+    var best = null;
+    var lastFail = null;
+    for (var oi = 0; oi < orders.length; oi++) {
+      var cc = cube.clone();
+      var ss = [];
+      var res = solveF2LOrder(cc, orders[oi], ss);
+      if (!res.ok) { lastFail = res; continue; }
+      if (!best || ss.length < best.steps.length) best = { steps: ss, cube: cc };
+    }
+    if (!best) return lastFail || { ok: false, reason: 'F2L \u65e0\u89e3' };
+    cube.applySequence(best.steps.map(function (s) { return s.move; }));
+    for (var i = 0; i < best.steps.length; i++) steps.push(best.steps[i]);
+    if (!allSlotsSolved(cube)) return { ok: false, reason: 'F2L \u56db\u7ec4\u672a\u5168\u90e8\u5b8c\u6210' };
+    return { ok: true };
+  }
+
+  // ---------------------------------------------------------------------
+  // OLL / PLL key extraction
+  // ---------------------------------------------------------------------
+  var U_EDGE_POS = [[0, 1, 1], [1, 1, 0], [0, 1, -1], [-1, 1, 0]];
+  var U_CORNER_POS = [[1, 1, 1], [-1, 1, 1], [-1, 1, -1], [1, 1, -1]];
+  var U_CORNER_SIDES = [
+    [N.R, N.F], [N.L, N.F], [N.L, N.B], [N.R, N.B]
+  ];
+  var U_CORNER_SETS = [
+    ['U', 'R', 'F'], ['U', 'F', 'L'], ['U', 'L', 'B'], ['U', 'B', 'R']
+  ];
+  var U_EDGE_SETS = [
+    ['U', 'F'], ['U', 'R'], ['U', 'B'], ['U', 'L']
+  ];
+
+  function edgeMask(cube) {
+    var m = 0;
+    for (var i = 0; i < 4; i++) {
+      var cu = cubieAt(cube, U_EDGE_POS[i]);
+      if (cu && cube.colorAt(cu, N.U) === 'U') m |= (1 << i);
+    }
+    return m;
+  }
+  function edgeMaskKey(cube) {
+    var s = '';
+    for (var i = 0; i < 4; i++) {
+      var cu = cubieAt(cube, U_EDGE_POS[i]);
+      s += (cu && cube.colorAt(cu, N.U) === 'U') ? '1' : '0';
+    }
+    return s;
+  }
+  function cornerKey(cube) {
+    var out = '';
+    for (var i = 0; i < 4; i++) {
+      var cu = cubieAt(cube, U_CORNER_POS[i]);
+      if (!cu) return null;
+      if (cube.colorAt(cu, N.U) === 'U') out += '0';
+      else if (cube.colorAt(cu, U_CORNER_SIDES[i][0]) === 'U') out += '1';
+      else if (cube.colorAt(cu, U_CORNER_SIDES[i][1]) === 'U') out += '2';
+      else return null;
+    }
+    return out;
+  }
+  function setIndex(cu, sets) {
+    var got = cu.stickers.map(function (s) { return s.color; }).sort().join('');
+    for (var i = 0; i < sets.length; i++) {
+      if (sets[i].slice().sort().join('') === got) return i;
+    }
+    return -1;
+  }
+  function cornerPerm(cube) {
+    var out = '';
+    for (var i = 0; i < 4; i++) {
+      var cu = cubieAt(cube, U_CORNER_POS[i]);
+      var idx = cu ? setIndex(cu, U_CORNER_SETS) : -1;
+      if (idx < 0) return null;
+      out += idx;
+    }
+    return out;
+  }
+  function edgePerm(cube) {
+    var out = '';
+    for (var i = 0; i < 4; i++) {
+      var cu = cubieAt(cube, U_EDGE_POS[i]);
+      var idx = cu ? setIndex(cu, U_EDGE_SETS) : -1;
+      if (idx < 0) return null;
+      out += idx;
+    }
+    return out;
+  }
+
+  function countBits(m) {
+    var n = 0;
+    while (m) { n += m & 1; m >>= 1; }
+    return n;
+  }
+  function eoCaseName(m) {
+    var n = countBits(m);
+    if (n === 4) return '\u5341\u5b57\u5b8c\u6210';
+    if (n === 0) return '\u70b9\u5f62(Dot)';
+    var bits = [];
+    for (var i = 0; i < 4; i++) if (m & (1 << i)) bits.push(i);
+    if (bits.length === 2 && ((bits[0] + 2) % 4 === bits[1] || (bits[1] + 2) % 4 === bits[0])) return '\u7ebf\u5f62(Line)';
+    return 'L\u5f62';
+  }
+
+  var CO_NAMES = {
+    '0000': '\u5df2\u671d\u5411',
+    '1210': 'Sune', '0212': 'Sune', '1012': 'Sune', '1202': 'Sune',
+    '2021': 'Antisune', '2101': 'Antisune', '2120': 'Antisune', '0121': 'Antisune',
+    '2222': 'H', '1111': 'H',
+    '2112': 'Pi', '1122': 'Pi', '1221': 'Pi', '2211': 'Pi',
+    '0201': 'U\u578b(\u8f66\u706f)', '2010': 'U\u578b(\u8f66\u706f)', '0102': 'U\u578b(\u8f66\u706f)', '1020': 'U\u578b(\u8f66\u706f)',
+    '0110': 'T\u578b', '0022': 'T\u578b', '1001': 'T\u578b', '2200': 'T\u578b',
+    '0011': 'L\u578b', '2002': 'L\u578b', '1100': 'L\u578b', '0220': 'L\u578b'
+  };
+  function coCaseName(k) { return CO_NAMES[k] || ('OLL\u89d2 ' + k); }
+
+  function cycleType(p) {
+    var seen = [false, false, false, false];
+    var lens = [];
+    for (var i = 0; i < 4; i++) {
+      if (seen[i]) continue;
+      var j = i, len = 0;
+      while (!seen[j]) { seen[j] = true; len++; j = p[j]; }
+      if (len > 1) lens.push(len);
+    }
+    lens.sort();
+    return lens.join('+') || 'id';
+  }
+  function isAufOnly(p) {
+    for (var sh = 1; sh < 4; sh++) {
+      var ok = true;
+      for (var i = 0; i < 4; i++) if (p[i] !== (i + sh) % 4) { ok = false; break; }
+      if (ok) return true;
+    }
+    return false;
+  }
+  // Direction of a 3-cycle, anchored to the standard Aa / Ua algorithms:
+  // 'a' = Aa/Ua, 'b' = Ab/Ub.
+  function cycleSide(p) {
+    for (var i = 0; i < 4; i++) {
+      if (p[i] !== i) {
+        var b = p[i], c = p[b];
+        return c < b ? 'b' : 'a';
+      }
+    }
+    return '';
+  }
+  function cpCaseName(k) {
+    if (k === '0123') return '\u5df2\u5f52\u4f4d';
+    var p = k.split('').map(Number);
+    if (isAufOnly(p)) return '\u5df2\u5f52\u4f4d(AUF)';
+    var t = cycleType(p);
+    if (t === '3') return '\u4e09\u89d2\u5faa\u73af(' + (cycleSide(p) === 'a' ? 'Aa' : 'Ab') + ')';
+    if (t === '4') return '\u56db\u89d2\u5faa\u73af(4-cycle)';
+    if (t === '2+2') return '\u5bf9\u89d2\u53cc\u4ea4\u6362(E)';
+    if (t === '2') {
+      var a = -1, b = -1;
+      for (var i = 0; i < 4; i++) if (p[i] !== i) { if (a < 0) a = i; else b = i; }
+      var d = (b - a + 4) % 4;
+      return (d === 2) ? '\u5bf9\u89d2\u4ea4\u6362(Y)' : '\u76f8\u90bb\u4ea4\u6362(T)';
+    }
+    return '\u89d2\u5757\u5faa\u73af';
+  }
+  function epCaseName(k) {
+    if (k === '0123') return '\u5df2\u5f52\u4f4d';
+    if (k === '2301') return 'H(\u5bf9\u68f1\u4ea4\u6362)';
+    if (k === '1032' || k === '3210') return 'Z(\u90bb\u68f1\u4ea4\u6362)';
+    var side = cycleSide(k.split('').map(Number));
+    return 'U' + (side === 'a' ? 'a' : 'b') + '(\u4e09\u68f1\u5faa\u73af)';
+  }
+
+  function applyEntry(cube, entry, stage, caseName, steps) {
+    if (!entry || !entry.moves) return false;
+    record(cube, entry.moves, stage,
+      stage + ' ' + caseName + ' \u00b7 ' + (entry.label || ''), steps, caseName);
+    return true;
+  }
+
+  function solveOLL(cube, steps) {
+    var maskKey = edgeMaskKey(cube);
+    if (maskKey !== '1111') {
+      var eo = TABLES.EO[maskKey];
+      if (!eo) return { ok: false, reason: 'OLL-\u68f1\u671d\u5411\u672a\u77e5\u72b6\u6001 ' + maskKey };
+      if (!applyEntry(cube, eo, STAGE.OLL_E, eoCaseName(parseInt(maskKey, 2)), steps)) return { ok: false, reason: 'OLL-\u68f1\u516c\u5f0f\u7f3a\u5931' };
+      if (edgeMaskKey(cube) !== '1111') return { ok: false, reason: 'OLL-\u68f1\u671d\u5411\u672a\u5b8c\u6210' };
+    }
+
+    var ck = cornerKey(cube);
+    if (ck === null) return { ok: false, reason: 'OLL-\u89d2\u671d\u5411\u72b6\u6001\u65e0\u6548' };
+    if (ck !== '0000') {
+      var co = TABLES.CO[ck];
+      if (!co) return { ok: false, reason: 'OLL-\u89d2\u671d\u5411\u672a\u77e5\u72b6\u6001 ' + ck + ' (' + coCaseName(ck) + ')' };
+      if (!applyEntry(cube, co, STAGE.OLL_C, coCaseName(ck), steps)) return { ok: false, reason: 'OLL-\u89d2\u516c\u5f0f\u7f3a\u5931' };
+      if (cornerKey(cube) !== '0000') return { ok: false, reason: 'OLL-\u89d2\u671d\u5411\u672a\u5b8c\u6210' };
+    }
+    return { ok: true };
+  }
+
+  function solvePLL(cube, steps) {
+    var cp = cornerPerm(cube);
+    if (cp === null) return { ok: false, reason: 'PLL-\u89d2\u6392\u5217\u72b6\u6001\u65e0\u6548' };
+    if (cp !== '0123') {
+      var ctab = TABLES.CP[cp];
+      if (!ctab) return { ok: false, reason: 'PLL-\u89d2\u6392\u5217\u672a\u77e5\u72b6\u6001 ' + cp };
+      if (!applyEntry(cube, ctab, STAGE.PLL_C, cpCaseName(cp), steps)) return { ok: false, reason: 'PLL-\u89d2\u516c\u5f0f\u7f3a\u5931' };
+      if (cornerPerm(cube) !== '0123') return { ok: false, reason: 'PLL-\u89d2\u6392\u5217\u672a\u5b8c\u6210' };
+    }
+
+    var ep = edgePerm(cube);
+    if (ep === null) return { ok: false, reason: 'PLL-\u68f1\u6392\u5217\u72b6\u6001\u65e0\u6548' };
+    if (ep !== '0123') {
+      var etab = EP_GRIP[ep];
+      if (!etab) return { ok: false, reason: 'PLL-\u68f1\u6392\u5217\u672a\u77e5\u72b6\u6001 ' + ep };
+      record(cube, etab.moves, STAGE.PLL_E,
+        'PLL-\u68f1\u6392\u5217 ' + epCaseName(ep) + ' \u00b7 ' + etab.label, steps, epCaseName(ep));
+      if (edgePerm(cube) !== '0123' || cornerPerm(cube) !== '0123') return { ok: false, reason: 'PLL-\u68f1\u6392\u5217\u672a\u5b8c\u6210' };
+    }
+    return { ok: true };
+  }
+
+  function crossSolved(cube) {
+    var t = [[0, -1, 1], [1, -1, 0], [0, -1, -1], [-1, -1, 0]];
+    for (var i = 0; i < 4; i++) {
+      var cu = cubieAt(cube, t[i]);
+      if (!cu || cube.colorAt(cu, N.D) !== 'D') return false;
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Result shaping
+  // ---------------------------------------------------------------------
+  function simplifySteps(steps) {
+    var out = [];
+    for (var i = 0; i < steps.length; i++) {
+      var cur = steps[i];
+      var cp = CM.parseMove(cur.move);
+      if (out.length) {
+        var prev = out[out.length - 1];
+        var pp = CM.parseMove(prev.move);
+        if (pp.face === cp.face) {
+          var amount = (pp.amount + cp.amount) % 4;
+          if (amount === 0) { out.pop(); continue; }
+          out[out.length - 1] = {
+            move: pp.face + (amount === 1 ? '' : (amount === 2 ? '2' : "'")),
+            stage: prev.stage,
+            formula: prev.formula,
+            case: prev.case || ''
+          };
+          continue;
+        }
+      }
+      out.push({ move: cp.name, stage: cur.stage, formula: cur.formula, case: cur.case || '' });
+    }
+    return out;
+  }
+
+  function groupStages(steps) {
+    var stages = [];
+    for (var i = 0; i < steps.length; i++) {
+      var s = steps[i];
+      var last = stages.length ? stages[stages.length - 1] : null;
+      if (!last || last.name !== s.stage) {
+        last = { name: s.stage, moves: [], cases: [] };
+        stages.push(last);
+      }
+      last.moves.push(s.move);
+      if (s.case && last.cases.indexOf(s.case) < 0) last.cases.push(s.case);
+    }
+    return stages;
+  }
+
+  function fail(reason) {
+    return { ok: false, moves: [], steps: [], stages: [], reason: reason };
+  }
+
+  function prepareInput(cubeState) {
+    if (cubeState && typeof cubeState.toState === 'function' && typeof cubeState.clone === 'function') {
+      return cubeState.clone();
+    }
+    if (typeof cubeState === 'string') {
+      var c = new CM();
+      c.applySequence(cubeState);
+      return c;
+    }
+    if (cubeState && Array.isArray(cubeState.cubies)) return CM.fromState(cubeState);
+    return null;
+  }
+
+  function solve(cubeState) {
+    var cube;
+    try {
+      cube = prepareInput(cubeState);
+    } catch (e) {
+      return fail('\u72b6\u6001\u8f7d\u5165\u5931\u8d25\uff1a' + (e && e.message ? e.message : e));
+    }
+    if (!cube) return fail('\u65e0\u6cd5\u8bc6\u522b\u7684\u9b54\u65b9\u72b6\u6001\u8f93\u5165');
+    try {
+    if (cube.isSolved()) {
+      return { ok: true, moves: [], steps: [], stages: [], solvedAlready: true };
+    }
+    var original = cube.clone();
+    var steps = [];
+
+    if (!LBL || typeof LBL._solveCross !== 'function') {
+      return fail('\u767d\u5341\u5b57 BFS \u8868\u4e0d\u53ef\u7528\uff08CubeSolver._solveCross \u672a\u5bfc\u51fa\uff09');
+    }
+    var crossMoves = LBL._solveCross(cube);
+    if (!crossMoves) return fail('\u767d\u5341\u5b57\u72b6\u6001\u4e0d\u5728\u53ef\u8fbe\u8868\u4e2d');
+    record(cube, crossMoves, STAGE.CROSS,
+      '\u767d\u5341\u5b57 BFS \u6700\u4f18 (' + crossMoves.length + ' \u6b65)', steps, 'Cross');
+    if (!crossSolved(cube)) return fail('\u767d\u5341\u5b57\u672a\u5b8c\u6210');
+
+    var f = solveF2L(cube, steps);
+    if (!f.ok) return fail(f.reason);
+
+    var o = solveOLL(cube, steps);
+    if (!o.ok) return fail(o.reason);
+
+    var p = solvePLL(cube, steps);
+    if (!p.ok) return fail(p.reason);
+
+    if (!cube.isSolved()) return fail('\u6c42\u89e3\u5b8c\u6210\u540e\u9b54\u65b9\u4ecd\u672a\u590d\u539f');
+
+    var simple = simplifySteps(steps);
+    var check = original.clone();
+    check.applySequence(simple.map(function (s) { return s.move; }));
+    if (!check.isSolved()) simple = steps;
+
+    return {
+      ok: true,
+      moves: simple.map(function (s) { return s.move; }),
+      steps: simple,
+      stages: groupStages(simple),
+      solvedAlready: false,
+      method: METHOD
+    };
+    } catch (e) {
+      return fail('\u6c42\u89e3\u5f02\u5e38\uff1a' + (e && e.message ? e.message : e));
+    }
+  }
+
+  var CubeSolverCFOP = {
+    solve: solve,
+    isSolved: function (cubeState) {
+      try {
+        var c = (cubeState && typeof cubeState.clone === 'function') ? cubeState : CM.fromState(cubeState);
+        return c.isSolved();
+      } catch (e) { return false; }
+    },
+    METHOD: METHOD,
+    _cases: {
+      f2l: 41,
+      ollEdge: 8,
+      ollCorner: 27,
+      pllCorner: 24,
+      pllEdge: 12, // legal even edge permutations once corners are solved
+      stages: [STAGE.CROSS].concat(STAGE.F2L, [STAGE.OLL_E, STAGE.OLL_C, STAGE.PLL_C, STAGE.PLL_E])
+    }
+  };
+
+  root.CubeSolverCFOP = CubeSolverCFOP;
+  if (typeof module !== 'undefined') module.exports = { CubeSolverCFOP: root.CubeSolverCFOP };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+<script>
+(function (root) {
+  'use strict';
+  var CM = root.CubeModel;
+  
+  if (!CM) throw new Error('CubeModel is required before CubeRenderer');
+
+  var COLORS = {
+    U: '#ffd93b', D: '#f5f6f8', R: '#e74c3c',
+    L: '#f39c12', F: '#27ae60', B: '#2f80ed'
+  };
+  var FACE_OF_NORMAL = {
+    '0,1,0':'U', '0,-1,0':'D', '1,0,0':'R',
+    '-1,0,0':'L', '0,0,1':'F', '0,0,-1':'B'
+  };
+  var NORMAL_OF_FACE = {
+    U:[0,1,0], D:[0,-1,0], R:[1,0,0], L:[-1,0,0], F:[0,0,1], B:[0,0,-1]
+  };
+  var NORMALS = [[0,1,0],[0,-1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
+
+  function hexToRgb(hex) {
+    return [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16)];
+  }
+  function shade(hex, f) {
+    var c = hexToRgb(hex);
+    return 'rgb(' + Math.max(0, Math.min(255, Math.round(c[0]*f))) + ',' +
+      Math.max(0, Math.min(255, Math.round(c[1]*f))) + ',' +
+      Math.max(0, Math.min(255, Math.round(c[2]*f))) + ')';
+  }
+  function dot(a,b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
+  function norm(v) {
+    var l = Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]) || 1;
+    return [v[0]/l,v[1]/l,v[2]/l];
+  }
+  function axisRotation(axis, angle) {
+    var c = Math.cos(angle), s = Math.sin(angle);
+    if (axis === 'x') return [1,0,0, 0,c,-s, 0,s,c];
+    if (axis === 'y') return [c,0,s, 0,1,0, -s,0,c];
+    return [c,-s,0, s,c,0, 0,0,1];
+  }
+  function viewNormal(n, view) {
+    var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
+    var x1 = n[0]*cy + n[2]*sy;
+    var z1 = -n[0]*sy + n[2]*cy;
+    var cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    var y2 = n[1]*cp - z1*sp;
+    var z2 = n[1]*sp + z1*cp;
+    return [x1,y2,z2];
+  }
+  function projectPoint(p, view, w, h) {
+    var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
+    var x1 = p[0]*cy + p[2]*sy;
+    var z1 = -p[0]*sy + p[2]*cy;
+    var cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    var y2 = p[1]*cp - z1*sp;
+    var z2 = p[1]*sp + z1*cp;
+    var cam = view.distance - z2;
+    if (cam < 0.75) cam = 0.75;
+    var scale = view.focal / cam;
+    return {
+      x: w * 0.5 + x1 * scale,
+      y: h * 0.5 - y2 * scale,
+      z: z2,
+      scale: scale
+    };
+  }
+  function pointInPoly(pt, poly) {
+    var inside = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var xi = poly[i].x, yi = poly[i].y;
+      var xj = poly[j].x, yj = poly[j].y;
+      if (((yi > pt.y) !== (yj > pt.y)) &&
+          (pt.x < (xj - xi) * (pt.y - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  function tangentBasis(n) {
+    if (Math.abs(n[0]) > 0.5) return [[0,0,1],[0,1,0]];
+    if (Math.abs(n[1]) > 0.5) return [[1,0,0],[0,0,1]];
+    return [[1,0,0],[0,1,0]];
+  }
+  function stickerColor(cube, cu, rot, normal) {
+    for (var i = 0; i < cu.stickers.length; i++) {
+      var wn = CM.mulVec(rot, cu.stickers[i].local);
+      if (Math.abs(wn[0]-normal[0]) < 0.01 && Math.abs(wn[1]-normal[1]) < 0.01 && Math.abs(wn[2]-normal[2]) < 0.01) {
+        return cu.stickers[i].color;
+      }
+    }
+    return null;
+  }
+
+  function CubeRenderer(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.width = 1;
+    this.height = 1;
+    this.dpr = 1;
+    this.pickFaces = [];
+    this.buttons = [];
+    this.resize();
+  }
+
+  CubeRenderer.prototype.resize = function () {
+    var rect = this.canvas.getBoundingClientRect();
+    var w = Math.max(1, Math.round(rect.width));
+    var h = Math.max(1, Math.round(rect.height));
+    this.dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    this.width = w;
+    this.height = h;
+    this.canvas.width = Math.round(w * this.dpr);
+    this.canvas.height = Math.round(h * this.dpr);
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+  };
+
+  CubeRenderer.prototype.draw = function (cube, opts) {
+    opts = opts || {};
+    var ctx = this.ctx;
+    var w = this.width, h = this.height;
+    var view = opts.view || { yaw:-0.6, pitch:0.42, distance:7.2 };
+    if (!view.focal) view.focal = Math.min(w, h) * 1.15;
+    this.pickFaces = [];
+    this.buttons = [];
+    this.lastView = view;
+
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // subtle background and solved glow
+    var bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#0d1524');
+    bg.addColorStop(0.55, '#0a101b');
+    bg.addColorStop(1, '#060a11');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+    var solved = opts.solved || cube.isSolved();
+    if (solved) {
+      var pulse = 0.5 + 0.5 * Math.sin((opts.now || Date.now()) / 420);
+      var g = ctx.createRadialGradient(w*0.5, h*0.48, 10, w*0.5, h*0.48, Math.min(w,h)*0.52);
+      g.addColorStop(0, 'rgba(255,215,64,' + (0.16 + pulse*0.14).toFixed(3) + ')');
+      g.addColorStop(0.55, 'rgba(64,196,255,0.08)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      ctx.save();
+      ctx.shadowColor = '#ffd94a';
+      ctx.shadowBlur = 28 + pulse * 22;
+      ctx.strokeStyle = 'rgba(255,219,74,' + (0.25 + pulse*0.25).toFixed(3) + ')';
+      ctx.lineWidth = 2;
+      var cy = h * 0.5, rad = Math.min(w,h) * 0.30;
+      ctx.beginPath();
+      ctx.arc(w*0.5, cy, rad, 0, Math.PI*2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    var anim = opts.animation || null;
+    var animAxis = anim ? anim.axis : null;
+    var animLayer = anim ? anim.layer : 0;
+    var animMat = anim ? axisRotation(anim.axis, anim.angle) : null;
+    var axisIndex = animAxis === 'x' ? 0 : (animAxis === 'y' ? 1 : 2);
+    var half = 0.455;
+    var faces = [];
+    var cubies = cube.getCubies();
+
+    for (var ci = 0; ci < cubies.length; ci++) {
+      var cu = cubies[ci];
+      var pos = cu.pos.slice();
+      var rot = cu.rot.slice();
+      var moving = !!(anim && pos[axisIndex] === animLayer);
+      if (moving) {
+        pos = CM.mulVec(animMat, pos);
+        rot = CM.mul3(animMat, rot);
+      }
+      for (var sj = 0; sj < cu.stickers.length; sj++) {
+        var st = cu.stickers[sj];
+        var n = CM.mulVec(rot, st.local);
+        var vn = viewNormal(n, view);
+        if (vn[2] <= 0.015) continue;
+        var center = [pos[0], pos[1], pos[2]];
+        var fc = [center[0] + n[0]*half, center[1] + n[1]*half, center[2] + n[2]*half];
+        var tb = tangentBasis(n);
+        var u = tb[0], v = tb[1];
+        var p1 = projectPoint([fc[0]+u[0]*half+v[0]*half, fc[1]+u[1]*half+v[1]*half, fc[2]+u[2]*half+v[2]*half], view, w, h);
+        var p2 = projectPoint([fc[0]-u[0]*half+v[0]*half, fc[1]-u[1]*half+v[1]*half, fc[2]-u[2]*half+v[2]*half], view, w, h);
+        var p3 = projectPoint([fc[0]-u[0]*half-v[0]*half, fc[1]-u[1]*half-v[1]*half, fc[2]-u[2]*half-v[2]*half], view, w, h);
+        var p4 = projectPoint([fc[0]+u[0]*half-v[0]*half, fc[1]+u[1]*half-v[1]*half, fc[2]+u[2]*half-v[2]*half], view, w, h);
+        var faceName = FACE_OF_NORMAL[Math.round(n[0])+','+Math.round(n[1])+','+Math.round(n[2])];
+        var light = norm([-0.45, 0.8, 0.55]);
+        var intensity = 0.62 + 0.38 * Math.max(0, dot(n, light));
+        faces.push({
+          pts:[p1,p2,p3,p4],
+          depth:(p1.z+p2.z+p3.z+p4.z)*0.25,
+          color:st.color,
+          fill:shade(COLORS[st.color] || '#666666', intensity),
+          face:faceName,
+          pos:cu.pos.slice(),
+          normal:n.slice()
+        });
+      }
+    }
+
+    faces.sort(function (a,b) { return a.depth - b.depth; });
+    for (var fi = 0; fi < faces.length; fi++) {
+      var fa = faces[fi];
+      var pts = fa.pts;
+      var cx = (pts[0].x+pts[1].x+pts[2].x+pts[3].x)/4;
+      var cy = (pts[0].y+pts[1].y+pts[2].y+pts[3].y)/4;
+      var inset = 0.86;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(pts[1].x, pts[1].y);
+      ctx.lineTo(pts[2].x, pts[2].y);
+      ctx.lineTo(pts[3].x, pts[3].y);
+      ctx.closePath();
+      ctx.fillStyle = '#05080c';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.beginPath();
+      for (var k = 0; k < 4; k++) {
+        var ix = cx + (pts[k].x - cx) * inset;
+        var iy = cy + (pts[k].y - cy) * inset;
+        if (k === 0) ctx.moveTo(ix, iy); else ctx.lineTo(ix, iy);
+      }
+      ctx.closePath();
+      ctx.fillStyle = fa.fill;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+      this.pickFaces.push({
+        pts:pts, depth:fa.depth, face:fa.face, pos:fa.pos, normal:fa.normal
+      });
+    }
+
+    this.drawSelection(cube, opts, view, w, h);
+
+    if (opts.confetti && opts.confetti.length) {
+      this.drawConfetti(opts.confetti);
+    }
+  };
+
+  CubeRenderer.prototype.drawSelection = function (cube, opts, view, w, h) {
+    var face = opts.selectedFace;
+    if (!face || !NORMAL_OF_FACE[face]) return;
+    var ctx = this.ctx;
+    var n = NORMAL_OF_FACE[face];
+    var tb = tangentBasis(n);
+    var plane = 1.50;
+    var span = 1.46;
+    var c = [n[0]*plane, n[1]*plane, n[2]*plane];
+    var u = tb[0], v = tb[1];
+    var pts = [];
+    var signs = [[1,1],[-1,1],[-1,-1],[1,-1]];
+    for (var i = 0; i < 4; i++) {
+      var p = [
+        c[0] + u[0]*span*signs[i][0] + v[0]*span*signs[i][1],
+        c[1] + u[1]*span*signs[i][0] + v[1]*span*signs[i][1],
+        c[2] + u[2]*span*signs[i][0] + v[2]*span*signs[i][1]
+      ];
+      pts.push(projectPoint(p, view, w, h));
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (var j = 1; j < 4; j++) ctx.lineTo(pts[j].x, pts[j].y);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255,218,74,0.075)';
+    ctx.fill();
+    ctx.shadowColor = '#ffd94a';
+    ctx.shadowBlur = 18;
+    ctx.strokeStyle = 'rgba(255,225,98,0.92)';
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+    ctx.restore();
+
+    var center = projectPoint([n[0]*1.56, n[1]*1.56, n[2]*1.56], view, w, h);
+    var t2 = projectPoint([n[0]*1.56 + u[0]*0.7, n[1]*1.56 + u[1]*0.7, n[2]*1.56 + u[2]*0.7], view, w, h);
+    var dx = t2.x - center.x, dy = t2.y - center.y;
+    var len = Math.sqrt(dx*dx + dy*dy);
+    if (len < 0.01) { dx = 1; dy = 0; } else { dx /= len; dy /= len; }
+    var out = projectPoint([n[0]*2.1, n[1]*2.1, n[2]*2.1], view, w, h);
+    var ox = out.x - center.x, oy = out.y - center.y;
+    var olen = Math.sqrt(ox*ox + oy*oy);
+    if (olen > 0.01) { ox = ox / olen * 8; oy = oy / olen * 8; } else { ox = 0; oy = 0; }
+    var r = Math.max(17, Math.min(w, h) * 0.033);
+    var gap = r * 2.35;
+    var positions = [
+      { x: center.x + dx*gap + ox, y: center.y + dy*gap + oy, dir:'cw' },
+      { x: center.x - dx*gap + ox, y: center.y - dy*gap + oy, dir:'ccw' }
+    ];
+    for (var bi = 0; bi < positions.length; bi++) {
+      var b = positions[bi];
+      this.drawArrowButton(b.x, b.y, r, b.dir, face);
+      this.buttons.push({ x:b.x, y:b.y, r:r, face:face, dir:b.dir, type:'button' });
+    }
+  };
+
+  CubeRenderer.prototype.drawArrowButton = function (x, y, r, dir, face) {
+    var ctx = this.ctx;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(9,15,26,0.95)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,222,96,0.88)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    var a0, a1, arrowA;
+    if (dir === 'cw') { a0 = -2.35; a1 = 0.55; arrowA = a1; }
+    else { a0 = 2.35; a1 = -0.55; arrowA = a1; }
+    ctx.beginPath();
+    if (dir === 'cw') ctx.arc(x, y, r*0.62, a0, a1, false);
+    else ctx.arc(x, y, r*0.62, a0, a1, true);
+    ctx.strokeStyle = '#ffd94a';
+    ctx.lineWidth = Math.max(2.2, r*0.14);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    var tipX = x + Math.cos(arrowA) * r*0.62;
+    var tipY = y + Math.sin(arrowA) * r*0.62;
+    var tang = dir === 'cw' ? arrowA + Math.PI/2 : arrowA - Math.PI/2;
+    var ah = r * 0.34;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(tipX + Math.cos(tang + 0.55)*ah, tipY + Math.sin(tang + 0.55)*ah);
+    ctx.lineTo(tipX + Math.cos(tang - 0.55)*ah, tipY + Math.sin(tang - 0.55)*ah);
+    ctx.closePath();
+    ctx.fillStyle = '#ffd94a';
+    ctx.fill();
+    ctx.restore();
+  };
+
+  CubeRenderer.prototype.drawConfetti = function (list) {
+    var ctx = this.ctx;
+    ctx.save();
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (p.life <= 0) continue;
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x, p.y, p.size, p.size * 0.62);
+    }
+    ctx.restore();
+  };
+
+  CubeRenderer.prototype.hitTest = function (x, y) {
+    for (var i = 0; i < this.buttons.length; i++) {
+      var b = this.buttons[i];
+      var dx = x - b.x, dy = y - b.y;
+      if (dx*dx + dy*dy <= (b.r + 4) * (b.r + 4)) {
+        return { type:'button', face:b.face, dir:b.dir };
+      }
+    }
+    var list = this.pickFaces.slice().sort(function (a,b) { return b.depth - a.depth; });
+    for (var j = 0; j < list.length; j++) {
+      if (pointInPoly({x:x,y:y}, list[j].pts)) {
+        return { type:'face', face:list[j].face, pos:list[j].pos, normal:list[j].normal };
+      }
+    }
+    return null;
+  };
+
+  CubeRenderer.prototype.project = function (p, view) {
+    return projectPoint(p, view || this.lastView || {yaw:-0.6,pitch:0.42,distance:7.2,focal:Math.min(this.width,this.height)*1.15}, this.width, this.height);
+  };
+
+  CubeRenderer.colors = COLORS;
+  CubeRenderer.faceNormals = NORMAL_OF_FACE;
+  root.CubeRenderer = CubeRenderer;
+  
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+<script>
+(function (root) {
+  'use strict';
+  var CM = root.CubeModel;
+  var SOLVER = root.CubeSolver;
+  var CFOP = root.CubeSolverCFOP;
+  var RENDER = root.CubeRenderer;
+  
+
+  function fmtTime(ms) {
+    if (ms == null || ms < 0) return '--:--';
+    var total = Math.floor(ms / 1000);
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    var tenth = Math.floor((ms % 1000) / 100);
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s + '.' + tenth;
+  }
+  function readStore(k, d) {
+    try { var v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; }
+  }
+  function writeStore(k, v) {
+    try { localStorage.setItem(k, String(v)); } catch (e) {}
+  }
+
+  function CubeApp() {
+    this.canvas = document.getElementById('cubeCanvas');
+    this.renderer = new RENDER(this.canvas);
+    this.cube = new CM();
+    this.view = { yaw:-0.62, pitch:0.42, distance:7.2 };
+    this.animation = null;
+    this.queue = [];
+    this.undoStack = [];
+    this.redoStack = [];
+    this.moveLog = [];
+    this.timer = { running:false, start:0, elapsed:0 };
+    this.scrambleSeq = [];
+    this.solveMoveCount = 0;
+    this.mode = 'solved';
+    this.selectedFace = null;
+    this.confetti = [];
+    this.celebrateUntil = 0;
+    this.soundOn = true;
+    this.audioCtx = null;
+    this.drag = null;
+    this.lastHud = 0;
+    this.skipScramble = false;
+    this.auto = { steps:[], index:0, playing:false, paused:false, speed:1, single:false };
+    this.bestTime = parseInt(readStore('cube3d.bestTime', '0'), 10) || 0;
+    this.bestMoves = parseInt(readStore('cube3d.bestMoves', '0'), 10) || 0;
+    this.solverMethod = readStore('cube3d.solverMethod', 'CFOP') === 'LBL' ? 'LBL' : 'CFOP';
+    this.lastSolve = null;
+    this.el = {};
+    var ids = ['status','timer','moveCount','bestTime','bestMoves','recentMoves','scrambleText',
+      'stageNow','formulaNow','progressBar','progressText','stageBadge','hud','btnScramble','btnSolve',
+      'btnUndo','btnRedo','btnReset','btnHelp','btnSound','btnPause','btnStep','btnSkip','btnCopyScramble',
+      'hudToggle','speedSelect','helpModal','btnCloseHelp','toast',
+      'solverSelect','solveInfo','solveWarn'];
+    for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
+    this.bind();
+    if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
+    this.applyUrlParams();
+    this.setSolverMethod(this.solverMethod, false);
+    this.updateHUD();
+    this.lastFrame = performance.now();
+    var self = this;
+    requestAnimationFrame(function (t) { self.tick(t); });
+    setTimeout(function () {
+      if (readStore('cube3d.helpSeen', '0') !== '1') {
+        self.showHelp(true);
+        writeStore('cube3d.helpSeen', '1');
+      }
+    }, 700);
+  }
+
+  CubeApp.prototype.bind = function () {
+    var self = this;
+    function on(id, fn) {
+      var n = self.el[id];
+      if (n) n.addEventListener('click', function (e) { e.preventDefault(); fn.call(self, e); });
+    }
+    on('btnScramble', function () { this.scramble(); });
+    on('btnSolve', function () { this.startAutoSolve(); });
+    on('btnUndo', function () { this.undo(); });
+    on('btnRedo', function () { this.redo(); });
+    on('btnReset', function () { this.reset(); });
+    on('btnHelp', function () { this.showHelp(true); });
+    on('btnCloseHelp', function () { this.showHelp(false); });
+    on('btnSound', function () { this.toggleSound(); });
+    on('btnPause', function () { this.togglePause(); });
+    on('btnStep', function () { this.singleStep(); });
+    on('btnSkip', function () { this.skipCurrentAnimation(); });
+    on('btnCopyScramble', function () { this.copyScramble(); });
+    on('hudToggle', function () { this.el.hud.classList.toggle('collapsed'); });
+    if (this.el.speedSelect) this.el.speedSelect.addEventListener('change', function () {
+      self.auto.speed = parseFloat(this.value) || 1;
+    });
+    if (this.el.solverSelect) this.el.solverSelect.addEventListener('change', function () {
+      self.setSolverMethod(this.value, true);
+    });
+
+    window.addEventListener('resize', function () { self.renderer.resize(); });
+    window.addEventListener('keydown', function (e) { self.keydown(e); });
+    this.canvas.addEventListener('pointerdown', function (e) { self.pointerDown(e); });
+    this.canvas.addEventListener('pointermove', function (e) { self.pointerMove(e); });
+    this.canvas.addEventListener('pointerup', function (e) { self.pointerUp(e); });
+    this.canvas.addEventListener('pointercancel', function (e) { self.pointerUp(e); });
+    this.canvas.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      self.view.distance += e.deltaY * 0.0018;
+      if (self.view.distance < 4.4) self.view.distance = 4.4;
+      if (self.view.distance > 13) self.view.distance = 13;
+    }, { passive:false });
+    this.canvas.addEventListener('dblclick', function (e) {
+      e.preventDefault();
+      self.view = { yaw:-0.62, pitch:0.42, distance:7.2 };
+      self.selectedFace = null;
+    });
+    this.canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  };
+
+  CubeApp.prototype.easeOut = function (t) { return 1 - Math.pow(1 - t, 3); };
+
+  CubeApp.prototype.startMove = function (move, options) {
+    options = options || {};
+    var p = CM.parseMove(move);
+    if (!p) return false;
+    var base = (p.face === 'U' || p.face === 'R' || p.face === 'F') ? -Math.PI/2 : Math.PI/2;
+    var target = p.amount === 1 ? base : (p.amount === 3 ? -base : base * 2);
+    var def = CM.moveDefs[p.face];
+    this.animation = {
+      move:p.name, p:p, axis:def.axis, layer:def.layer,
+      target:target, angle:0, start:performance.now(),
+      duration: options.duration == null ? 140 : options.duration,
+      options: options
+    };
+    this.playClick(p.face);
+    return true;
+  };
+
+  CubeApp.prototype.requestMove = function (move, options) {
+    options = options || {};
+    if (this.animation) {
+      if (options.source === 'manual' && this.queue.length >= 1) return false;
+      this.queue.push({ move:move, options:options });
+      return true;
+    }
+    return this.startMove(move, options);
+  };
+
+  CubeApp.prototype.startNextQueued = function () {
+    if (this.animation || !this.queue.length) return;
+    var item = this.queue.shift();
+    this.startMove(item.move, item.options);
+  };
+
+  CubeApp.prototype.finishAnimation = function () {
+    var a = this.animation;
+    if (!a) return;
+    this.animation = null;
+    this.cube.applyMove(a.move);
+    this.afterMove(a.move, a.options || {});
+    if (a.options && typeof a.options.onComplete === 'function') a.options.onComplete();
+    this.checkSolved();
+    if (!this.animation) this.startNextQueued();
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.afterMove = function (move, options) {
+    if (options.record) {
+      this.undoStack.push(move);
+      this.redoStack.length = 0;
+      this.solveMoveCount++;
+      this.moveLog.push(move);
+    } else if (options.source === 'undo') {
+      if (this.moveLog.length) this.moveLog.pop();
+      this.solveMoveCount = Math.max(0, this.solveMoveCount - 1);
+    } else if (options.source === 'redo') {
+      this.undoStack.push(move);
+      this.moveLog.push(move);
+      this.solveMoveCount++;
+    } else if (options.log !== false) {
+      this.moveLog.push(move);
+    }
+    if (this.moveLog.length > 60) this.moveLog.splice(0, this.moveLog.length - 60);
+  };
+
+  CubeApp.prototype.tick = function (now) {
+    if (this.animation) {
+      var a = this.animation;
+      var t = a.duration <= 0 ? 1 : (now - a.start) / a.duration;
+      if (t >= 1) {
+        this.finishAnimation();
+      } else {
+        a.angle = a.target * this.easeOut(Math.max(0, t));
+      }
+    }
+    this.updateConfetti();
+    this.renderer.draw(this.cube, {
+      view:this.view,
+      selectedFace:this.selectedFace,
+      solved:this.cube.isSolved() && this.mode !== 'scramble',
+      animation:this.animation ? { axis:this.animation.axis, layer:this.animation.layer, angle:this.animation.angle } : null,
+      confetti:this.confetti,
+      now:now
+    });
+    if (now - this.lastHud > 120) {
+      this.updateHUD();
+      this.lastHud = now;
+    }
+    var self = this;
+    requestAnimationFrame(function (t2) { self.tick(t2); });
+  };
+
+  CubeApp.prototype.startTimer = function () {
+    if (this.timer.running) return;
+    this.timer.running = true;
+    this.timer.start = performance.now();
+    this.timer.elapsed = 0;
+  };
+  CubeApp.prototype.stopTimer = function () {
+    if (!this.timer.running) return;
+    this.timer.elapsed = performance.now() - this.timer.start;
+    this.timer.running = false;
+  };
+  CubeApp.prototype.elapsedNow = function () {
+    return this.timer.running ? performance.now() - this.timer.start : this.timer.elapsed;
+  };
+
+  CubeApp.prototype.saveBest = function () {
+    var t = Math.round(this.elapsedNow());
+    var changed = false;
+    if (t > 0 && (!this.bestTime || t < this.bestTime)) {
+      this.bestTime = t;
+      writeStore('cube3d.bestTime', t);
+      changed = true;
+    }
+    if (this.solveMoveCount > 0 && (!this.bestMoves || this.solveMoveCount < this.bestMoves)) {
+      this.bestMoves = this.solveMoveCount;
+      writeStore('cube3d.bestMoves', this.solveMoveCount);
+      changed = true;
+    }
+    return changed;
+  };
+
+  CubeApp.prototype.checkSolved = function () {
+    if (this.mode === 'scramble') return;
+    if (this.cube.isSolved()) {
+      var wasRunning = this.timer.running;
+      this.stopTimer();
+      if (wasRunning) this.saveBest();
+      this.mode = 'solved';
+      this.selectedFace = null;
+      this.auto.playing = false;
+      this.auto.paused = false;
+      if (wasRunning || this.confetti.length === 0) this.spawnConfetti();
+      this.updateHUD();
+    } else if (this.mode === 'solved') {
+      this.mode = 'manual';
+      if (!this.timer.running) this.startTimer();
+    }
+  };
+
+  CubeApp.prototype.spawnConfetti = function () {
+    var colors = ['#ffd93b','#e74c3c','#27ae60','#2f80ed','#f39c12','#f5f6f8','#a55eea'];
+    for (var i = 0; i < 70; i++) {
+      this.confetti.push({
+        x:this.renderer.width * (0.25 + Math.random()*0.5),
+        y:this.renderer.height * (0.35 + Math.random()*0.2),
+        vx:(Math.random()-0.5)*3.6,
+        vy:-2 - Math.random()*4.2,
+        g:0.11 + Math.random()*0.08,
+        size:3 + Math.random()*6,
+        life:1,
+        color:colors[Math.floor(Math.random()*colors.length)]
+      });
+    }
+  };
+
+  CubeApp.prototype.updateConfetti = function () {
+    for (var i = this.confetti.length - 1; i >= 0; i--) {
+      var p = this.confetti[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += p.g;
+      p.life -= 0.008;
+      if (p.life <= 0 || p.y > this.renderer.height + 40) this.confetti.splice(i, 1);
+    }
+  };
+
+  CubeApp.prototype.randomScramble = function () {
+    var faces = ['U','D','L','R','F','B'];
+    var suffixes = ['', "'", '2'];
+    var len = 20 + Math.floor(Math.random() * 6);
+    var out = [];
+    var prev = '';
+    for (var i = 0; i < len; i++) {
+      var f;
+      do { f = faces[Math.floor(Math.random() * faces.length)]; } while (f === prev);
+      prev = f;
+      out.push(f + suffixes[Math.floor(Math.random() * suffixes.length)]);
+    }
+    return out;
+  };
+
+  CubeApp.prototype.scramble = function (seq) {
+    if (this.mode === 'scramble') return;
+    this.stopAuto();
+    this.lastSolve = null;
+    this.animation = null;
+    this.queue = [];
+    this.cube = new CM();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.moveLog = [];
+    this.solveMoveCount = 0;
+    this.timer.running = false;
+    this.timer.elapsed = 0;
+    this.selectedFace = null;
+    this.confetti = [];
+    var moves = [];
+    if (seq) {
+      try { moves = CM.parseSequence(seq); } catch (e) { this.toast('打乱序列无效'); return; }
+    } else {
+      moves = this.randomScramble();
+    }
+    if (!moves.length) return;
+    this.scrambleSeq = moves.slice();
+    this.mode = 'scramble';
+    this.skipScramble = false;
+    if (this.el.btnSkip) this.el.btnSkip.classList.remove('hidden');
+    if (this.el.stageNow) this.el.stageNow.textContent = '打乱完成前不计时';
+    if (this.el.formulaNow) this.el.formulaNow.textContent = '';
+    this.updateHUD();
+    for (var i = 0; i < moves.length; i++) {
+      var isLast = i === moves.length - 1;
+      this.queue.push({
+        move:moves[i],
+        options:{
+          source:'scramble', record:false, log:true, duration:70,
+          onComplete:isLast ? this.finishScramble.bind(this) : null
+        }
+      });
+    }
+    this.startNextQueued();
+  };
+
+  CubeApp.prototype.finishScramble = function () {
+    if (this.mode !== 'scramble') return;
+    this.mode = 'manual';
+    if (this.el.btnSkip) this.el.btnSkip.classList.add('hidden');
+    if (this.el.stageNow) this.el.stageNow.textContent = '';
+    if (this.el.formulaNow) this.el.formulaNow.textContent = '';
+    this.startTimer();
+    this.toast('打乱完成，计时开始');
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.skipCurrentAnimation = function () {
+    if (this.mode !== 'scramble') return;
+    if (this.animation) {
+      var a = this.animation;
+      this.animation = null;
+      this.cube.applyMove(a.move);
+      this.moveLog.push(a.move);
+    }
+    while (this.queue.length) {
+      var item = this.queue.shift();
+      this.cube.applyMove(item.move);
+      this.moveLog.push(item.move);
+    }
+    this.finishScramble();
+  };
+
+  CubeApp.prototype.stopAuto = function () {
+    this.auto.playing = false;
+    this.auto.paused = false;
+    this.auto.steps = [];
+    this.auto.index = 0;
+    this.auto.single = false;
+  };
+
+  CubeApp.prototype.setSolverMethod = function (method, announce) {
+    method = method === 'LBL' ? 'LBL' : 'CFOP';
+    this.solverMethod = method;
+    writeStore('cube3d.solverMethod', method);
+    if (this.el.solverSelect) this.el.solverSelect.value = method;
+    if (announce) this.toast(method === 'CFOP' ? '解法：CFOP（速拧）' : '解法：LBL（分层法）');
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.solveInfoText = function (info) {
+    if (!info) return '—';
+    var label = info.method || info.requested || '';
+    if (info.fallbackReason) label = 'CFOP→LBL(回落)';
+    if (info.error) return label + ' · 求解失败：' + info.error;
+    if (info.solvedAlready) return label + ' · 已复原（0 步）';
+    var g = { Cross: 0, F2L: 0, OLL: 0, PLL: 0 };
+    var stages = info.stages || [];
+    for (var i = 0; i < stages.length; i++) {
+      var n = stages[i].name || '';
+      var m = (stages[i].moves && stages[i].moves.length) || 0;
+      if (n.indexOf('十字(白)') >= 0 || (n.indexOf('十字') >= 0 && n.indexOf('顶面') < 0)) g.Cross += m;
+      else if (n.indexOf('F2L') >= 0 || n.indexOf('第一层') >= 0 || n.indexOf('中棱') >= 0) g.F2L += m;
+      else if (n.indexOf('OLL') >= 0 || n.indexOf('顶面') >= 0) g.OLL += m;
+      else if (n.indexOf('PLL') >= 0 || n.indexOf('顶层排列') >= 0) g.PLL += m;
+      else g.F2L += m;
+    }
+    var parts = [];
+    if (g.Cross) parts.push('Cross ' + g.Cross);
+    if (g.F2L) parts.push('F2L ' + g.F2L);
+    if (g.OLL) parts.push('OLL ' + g.OLL);
+    if (g.PLL) parts.push('PLL ' + g.PLL);
+    return label + ' · ' + info.moves + ' 步 · ' + (parts.join(' / ') || '—');
+  };
+
+  CubeApp.prototype.updateSolveInfo = function () {
+    var info = this.lastSolve;
+    if (this.el.solveInfo) {
+      this.el.solveInfo.textContent = this.solveInfoText(info);
+      this.el.solveInfo.classList.toggle('warn', !!(info && (info.fallbackReason || info.error)));
+    }
+    if (this.el.solveWarn) {
+      if (info && info.fallbackReason) {
+        this.el.solveWarn.textContent = 'CFOP 求解失败 → 已回落 LBL：' + info.fallbackReason;
+        this.el.solveWarn.classList.remove('hidden');
+      } else {
+        this.el.solveWarn.textContent = '';
+        this.el.solveWarn.classList.add('hidden');
+      }
+    }
+  };
+
+  CubeApp.prototype.prepareAuto = function () {
+    var state = this.cube.toState();
+    var want = this.solverMethod;
+    var used = want;
+    var fallbackReason = null;
+    var res = null;
+    var primary = want === 'CFOP' ? CFOP : SOLVER;
+    if (!primary) {
+      fallbackReason = 'CFOP 模块未加载';
+    } else {
+      try { res = primary.solve(state); } catch (e) { res = { ok:false, reason: e && e.message ? e.message : String(e) }; }
+    }
+    if (want === 'CFOP' && (!res || !res.ok)) {
+      fallbackReason = (res && res.reason) || fallbackReason || 'CFOP 返回未知错误';
+      used = 'LBL';
+      try { res = SOLVER.solve(state); } catch (e) { res = { ok:false, reason: e && e.message ? e.message : String(e) }; }
+      this.toast('CFOP 求解失败，已自动回落到 LBL：' + fallbackReason);
+    }
+    if (!res || !res.ok) {
+      this.lastSolve = {
+        method: used, requested: want, moves: 0, stages: [],
+        fallbackReason: fallbackReason, error: (res && res.reason) || '未知原因'
+      };
+      this.toast('求解失败：' + ((res && res.reason) || '未知原因'));
+      this.updateHUD();
+      return false;
+    }
+    if (!res.steps.length) {
+      this.lastSolve = {
+        method: used, requested: want, moves: 0, stages: res.stages || [],
+        fallbackReason: fallbackReason, solvedAlready: true
+      };
+      this.toast('当前已经是复原状态');
+      this.updateHUD();
+      return false;
+    }
+    this.auto.steps = res.steps;
+    this.auto.index = 0;
+    this.auto.single = false;
+    this.auto.playing = true;
+    this.auto.paused = false;
+    if (this.el.speedSelect) this.auto.speed = parseFloat(this.el.speedSelect.value) || 1;
+    this.mode = 'auto';
+    this.selectedFace = null;
+    this.confetti = [];
+    this.lastSolve = {
+      method: used, requested: want, moves: res.moves.length,
+      stages: res.stages || [], fallbackReason: fallbackReason, error: null
+    };
+    if (!this.timer.running) this.startTimer();
+    this.updateProgress();
+    this.updateHUD();
+    return true;
+  };
+
+  CubeApp.prototype.startAutoSolve = function () {
+    if (this.mode === 'scramble' || this.animation) {
+      this.toast('请等待当前转动结束');
+      return;
+    }
+    this.stopAuto();
+    if (!this.prepareAuto()) return;
+    this.playNextAuto(false);
+  };
+
+  CubeApp.prototype.playNextAuto = function (single) {
+    if (!this.auto.playing && !single) return;
+    if (this.auto.paused && !single) return;
+    if (this.auto.index >= this.auto.steps.length) {
+      this.finishAuto();
+      return;
+    }
+    var step = this.auto.steps[this.auto.index];
+    if (this.el.stageNow) this.el.stageNow.textContent = step.stage || '';
+    if (this.el.formulaNow) this.el.formulaNow.textContent = (step.move ? step.move + ' · ' : '') + (step.formula || '');
+    this.updateHUD();
+    var speed = this.auto.speed || 1;
+    var self = this;
+    this.requestMove(step.move, {
+      source:'auto', record:true, duration:Math.max(16, Math.round(140 / speed)),
+      onComplete:function () {
+        self.auto.index++;
+        self.updateProgress();
+        if (single) {
+          self.auto.playing = false;
+          self.auto.paused = true;
+          self.auto.single = false;
+          self.mode = 'paused';
+        } else if (self.auto.playing && !self.auto.paused) {
+          self.playNextAuto(false);
+        }
+      }
+    });
+  };
+
+  CubeApp.prototype.togglePause = function () {
+    if (!this.auto.steps.length) {
+      this.toast('先点击自动复原');
+      return;
+    }
+    if (this.auto.playing && !this.auto.paused) {
+      this.auto.paused = true;
+      this.mode = 'paused';
+      this.toast('已暂停');
+    } else if (this.auto.paused) {
+      this.auto.paused = false;
+      this.auto.playing = true;
+      this.mode = 'auto';
+      this.toast('继续播放');
+      if (!this.animation) this.playNextAuto(false);
+    }
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.singleStep = function () {
+    if (this.mode === 'scramble' || this.animation) return;
+    if (!this.auto.steps.length || this.auto.index >= this.auto.steps.length) {
+      this.stopAuto();
+      if (!this.prepareAuto()) return;
+    }
+    this.auto.playing = true;
+    this.auto.paused = true;
+    this.mode = 'auto';
+    this.playNextAuto(true);
+  };
+
+  CubeApp.prototype.finishAuto = function () {
+    this.auto.playing = false;
+    this.auto.paused = false;
+    this.auto.single = false;
+    if (this.el.stageNow) this.el.stageNow.textContent = '自动演示完成';
+    if (this.el.formulaNow) this.el.formulaNow.textContent = '';
+    this.checkSolved();
+    if (!this.cube.isSolved()) this.toast('自动演示结束，但魔方未复原');
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.undo = function () {
+    if (this.mode === 'scramble' || this.animation) return;
+    if (this.auto.playing || this.auto.paused) { this.toast('自动演示中不可撤销'); return; }
+    if (!this.undoStack.length) { this.toast('没有可撤销的转动'); return; }
+    var move = this.undoStack.pop();
+    this.redoStack.push(move);
+    this.mode = 'manual';
+    this.requestMove(CM.invertMove(move), { source:'undo', record:false, duration:100 });
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.redo = function () {
+    if (this.mode === 'scramble' || this.animation) return;
+    if (this.auto.playing || this.auto.paused) { this.toast('自动演示中不可重做'); return; }
+    if (!this.redoStack.length) { this.toast('没有可重做的转动'); return; }
+    var move = this.redoStack.pop();
+    this.mode = 'manual';
+    this.requestMove(move, { source:'redo', record:false, duration:100 });
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.reset = function () {
+    if (!window.confirm('确定重置到已复原状态？当前进度会丢失。')) return;
+    this.stopAuto();
+    this.lastSolve = null;
+    this.animation = null;
+    this.queue = [];
+    this.cube = new CM();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.moveLog = [];
+    this.solveMoveCount = 0;
+    this.scrambleSeq = [];
+    this.timer.running = false;
+    this.timer.elapsed = 0;
+    this.mode = 'solved';
+    this.selectedFace = null;
+    this.confetti = [];
+    this.view = { yaw:-0.62, pitch:0.42, distance:7.2 };
+    if (this.el.btnSkip) this.el.btnSkip.classList.add('hidden');
+    if (this.el.stageNow) this.el.stageNow.textContent = '';
+    if (this.el.formulaNow) this.el.formulaNow.textContent = '';
+    this.toast('已重置');
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.manualMove = function (move) {
+    if (this.mode === 'scramble') { this.toast('打乱中，请稍候'); return; }
+    if (this.auto.playing || this.auto.paused) { this.toast('自动演示中，先暂停或完成演示'); return; }
+    if (this.animation && this.queue.length >= 1) return;
+    if (this.cube.isSolved() && !this.timer.running) this.startTimer();
+    this.mode = 'manual';
+    this.selectedFace = null;
+    this.requestMove(move, { source:'manual', record:true, duration:140 });
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.moveFace = function (face, dir) {
+    this.manualMove(face + (dir === 'ccw' ? "'" : ''));
+  };
+
+  CubeApp.prototype.updateProgress = function () {
+    var total = this.auto.steps.length;
+    var idx = Math.min(this.auto.index, total);
+    var pct = total ? (idx / total) * 100 : 0;
+    if (this.el.progressBar) this.el.progressBar.style.width = pct.toFixed(2) + '%';
+    if (this.el.progressText) this.el.progressText.textContent = idx + ' / ' + total;
+  };
+
+  CubeApp.prototype.updateHUD = function () {
+    var status = '已复原';
+    if (this.mode === 'scramble') status = '打乱中';
+    else if (this.mode === 'auto') status = '自动演示';
+    else if (this.mode === 'paused') status = '已暂停';
+    else if (this.mode === 'manual') status = '手动';
+    else if (this.mode === 'solved') status = '已复原';
+    if (this.el.status) this.el.status.textContent = status;
+    if (this.el.timer) this.el.timer.textContent = fmtTime(this.elapsedNow());
+    if (this.el.moveCount) this.el.moveCount.textContent = String(this.solveMoveCount);
+    if (this.el.bestTime) this.el.bestTime.textContent = this.bestTime ? fmtTime(this.bestTime) : '--:--';
+    if (this.el.bestMoves) this.el.bestMoves.textContent = this.bestMoves ? String(this.bestMoves) : '--';
+    if (this.el.recentMoves) {
+      var recent = this.moveLog.slice(-8);
+      this.el.recentMoves.textContent = recent.length ? recent.join(' ') : '—';
+    }
+    if (this.el.scrambleText) this.el.scrambleText.textContent = this.scrambleSeq.length ? this.scrambleSeq.join(' ') : '—';
+    if (this.el.btnPause) this.el.btnPause.textContent = this.auto.paused ? '继续' : '暂停';
+    if (this.el.btnSound) this.el.btnSound.textContent = this.soundOn ? '音效：开' : '音效：关';
+    if (this.el.btnUndo) this.el.btnUndo.disabled = this.undoStack.length === 0;
+    if (this.el.btnRedo) this.el.btnRedo.disabled = this.redoStack.length === 0;
+    if (this.el.stageBadge) {
+      var hasStage = !!(this.el.stageNow && this.el.stageNow.textContent);
+      this.el.stageBadge.classList.toggle('hidden', !hasStage);
+    }
+    this.updateSolveInfo();
+    this.updateProgress();
+  };
+
+  CubeApp.prototype.toast = function (msg) {
+    var t = this.el.toast;
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add('show');
+    if (this._toastTimer) clearTimeout(this._toastTimer);
+    var self = this;
+    this._toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2400);
+  };
+
+  CubeApp.prototype.showHelp = function (show) {
+    if (this.el.helpModal) this.el.helpModal.classList.toggle('hidden', !show);
+  };
+
+  CubeApp.prototype.ensureAudio = function () {
+    if (this.audioCtx) return this.audioCtx;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.audioCtx = new AC();
+    } catch (e) { this.audioCtx = null; }
+    return this.audioCtx;
+  };
+
+  CubeApp.prototype.playClick = function (face) {
+    if (!this.soundOn) return;
+    var ac = this.ensureAudio();
+    if (!ac) return;
+    try {
+      if (ac.state === 'suspended') ac.resume();
+      var osc = ac.createOscillator();
+      var gain = ac.createGain();
+      var freq = { U:520, D:440, R:390, L:350, F:300, B:260 }[face] || 360;
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, ac.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.08, ac.currentTime + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.07);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(ac.currentTime);
+      osc.stop(ac.currentTime + 0.08);
+    } catch (e) {}
+  };
+
+  CubeApp.prototype.toggleSound = function () {
+    this.soundOn = !this.soundOn;
+    if (this.soundOn) this.playClick('U');
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.pointerDown = function (e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    this.drag = {
+      id:e.pointerId, sx:e.clientX, sy:e.clientY, x:e.clientX, y:e.clientY, moved:false
+    };
+    if (this.canvas.setPointerCapture) {
+      try { this.canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+  };
+
+  CubeApp.prototype.pointerMove = function (e) {
+    if (!this.drag || this.drag.id !== e.pointerId) return;
+    var dx = e.clientX - this.drag.x;
+    var dy = e.clientY - this.drag.y;
+    this.drag.x = e.clientX;
+    this.drag.y = e.clientY;
+    var tx = e.clientX - this.drag.sx, ty = e.clientY - this.drag.sy;
+    if (tx*tx + ty*ty > 18) this.drag.moved = true;
+    if (!this.drag.moved) return;
+    this.view.yaw += dx * 0.0075;
+    this.view.pitch += dy * 0.0075;
+    if (this.view.pitch > 1.25) this.view.pitch = 1.25;
+    if (this.view.pitch < -1.25) this.view.pitch = -1.25;
+  };
+
+  CubeApp.prototype.pointerUp = function (e) {
+    if (!this.drag || this.drag.id !== e.pointerId) return;
+    var drag = this.drag;
+    this.drag = null;
+    if (drag.moved || this.animation) return;
+    var rect = this.canvas.getBoundingClientRect();
+    var x = e.clientX - rect.left;
+    var y = e.clientY - rect.top;
+    var hit = this.renderer.hitTest(x, y);
+    if (hit && hit.type === 'button') {
+      this.selectedFace = hit.face;
+      this.moveFace(hit.face, hit.dir);
+      return;
+    }
+    if (hit && hit.type === 'face') {
+      this.selectedFace = hit.face;
+      this.updateHUD();
+      return;
+    }
+    this.selectedFace = null;
+    this.updateHUD();
+  };
+
+  CubeApp.prototype.keydown = function (e) {
+    var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+    var k = (e.key || '').toLowerCase();
+    var helpOpen = this.el.helpModal && !this.el.helpModal.classList.contains('hidden');
+    if (helpOpen) {
+      if (k === 'h' || k === 'escape') {
+        this.showHelp(false);
+        e.preventDefault();
+      }
+      return;
+    }
+    if (k === 'h') { this.showHelp(true); e.preventDefault(); return; }
+    if (k === 'escape') { this.selectedFace = null; this.updateHUD(); return; }
+    if (k === 's' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      this.scramble();
+      e.preventDefault();
+      return;
+    }
+    if (e.code === 'Space' || k === ' ') {
+      this.togglePause();
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Backspace') {
+      this.undo();
+      e.preventDefault();
+      return;
+    }
+    if (k === 'x') {
+      this.view.pitch += 0.18;
+      if (this.view.pitch > 1.25) this.view.pitch = 1.25;
+      e.preventDefault();
+      return;
+    }
+    if (k === 'y') { this.view.yaw += 0.25; e.preventDefault(); return; }
+    if (k === 'z') { this.view.yaw -= 0.25; e.preventDefault(); return; }
+    if ('udlrfb'.indexOf(k) >= 0) {
+      var face = k.toUpperCase();
+      this.manualMove(face + (e.shiftKey ? "'" : ''));
+      e.preventDefault();
+    }
+  };
+
+  CubeApp.prototype.applyUrlParams = function () {
+    var params;
+    try { params = new URLSearchParams(window.location.search); } catch (e) { return; }
+    if (params.get('nosound') === '1') this.soundOn = false;
+    var method = params.get('method');
+    if (method === 'CFOP' || method === 'LBL') this.setSolverMethod(method, false);
+    var scramble = params.get('scramble');
+    var moves = params.get('moves');
+    if (!scramble && !moves) return;
+    this.cube = new CM();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.moveLog = [];
+    this.solveMoveCount = 0;
+    this.scrambleSeq = [];
+    this.timer.running = false;
+    this.timer.elapsed = 0;
+    try {
+      if (scramble) {
+        var ss = CM.parseSequence(scramble);
+        this.scrambleSeq = ss.slice();
+        for (var i = 0; i < ss.length; i++) {
+          this.cube.applyMove(ss[i]);
+          this.moveLog.push(ss[i]);
+        }
+      }
+      if (moves) {
+        var mm = CM.parseSequence(moves);
+        for (var j = 0; j < mm.length; j++) {
+          this.cube.applyMove(mm[j]);
+          this.moveLog.push(mm[j]);
+        }
+      }
+    } catch (e) {
+      this.toast('URL 中的走法序列无效');
+      this.cube = new CM();
+      return;
+    }
+    if (this.cube.isSolved()) {
+      this.mode = 'solved';
+    } else {
+      this.mode = 'manual';
+      this.startTimer();
+    }
+  };
+
+  CubeApp.prototype.copyScramble = function () {
+    if (!this.scrambleSeq.length) { this.toast('当前没有打乱序列'); return; }
+    var base = window.location.href.split('?')[0];
+    var url = base + '?scramble=' + encodeURIComponent(this.scrambleSeq.join(' '));
+    var self = this;
+    function fallback() { window.prompt('复制打乱分享链接：', url); }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(function () { self.toast('分享链接已复制'); }, fallback);
+      } else fallback();
+    } catch (e) { fallback(); }
+  };
+
+  root.CubeApp = CubeApp;
+  if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', function () {
+      if (!root.cubeApp) root.cubeApp = new CubeApp();
+    });
+  }
+  
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+</body>
+</html>
