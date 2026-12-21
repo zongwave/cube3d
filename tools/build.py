@@ -314,6 +314,9 @@ HTML = r"""<!DOCTYPE html>
 /*__MODEL__*/
 </script>
 <script>
+/*__SCRAMBLE__*/
+</script>
+<script>
 /*__SOLVER__*/
 </script>
 <script>
@@ -340,12 +343,14 @@ def main() -> None:
     model = read_source("model.js")
     solver = read_source("solver.js")
     solver_cfop = read_source("solver_cfop.js")
+    scramble = read_source("scramble.js")
     render = read_source("render.js")
     app = read_source("app.js")
     html = HTML.replace("/*__CSS__*/", CSS)
     html = html.replace("/*__MODEL__*/", model)
     html = html.replace("/*__SOLVER__*/", solver)
     html = html.replace("/*__SOLVER_CFOP__*/", solver_cfop)
+    html = html.replace("/*__SCRAMBLE__*/", scramble)
     html = html.replace("/*__RENDER__*/", render)
     html = html.replace("/*__APP__*/", app)
     for bad in ("import ", "require("):

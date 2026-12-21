@@ -38,6 +38,7 @@
     this.moveLog = [];
     this.timer = { running:false, start:0, elapsed:0 };
     this.scrambleSeq = [];
+    this.scrambleWCA = false;
     this.solveMoveCount = 0;
     this.mode = 'solved';
     this.selectedFace = null;
@@ -292,6 +293,29 @@
   };
 
   CubeApp.prototype.randomScramble = function () {
+    // Prefer a WCA "Random State" scramble (rule 4b3): draw one state uniformly
+    // from the legal states, then turn it into a sequence that reaches it.
+    // src/scramble.js exposes RandomState; if it is missing or gives up we keep
+    // the legacy Random Moves draw below (20..25 turns, no same face twice).
+    var RS = root.RandomState ||
+      (typeof RandomState !== 'undefined' ? RandomState : null) ||
+      (typeof window !== 'undefined' ? window.RandomState : null);
+    if (RS && typeof RS.scramble === 'function') {
+      try {
+        var res = RS.scramble();
+        var raw = res && res.moves;
+        if (raw && raw.length) {
+          // parseSequence is the single source of truth for notation, so the
+          // names we hand back are guaranteed to be playable by the model.
+          var moves = CM.parseSequence(raw.slice());
+          if (moves.length >= 2) {
+            this._scrambleKind = 'random-state';
+            return moves;
+          }
+        }
+      } catch (err) { /* fall back to Random Moves */ }
+    }
+    this._scrambleKind = 'random-moves';
     var faces = ['U','D','L','R','F','B'];
     var suffixes = ['', "'", '2'];
     var len = 20 + Math.floor(Math.random() * 6);
@@ -322,10 +346,12 @@
     this.selectedFace = null;
     this.confetti = [];
     var moves = [];
+    this.scrambleWCA = false;
     if (seq) {
       try { moves = CM.parseSequence(seq); } catch (e) { this.toast('打乱序列无效'); return; }
     } else {
       moves = this.randomScramble();
+      this.scrambleWCA = this._scrambleKind === 'random-state';
     }
     if (!moves.length) return;
     this.scrambleSeq = moves.slice();
@@ -355,7 +381,9 @@
     if (this.el.stageNow) this.el.stageNow.textContent = '';
     if (this.el.formulaNow) this.el.formulaNow.textContent = '';
     this.startTimer();
-    this.toast('打乱完成，计时开始');
+    this.toast(this.scrambleWCA
+      ? 'WCA 随机状态打乱：' + this.scrambleSeq.length + ' 步 · 计时开始'
+      : '打乱完成，计时开始');
     this.updateHUD();
   };
 
