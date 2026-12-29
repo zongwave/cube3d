@@ -216,6 +216,132 @@ Object.keys(TABLES.CO).forEach(function(k){ addAtomFamily(TABLES.CO[k].moves); }
 Object.keys(TABLES.CP).forEach(function(k){ addAtomFamily(TABLES.CP[k].moves); });
 Object.keys(EP_GRIP).forEach(function(k){ addAtomFamily(EP_GRIP[k].moves); });
 
+// ---------------- standard OLL/PLL alg translator ----------------
+// Translate speedcubing notation (rotations, wide, slice moves) into pure
+// face-turn sequences (U D L R F B only), preserving the F2L and centers.
+var TL_FACE_ROT = {
+  U: CM.rotation.yNeg, D: CM.rotation.yPos,
+  R: CM.rotation.xNeg, L: CM.rotation.xPos,
+  F: CM.rotation.zNeg, B: CM.rotation.zPos
+};
+var TL_ROT = { x: CM.rotation.xNeg, y: CM.rotation.yNeg, z: CM.rotation.zNeg };
+function tlPow(rot, amt) { var r = rot; for (var i = 1; i < amt; i++) r = CM.mul3(rot, r); return r; }
+function tlAmt(s) { if (s === "'") return 3; if (s === '2' || s === "2'") return 2; return 1; }
+function tlName(face, amt) { amt %= 4; if (!amt) return null; return face + (amt === 1 ? '' : (amt === 2 ? '2' : "'")); }
+function tlInv(m) { return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]; }
+function tlApply(cube, tok) {
+  var m = tok.match(/^([A-Za-z])(2'?|')?$/);
+  if (!m) throw new Error('bad token ' + tok);
+  var L = m[1], amt = tlAmt(m[2]), rot, pred;
+  if ('UDLRFB'.indexOf(L) >= 0) {
+    rot = TL_FACE_ROT[L];
+    var axis = (L === 'U' || L === 'D') ? 1 : ((L === 'R' || L === 'L') ? 0 : 2);
+    var layer = (L === 'U' || L === 'R' || L === 'F') ? 1 : -1;
+    pred = function (p) { return p[axis] === layer; };
+  } else if ('xyz'.indexOf(L) >= 0) { rot = TL_ROT[L]; pred = function () { return true; }; }
+  else if ('rludfb'.indexOf(L) >= 0) {
+    var b = L.toUpperCase(); rot = TL_FACE_ROT[b];
+    if (b === 'R') pred = function (p) { return p[0] >= 0; };
+    else if (b === 'L') pred = function (p) { return p[0] <= 0; };
+    else if (b === 'U') pred = function (p) { return p[1] >= 0; };
+    else if (b === 'D') pred = function (p) { return p[1] <= 0; };
+    else if (b === 'F') pred = function (p) { return p[2] >= 0; };
+    else if (b === 'B') pred = function (p) { return p[2] <= 0; };
+  } else if ('MES'.indexOf(L) >= 0) {
+    if (L === 'M') { rot = TL_FACE_ROT.L; pred = function (p) { return p[0] === 0; }; }
+    else if (L === 'E') { rot = TL_FACE_ROT.D; pred = function (p) { return p[1] === 0; }; }
+    else { rot = TL_FACE_ROT.F; pred = function (p) { return p[2] === 0; }; }
+  } else throw new Error('unknown token ' + tok);
+  var R = tlPow(rot, amt);
+  var arr = cube.getCubies();
+  for (var i = 0; i < arr.length; i++) {
+    var cu = arr[i];
+    if (!pred(cu.pos)) continue;
+    cu.pos = CM.mulVec(R, cu.pos);
+    cu.rot = CM.mul3(R, cu.rot);
+  }
+}
+function tlCubeKey(cube) {
+  return cube.getCubies().map(function (c) {
+    return c.stickers.map(function (s) { return s.color; }).sort().join('') + '|' + c.pos.join(',') + '|' + c.rot.join(',');
+  }).sort().join(';');
+}
+function tlRots24() {
+  var set = {}, out = [], q = [CM.identity.slice()];
+  set[q[0].join(',')] = 1;
+  var gens = [CM.rotation.xNeg, CM.rotation.yNeg, CM.rotation.zNeg];
+  while (q.length) {
+    var m = q.shift(); out.push(m);
+    for (var i = 0; i < gens.length; i++) { var t = CM.mul3(gens[i], m), k = t.join(','); if (!set[k]) { set[k] = 1; q.push(t); } }
+  }
+  return out;
+}
+var TL_ROTS = tlRots24();
+var TL_FACE_TOKENS = [];
+['U', 'D', 'L', 'R', 'F', 'B'].forEach(function (f) { ['', '2', "'"].forEach(function (s) { TL_FACE_TOKENS.push(f + s); }); });
+function tlRotWhole(cube, M) {
+  var arr = cube.getCubies();
+  for (var i = 0; i < arr.length; i++) { arr[i].pos = CM.mulVec(M, arr[i].pos); arr[i].rot = CM.mul3(M, arr[i].rot); }
+}
+function tlFindDecomp(wtok) {
+  var target = new CM(); tlApply(target, wtok);
+  var tk = tlCubeKey(target);
+  for (var r = 0; r < TL_ROTS.length; r++) {
+    var c1 = new CM(); tlRotWhole(c1, TL_ROTS[r]);
+    for (var i = 0; i < TL_FACE_TOKENS.length; i++) {
+      var c2 = c1.clone(); c2.applyMove(TL_FACE_TOKENS[i]);
+      if (tlCubeKey(c2) === tk) return { R: TL_ROTS[r], faces: [TL_FACE_TOKENS[i]] };
+      for (var j = 0; j < TL_FACE_TOKENS.length; j++) {
+        var c3 = c2.clone(); c3.applyMove(TL_FACE_TOKENS[j]);
+        if (tlCubeKey(c3) === tk) return { R: TL_ROTS[r], faces: [TL_FACE_TOKENS[i], TL_FACE_TOKENS[j]] };
+      }
+    }
+  }
+  throw new Error('no decomposition for ' + wtok);
+}
+var TL_DEC = {};
+['r', 'l', 'u', 'd', 'f', 'b', 'M', 'E', 'S'].forEach(function (w) { TL_DEC[w] = tlFindDecomp(w); });
+function tlTranslate(alg) {
+  var toks = alg.replace(/[()]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  var G = CM.identity.slice(), out = [];
+  toks.forEach(function (raw) {
+    var m = raw.match(/^([A-Za-z])(2'?|')?$/);
+    if (!m) throw new Error('bad token ' + raw);
+    var L = m[1], amt = tlAmt(m[2]);
+    if ('xyz'.indexOf(L) >= 0) { G = CM.mul3(tlPow(TL_ROT[L], amt), G); return; }
+    if ('UDLRFB'.indexOf(L) >= 0) { out.push(CM.rotateMoveName(tlName(L, amt), tlInv(G))); return; }
+    var d = TL_DEC[L];
+    if (!d) throw new Error('no decomp for ' + L);
+    d.faces.forEach(function (f) {
+      var fm = f.match(/^([UDLRFB])(2|')?$/);
+      var fa = (tlAmt(fm[2]) * amt) % 4;
+      if (!fa) return;
+      out.push(CM.rotateMoveName(tlName(fm[1], fa), tlInv(G)));
+    });
+    G = CM.mul3(tlPow(d.R, amt), G);
+  });
+  return simplifyMoves(out);
+}
+// mirror an alg across the x=0 plane (R<->L, directions flipped)
+function tlMirror(seq) {
+  var map = { U: "U'", D: "D'", R: "L'", L: "R'", F: "F'", B: "B'" };
+  var map2 = { U: 'U', D: 'D', R: 'L', L: 'R', F: 'F', B: 'B' };
+  return seq.map(function (mv) {
+    var p = CM.parseMove(mv);
+    if (p.amount === 2) return map2[p.face] + '2';
+    return p.amount === 1 ? map[p.face] : map2[p.face];
+  });
+}
+var tlSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'solver_cfop.js'), 'utf8');
+var tlMetaMatch = tlSrc.match(/var LL_META = (\{.*?\});/);
+if (!tlMetaMatch) throw new Error('cannot extract LL_META');
+var TL_META = JSON.parse(tlMetaMatch[1]);
+var TL_STD = [];
+TL_META.ollCases.forEach(function (c) { TL_STD.push(tlTranslate(c.alg)); });
+Object.keys(TL_META.pllCases).forEach(function (k) { TL_STD.push(tlTranslate(TL_META.pllCases[k].alg)); });
+console.log('translated standard algs: ' + TL_STD.length + ' avg=' + (TL_STD.reduce(function (a, b) { return a + b.length; }, 0) / TL_STD.length).toFixed(2));
+
+
 var CURATED = [
   "R U R' U' R' F R2 U' R' U' R U R' F'",                 // T
   "R U R' F' R U R' U' R' F R2 U' R'",                    // Jb
@@ -272,6 +398,9 @@ var CURATED = [
   "R' F R' B2 R F' R' B2 R2"                                // dup Aa
 ];
 CURATED.forEach(addAtomFamily);
+// Standard OLL/PLL algorithms from LL_META, translated to pure face turns
+// (no wide/slice/rotation notation) and mirrored, then closed under U/inverse.
+TL_STD.forEach(function (m) { addAtomFamily(m); addAtomFamily(tlMirror(m)); });
 console.log('atoms: '+atoms.length);
 
 // ---------------- graphs ----------------
