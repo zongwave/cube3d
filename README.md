@@ -47,7 +47,7 @@ cube3d/
 ├─ tools/
 │  ├─ build.py         仅标准库，拼装单文件 index.html
 │  └─ gen_ll_tables.js 末层表生成脚本
-└─ tests/              node 自跑测试（27 项）
+└─ tests/              node 自跑测试（29 项）
 ```
 
 ## 求解器要点
@@ -57,7 +57,7 @@ cube3d/
   - Cross 使用白十字 190,080 状态 BFS 最优表；
   - 枚举最优十字及最多多 3 步的候选，用“前两组 F2L 代价”筛选，最多完整评估 24 个候选，做 XCross 式的交叉/首组联合择优；
   - F2L 预验证 41 个标准 case，穷举 24 种槽位顺序，并对每个十字候选保留最有希望的前 12 个末层状态；
-  - OLL/PLL 使用 1-look 表，联合选择 AUF 与表项，使 AUF 可与前一转动合并；
+  - OLL/PLL 使用 1-look 表，联合选择 AUF 与表项，使 AUF 可与前一转动合并；末层步骤带标准 OLL 1..57 / PLL Aa..Z 用例名（PLL skip 仅 AUF）；
   - 相邻同面转动会合并/消除，最终输出只含 `U D L R F B` 的 HTM 转动，无宽转 `RrUu`、无整体转动。
 - 两套求解器返回结构同构（`ok / moves / steps / stages`），CFOP 阶段失败时返回原因并自动回落 LBL。
 
@@ -73,6 +73,8 @@ cube3d/
 | 平均求解耗时 | 约 326 ms/局（Node 24，含搜索） |
 | 求解成功率 | 200/200 |
 
+同种子 800 局回归测试：800/800 复原，平均 **43.45** 步，P99 **50**，最长 **53**。
+
 ## 验证
 
 ```bash
@@ -80,5 +82,5 @@ node tests/index.js
 python tools/build.py
 ```
 
-- `node tests/index.js`：27 项全部通过，覆盖白上朝向、`zongwave` 中心标记不改变贴纸颜色身份、CFOP 对 200 个 WCA Random State 全部复原、打乱合法可逆且无相邻同面连续。
+- `node tests/index.js`：29 项全部通过，覆盖白上朝向、`zongwave` 中心标记不改变贴纸颜色身份、CFOP 末层 1-look 契约与标准 OLL/PLL 用例名、CFOP 对 800 个 WCA Random State 全部复原、打乱合法可逆且无相邻同面连续。
 - `python tools/build.py`：重新生成单文件 `index.html`，无外部依赖。
