@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 'Run the full 10,000-round WCA Random State regression'
+        type: boolean
+        default: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: LL tables - strict F2L preservation + fail-fast regeneration
+        run: |
+          node tools/gen_ll_tables.js
+          git diff --exit-code -- src/solver_cfop.js tools/_ll_tables.json
+      - name: Tests (LL strict + fastApplyMove differential + animation + quick WCA regression)
+        env:
+          CFOP_QUICK: '1'
+        run: node --test tests/
+      - name: index.html matches src
+        run: |
+          python3 tools/build.py
+          git diff --exit-code -- index.html
+
+  full-regression:
+    if: github.event_name == 'workflow_dispatch' && inputs.full
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Full 10,000-round WCA Random State regression (40 seeds x 250)
+        env:
+          CFOP_WORKERS: '4'
+        run: node --test tests/

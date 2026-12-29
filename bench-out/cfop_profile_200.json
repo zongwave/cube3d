@@ -1,0 +1,100 @@
+{
+  "kind": "regression",
+  "seeds": [
+    20261222,
+    20261223
+  ],
+  "roundsPerSeed": 100,
+  "budget": "default",
+  "budgetSettings": {
+    "crossExtra": 4,
+    "crossCandLimit": 200,
+    "planScoreSlack": 1,
+    "maxPlans": 48,
+    "f2lKeep": 24,
+    "f2lWindow": 12,
+    "llCandEvals": 24
+  },
+  "env": {
+    "node": "v24.8.0",
+    "cpus": 16,
+    "platform": "win32 x64"
+  },
+  "summary": {
+    "rounds": 200,
+    "solved": 200,
+    "failed": 0,
+    "solveRate": 1,
+    "htm": {
+      "avg": 40.79,
+      "min": 29,
+      "p50": 41,
+      "p90": 44,
+      "p95": 45,
+      "p99": 48,
+      "max": 50
+    },
+    "stm": {
+      "avg": 40.79,
+      "min": 29,
+      "p50": 41,
+      "p90": 44,
+      "p95": 45,
+      "p99": 48,
+      "max": 50
+    },
+    "qtm": {
+      "avg": 47.24,
+      "min": 32,
+      "p50": 47,
+      "p90": 52,
+      "p95": 54,
+      "p99": 58,
+      "max": 58
+    },
+    "ms": {
+      "avg": 154,
+      "max": 293.5
+    },
+    "stageAvg": {
+      "cross": 6.91,
+      "f2l": 23.05,
+      "oll": 7.49,
+      "pll": 3.35
+    },
+    "llPath": {
+      "oneLook": 200,
+      "twoLook": 0,
+      "none": 0
+    },
+    "failures": [],
+    "worst": [
+      {
+        "seed": 20261223,
+        "index": 59,
+        "htm": 50,
+        "scramble": "B2 R2 U2 B2 L2 D R2 D2 L2 F2 U L D F' R2 U2 F R' D' F R'",
+        "moves": "U2 R' B U L' D2 R2 D2 B' D B L D L' D B D B' D' F D' F' D F D F' D L D' L' B' D' L' D L B D' L2 D' L2 D' L2 D F D F' L2 F D' F'"
+      },
+      {
+        "seed": 20261223,
+        "index": 6,
+        "htm": 48,
+        "scramble": "B2 D2 R2 U R2 B2 D2 F2 D' F2 R2 D B' D2 L' F2 L F U2 L2 U R",
+        "moves": "U F D2 R2 B' U' L' R D2 R' D' R D R2 D R D F' D' F D' F' D' F L' D2 L D' L' D L B D2 B' D' B D' B' D' L' F L' B2 L F' L' B2 L2"
+      },
+      {
+        "seed": 20261223,
+        "index": 98,
+        "htm": 48,
+        "scramble": "D2 R2 D' L2 B2 D F2 D B2 D2 B2 R2 D F2 U F R' B2 D U L2 B2 D2 F",
+        "moves": "B R2 F' R U' F2 D' R D R' B' D' B2 D2 B' D L' D' L F' D F D2 R' D2 R D R' D' R D' R F L' F L F2 R' D' L' F L' B2 L F' L' B2 L2"
+      }
+    ],
+    "phaseMsAvg": {
+      "crossPlansMs": 9.05,
+      "f2lMs": 28.35,
+      "llMs": 112.28
+    }
+  }
+}

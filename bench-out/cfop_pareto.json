@@ -1,0 +1,221 @@
+{
+  "kind": "pareto",
+  "seeds": [
+    20261222,
+    20261223,
+    20261224,
+    20261225
+  ],
+  "roundsPerSeed": 100,
+  "env": {
+    "node": "v24.8.0",
+    "cpus": 16,
+    "platform": "win32 x64"
+  },
+  "rows": [
+    {
+      "budget": "minimal",
+      "settings": {
+        "crossExtra": 2,
+        "crossCandLimit": 64,
+        "planScoreSlack": 1,
+        "maxPlans": 4,
+        "f2lKeep": 12,
+        "f2lWindow": 12,
+        "llCandEvals": 4
+      },
+      "rounds": 400,
+      "htm": {
+        "avg": 46.24,
+        "min": 29,
+        "p50": 47,
+        "p90": 51,
+        "p95": 52,
+        "p99": 54,
+        "max": 57
+      },
+      "stm": {
+        "avg": 46.24,
+        "min": 29,
+        "p50": 47,
+        "p90": 51,
+        "p95": 52,
+        "p99": 54,
+        "max": 57
+      },
+      "qtm": {
+        "avg": 53.7,
+        "min": 32,
+        "p50": 54,
+        "p90": 60,
+        "p95": 61,
+        "p99": 65,
+        "max": 67
+      },
+      "ms": {
+        "avg": 12,
+        "max": 73.3
+      },
+      "stageAvg": {
+        "cross": 6.44,
+        "f2l": 22.79,
+        "oll": 8.48,
+        "pll": 8.52
+      },
+      "solveRate": 1
+    },
+    {
+      "budget": "fast",
+      "settings": {
+        "crossExtra": 3,
+        "crossCandLimit": 128,
+        "planScoreSlack": 1,
+        "maxPlans": 12,
+        "f2lKeep": 24,
+        "f2lWindow": 12,
+        "llCandEvals": 8
+      },
+      "rounds": 400,
+      "htm": {
+        "avg": 42.84,
+        "min": 29,
+        "p50": 43,
+        "p90": 47,
+        "p95": 48,
+        "p99": 50,
+        "max": 52
+      },
+      "stm": {
+        "avg": 42.84,
+        "min": 29,
+        "p50": 43,
+        "p90": 47,
+        "p95": 48,
+        "p99": 50,
+        "max": 52
+      },
+      "qtm": {
+        "avg": 49.53,
+        "min": 32,
+        "p50": 50,
+        "p90": 56,
+        "p95": 57,
+        "p99": 60,
+        "max": 64
+      },
+      "ms": {
+        "avg": 47.1,
+        "max": 156.1
+      },
+      "stageAvg": {
+        "cross": 6.7,
+        "f2l": 22.85,
+        "oll": 8.2,
+        "pll": 5.1
+      },
+      "solveRate": 1
+    },
+    {
+      "budget": "default",
+      "settings": {
+        "crossExtra": 4,
+        "crossCandLimit": 200,
+        "planScoreSlack": 1,
+        "maxPlans": 48,
+        "f2lKeep": 24,
+        "f2lWindow": 12,
+        "llCandEvals": 24
+      },
+      "rounds": 400,
+      "htm": {
+        "avg": 40.74,
+        "min": 29,
+        "p50": 41,
+        "p90": 44,
+        "p95": 45,
+        "p99": 48,
+        "max": 51
+      },
+      "stm": {
+        "avg": 40.74,
+        "min": 29,
+        "p50": 41,
+        "p90": 44,
+        "p95": 45,
+        "p99": 48,
+        "max": 51
+      },
+      "qtm": {
+        "avg": 47.13,
+        "min": 32,
+        "p50": 47,
+        "p90": 52,
+        "p95": 54,
+        "p99": 58,
+        "max": 61
+      },
+      "ms": {
+        "avg": 243.6,
+        "max": 404.5
+      },
+      "stageAvg": {
+        "cross": 6.87,
+        "f2l": 22.9,
+        "oll": 7.69,
+        "pll": 3.27
+      },
+      "solveRate": 1
+    },
+    {
+      "budget": "deep",
+      "settings": {
+        "crossExtra": 5,
+        "crossCandLimit": 400,
+        "planScoreSlack": 1,
+        "maxPlans": 96,
+        "f2lKeep": 24,
+        "f2lWindow": 16,
+        "llCandEvals": 24
+      },
+      "rounds": 400,
+      "htm": {
+        "avg": 39.54,
+        "min": 29,
+        "p50": 40,
+        "p90": 43,
+        "p95": 44,
+        "p99": 47,
+        "max": 51
+      },
+      "stm": {
+        "avg": 39.54,
+        "min": 29,
+        "p50": 40,
+        "p90": 43,
+        "p95": 44,
+        "p99": 47,
+        "max": 51
+      },
+      "qtm": {
+        "avg": 45.77,
+        "min": 32,
+        "p50": 46,
+        "p90": 51,
+        "p95": 53,
+        "p99": 55,
+        "max": 58
+      },
+      "ms": {
+        "avg": 536.6,
+        "max": 768.3
+      },
+      "stageAvg": {
+        "cross": 7.13,
+        "f2l": 22.18,
+        "oll": 7.41,
+        "pll": 2.82
+      },
+      "solveRate": 1
+    }
+  ]
+}

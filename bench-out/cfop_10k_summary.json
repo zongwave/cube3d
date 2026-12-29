@@ -1,0 +1,133 @@
+{
+  "kind": "regression",
+  "seeds": [
+    20261222,
+    20261223,
+    20261224,
+    20261225,
+    20261226,
+    20261227,
+    20261228,
+    20261229,
+    20261230,
+    20261231,
+    20261232,
+    20261233,
+    20261234,
+    20261235,
+    20261236,
+    20261237,
+    20261238,
+    20261239,
+    20261240,
+    20261241,
+    20261242,
+    20261243,
+    20261244,
+    20261245,
+    20261246,
+    20261247,
+    20261248,
+    20261249,
+    20261250,
+    20261251,
+    20261252,
+    20261253,
+    20261254,
+    20261255,
+    20261256,
+    20261257,
+    20261258,
+    20261259,
+    20261260,
+    20261261
+  ],
+  "roundsPerSeed": 250,
+  "budget": "default",
+  "budgetSettings": {
+    "crossExtra": 4,
+    "crossCandLimit": 200,
+    "planScoreSlack": 1,
+    "maxPlans": 48,
+    "f2lKeep": 24,
+    "f2lWindow": 12,
+    "llCandEvals": 24
+  },
+  "env": {
+    "node": "v24.8.0",
+    "cpus": 16,
+    "platform": "win32 x64"
+  },
+  "summary": {
+    "rounds": 10000,
+    "solved": 10000,
+    "failed": 0,
+    "solveRate": 1,
+    "htm": {
+      "avg": 40.9,
+      "min": 26,
+      "p50": 41,
+      "p90": 45,
+      "p95": 46,
+      "p99": 48,
+      "max": 56
+    },
+    "stm": {
+      "avg": 40.9,
+      "min": 26,
+      "p50": 41,
+      "p90": 45,
+      "p95": 46,
+      "p99": 48,
+      "max": 56
+    },
+    "qtm": {
+      "avg": 47.32,
+      "min": 30,
+      "p50": 47,
+      "p90": 53,
+      "p95": 54,
+      "p99": 57,
+      "max": 67
+    },
+    "ms": {
+      "avg": 439.1,
+      "max": 914.6
+    },
+    "stageAvg": {
+      "cross": 6.92,
+      "f2l": 23.19,
+      "oll": 7.76,
+      "pll": 3.02
+    },
+    "llPath": {
+      "oneLook": 10000,
+      "twoLook": 0,
+      "none": 0
+    },
+    "failures": [],
+    "worst": [
+      {
+        "seed": 20261226,
+        "index": 54,
+        "htm": 56,
+        "scramble": "D R2 D' L2 U B2 R2 U R2 U2 R2 D F' R' D B' L D2 U2 B2 D B'",
+        "moves": "F2 U' R F' L U' R D R' D B D2 B' D2 B D' B' D' L D L' D2 L D' L' R D' R' B' D' B D F D' F' D' F D F' D2 L' F L D' L' F' L' B2 L F L' B2 L F' L D2"
+      },
+      {
+        "seed": 20261231,
+        "index": 87,
+        "htm": 54,
+        "scramble": "L2 U F2 D2 L2 R2 D' L2 B2 U2 B2 D2 F2 D' L' F' U' F R U2 F R' D' U2",
+        "moves": "U' L B' F R2 L' D' L B D B' D' F' D' F R D R' D2 R' D' R D' R' D' R D' B' D' B R D R' D' L' F L D L' F' L F D' F' L2 B2 L F L' B2 L F' L D"
+      },
+      {
+        "seed": 20261257,
+        "index": 111,
+        "htm": 53,
+        "scramble": "B2 U' B2 D' F2 U2 R2 U B2 L2 D2 L2 F2 R2 U' R' B2 U B R' F2 U R' D",
+        "moves": "U2 R' U R B L' B D2 B' D2 B D' B' R' D R D2 F' D2 F D F' D' F D2 B' D' B D R D' R2 D' R D R F' R' F D' R D2 R' D2 R F' R' D' R D R F R2"
+      }
+    ]
+  }
+}

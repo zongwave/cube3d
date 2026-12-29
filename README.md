@@ -37,6 +37,7 @@
 ```text
 cube3d/
 ├─ index.html          生成物，双击即可运行
+├─ bench-out/          实测数据（10,000 局 JSONL + 汇总 + Pareto + 分阶段耗时）
 ├─ src/
 │  ├─ model.js         纯魔方状态机（26 cubie，Singmaster 走法，白上绿前）
 │  ├─ solver.js        LBL 阶段求解器（白十字 190,080 状态 BFS 表）
@@ -46,8 +47,11 @@ cube3d/
 │  └─ app.js           UI、动画、计时、输入、音效、URL
 ├─ tools/
 │  ├─ build.py         仅标准库，拼装单文件 index.html
-│  └─ gen_ll_tables.js 末层表生成脚本
-└─ tests/              node 自跑测试（29 项）
+│  ├─ gen_ll_tables.js 末层表生成脚本（严格 F2L 保持校验，失败即 fail-fast）
+│  ├─ ll_verify.js     严格校验辅助（F2L 块身份/位置/朝向、朝向无关性）
+│  └─ cfop_bench.js    确定性多种子基准（HTM/STM/QTM、分阶段、Pareto）
+├─ tests/              node 自跑测试（45 项）
+└─ .github/workflows/  CI（LL 表重建校验 + 测试 + index.html 一致性）
 ```
 
 ## 求解器要点
@@ -58,30 +62,81 @@ cube3d/
   - 枚举最优十字及最多多 4 步的候选，用“前两组 F2L 代价”筛选，最多完整评估 48 个候选，做 XCross 式的交叉/首组联合择优；
   - F2L 预验证 41 个标准 case，穷举 24 种槽位顺序，并对每个十字候选评估全部不同末层状态（最多 24 个）；
   - OLL/PLL 使用 1-look 表（标准 OLL/PLL 公式先转写为纯面转，再与 2-look 原子一起做 Dijkstra 生成），联合选择 AUF 与表项，使 AUF 可与前一转动合并；末层步骤带标准 OLL 1..57 / PLL Aa..Z 用例名（PLL skip 仅 AUF）；
-  - 搜索热路径使用本地轻量状态操作（颜色键缓存、只复制 pos/rot、贴纸共享），同等耗时下搜索面扩大约一倍；
-  - 相邻同面转动会合并/消除，最终输出只含 `U D L R F B` 的 HTM 转动，无宽转 `RrUu`、无整体转动。
+  - 搜索热路径使用本地轻量状态操作（颜色键缓存、只复制 pos/rot、贴纸共享），同等耗时下搜索面扩大约一倍；该快速状态更新与权威 `CubeModel.applyMove` 有逐 cubie 差分测试（见「验证」）；
+  - 搜索预算显式参数化：`minimal / fast / default / deep` 四档（`CubeSolverCFOP._setBudget()` / `_getBudget()`，字段 `crossExtra / crossCandLimit / planScoreSlack / maxPlans / f2lKeep / f2lWindow / llCandEvals`），默认 = `default`；可用 `tools/cfop_bench.js --pareto` 复测解长—耗时曲线；
+  - 相邻同面转动会合并/消除，最终输出只含 `U D L R F B` 的 HTM 转动，无宽转 `RrUu`、无整体转动，因此 STM == HTM（基准脚本逐局断言）。
 - 两套求解器返回结构同构（`ok / moves / steps / stages`），CFOP 阶段失败时返回原因并自动回落 LBL。
 
 ## 步数实测
 
-固定种子 `20261222` 的 **800 个 WCA Random State**，按 HTM（半转记 1 步）统计：
+**测试环境**：Node v24.8.0 · Windows x64（win32 x64）· Intel Core i5-1340P（16 逻辑核）· 2026-12-29。10,000 局回归用 12 个 worker 线程并行跑，所以「平均耗时」是并行争用下的单局墙钟时间；单进程耗时见分阶段计时。
 
-| 项目 | 数值 |
-| --- | --- |
-| 平均步数 | **40.85** |
-| 最长步数 | **53** |
-| 中位数 / P90 / P99 | 41 / 44 / 48 |
-| 平均求解耗时 | 约 170 ms/局（Node 24，含搜索） |
-| 求解成功率 | 800/800 |
+**样本**：40 个种子 `20261222..20261261` × 每 seed 250 局 = **10,000 局** WCA Random State（`src/scramble.js` 两阶段 Kociemba 随机状态生成）。seed `s` 的第 `i` 局 = 用 `mulberry32(s)` 连续抽出的第 `i` 个 `RandomState.scramble()`，同一 `(seed, i)` 永远得到同一打乱，可逐局复现。
 
-对照：优化前同种子 800 局平均 43.45 步（中位 44 / P90 47 / P99 50 / 最长 53）。
+**口径**：
+- HTM（half-turn metric）：每个面转 90° / 180° 记 1 步；
+- STM（slice-turn metric）：每个单层转动记 1 步（宽转记 2）；求解器只输出面转，故 STM == HTM，基准脚本逐局断言相等；
+- QTM（quarter-turn metric）：180° 记 2 步；
+- 阶段：Cross = `十字(白)`，F2L = `F2L-1..4`，OLL、PLL 各含两个子阶段。
+
+| 指标 | HTM | STM | QTM |
+| --- | --- | --- | --- |
+| 平均 | **40.90** | 40.90 | 47.32 |
+| 最短 / 中位 | 26 / 41 | 26 / 41 | 30 / 47 |
+| P90 / P95 | 45 / 46 | 45 / 46 | 53 / 54 |
+| P99 / 最长 | 48 / 56 | 48 / 56 | 57 / 67 |
+| 求解成功率 | 10000/10000 | — | — |
+| 1-look OLL/PLL | 10000/10000 | — | — |
+
+分阶段平均步数（HTM）：Cross **6.92** · F2L **23.19** · OLL **7.76** · PLL **3.02**。
+
+单局耗时（200 局、单进程、开启 `--profile`）：平均 **154 ms**（最大 293.5 ms）；分阶段：Cross 候选搜索 9.05 ms · F2L 28.35 ms · LL 112.28 ms（末层候选评估约占 73%）。
+
+### 搜索预算 Pareto
+
+同一 4 seed × 100 局 = 400 局（12 worker 并行，耗时同样含争用）下切换预算：
+
+| 预算 | crossExtra / maxPlans / crossCandLimit / f2lKeep / f2lWindow / llCandEvals | 平均 HTM | P95 | 最长 | 平均耗时 |
+| --- | --- | --- | --- | --- | --- |
+| minimal | 2 / 4 / 64 / 12 / 12 / 4 | 46.24 | 52 | 57 | 12.0 ms |
+| fast | 3 / 12 / 128 / 24 / 12 / 8 | 42.84 | 48 | 52 | 47.1 ms |
+| **default** | 4 / 48 / 200 / 24 / 12 / 24 | **40.74** | 45 | 51 | 243.6 ms |
+| deep | 5 / 96 / 400 / 24 / 16 / 24 | 39.54 | 44 | 51 | 536.6 ms |
+
+（四档 `planScoreSlack` 均为 1；完整字段见 `bench-out/cfop_pareto.json`。）`deep` 比 `default` 平均再降 1.2 步但耗时约 2.2 倍，故默认取 `default`。
+
+### 可复现数据
+
+`bench-out/` 保存了本轮实测数据：
+- `cfop_10k.jsonl`：10,000 局逐局记录（`seed, index, scramble, moves, htm, stm, qtm, ms, stages, llPath, ok`）；
+- `cfop_10k_summary.json`：汇总、最差 3 局样例与环境信息；
+- `cfop_pareto.json` / `cfop_profile_200.json`：Pareto 与分阶段耗时。
+
+复现命令：
+
+```bash
+node tools/cfop_bench.js --seed-base 20261222 --seed-count 40 --rounds-per-seed 250 --workers 12 \
+  --out bench-out/cfop_10k.jsonl --summary bench-out/cfop_10k_summary.json
+node tools/cfop_bench.js --pareto --budgets minimal,fast,default,deep \
+  --seed-base 20261222 --seed-count 4 --rounds-per-seed 100 --workers 12 --summary bench-out/cfop_pareto.json
+node tools/cfop_bench.js --profile --workers 1 --seed-base 20261222 --seed-count 2 --rounds-per-seed 100 \
+  --summary bench-out/cfop_profile_200.json
+```
+
+历史对照（旧口径，不可与本表直接相加）：同 seed `20261222` 的 800 局，优化前平均 43.45 HTM（最长 53），上一轮优化后 40.85（P50 41 / P90 44 / P99 48 / 最长 53）；本轮 10,000 局多种子平均 40.90（P50 41 / P90 45 / P95 46 / P99 48 / 最长 56）。
 
 ## 验证
 
 ```bash
-node tests/index.js
-python tools/build.py
+node --test tests/                 # 全量 45 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
+CFOP_QUICK=1 node --test tests/    # 快速：同一套断言，回归缩为 4 seed × 25 局（约半分钟）
+node tools/gen_ll_tables.js        # 严格校验并重建 OLL/PLL 表（失败即 throw；产物应与仓库一致）
+python tools/build.py              # 重建单文件 index.html
 ```
 
-- `node tests/index.js`：29 项全部通过，覆盖白上朝向、`zongwave` 中心标记不改变贴纸颜色身份、CFOP 末层 1-look 契约与标准 OLL/PLL 用例名、CFOP 对 800 个 WCA Random State 全部复原、打乱合法可逆且无相邻同面连续。
-- `python tools/build.py`：重新生成单文件 `index.html`，无外部依赖。
+- **LL 表严格性**（`tools/ll_verify.js`、`tools/gen_ll_tables.js`、`tests/ll_tables.test.js`）：215 个 OLL、287 个 PLL 表项逐一在合法 F2L 状态下验证 12 个非 U 层块（4 F2L 角、4 F2L 棱、4 十字棱）与 6 个中心块的身份/位置/朝向不变；OLL 另在 8 个确定性顶层排列上验证朝向无关性；生成器对不合格表项、independence 失败或不完整表直接 `throw`（fail-fast），并二次校验即将写入求解器的算法；测试另在 16 个随机合法状态 × 502 条算法上验证非 U 层块不受影响，并用反例（单步面转、目标错误、破坏 F2L 的伪算法）确认严格检查确实会拒绝。
+- **fastApplyMove 差分**（`tests/cfop_fastmove.test.js`）：求解器内部快速状态更新与权威 `CubeModel.applyMove` 在 18 种面转（`U D L R F B` 及 `'` / `2`；模型本身不支持宽转/中层转） × 61 个随机合法状态上逐 cubie 比对身份/位置/朝向矩阵/贴纸；随机序列逐步差分，正向后逆向必须精确回到原状态。
+- **逐层动画一致性**（`tests/animation.test.js`）：转动中只有目标层 9 个 cubie 做刚体旋转、其余不动；动画到目标角度时与 `CubeModel.applyMove` 离散状态一致；`CubeApp` 动画结束更新的是模型状态而非仅颜色；自动演示的 stage / formula / move 与每一步动画逐步同步。
+- **CFOP 契约**（`tests/cfop.test.js`）：1-look OLL/PLL 契约（`llPath === '1look'`，步骤带标准 OLL 1..57 / PLL Aa..Z 用例名）、10,000 局多种子 WCA Random State（`tools/cfop_bench.js`，每局独立回放打乱+解法校验复原、只含面转、STM==HTM，断言 100% 成功与 avg/p95/p99/max 上限）、四档搜索预算均给出合法 1-look 解、anti-cheat（`toState/fromState` 重建后再解）。
+- 其余：白上绿前、`zongwave` 中心标记不改变贴纸颜色身份、LBL / 渲染 / 打乱测试。
+- **CI**（`.github/workflows/ci.yml`）：push / PR 上运行 LL 表重建 + `git diff --exit-code`、`CFOP_QUICK=1 node --test tests/`、`python3 tools/build.py` + `git diff --exit-code`；`workflow_dispatch` 可勾选 `full` 跑全量 10,000 局回归。
