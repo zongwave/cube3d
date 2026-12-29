@@ -37,6 +37,38 @@
   var U_TURNS = [[], ['U'], ['U2'], ["U'"]];
 
   // ---------------------------------------------------------------------
+  // Search budget.  Every bound the search uses lives here so the
+  // quality / time trade-off is explicit and can be swept
+  // (tools/cfop_bench.js --pareto).  Defaults reproduce the tuned solver.
+  // ---------------------------------------------------------------------
+  var BUDGET_PRESETS = {
+    minimal: { crossExtra: 2, crossCandLimit: 64, planScoreSlack: 1, maxPlans: 4, f2lKeep: 12, f2lWindow: 12, llCandEvals: 4 },
+    fast: { crossExtra: 3, crossCandLimit: 128, planScoreSlack: 1, maxPlans: 12, f2lKeep: 24, f2lWindow: 12, llCandEvals: 8 },
+    default: { crossExtra: 4, crossCandLimit: 200, planScoreSlack: 1, maxPlans: 48, f2lKeep: 24, f2lWindow: 12, llCandEvals: 24 },
+    deep: { crossExtra: 5, crossCandLimit: 400, planScoreSlack: 1, maxPlans: 96, f2lKeep: 24, f2lWindow: 16, llCandEvals: 24 }
+  };
+  var BUDGET = {};
+  (function () { for (var k in BUDGET_PRESETS.default) BUDGET[k] = BUDGET_PRESETS.default[k]; })();
+  function setBudget(b) {
+    if (typeof b === 'string') b = BUDGET_PRESETS[b];
+    if (!b) return getBudget();
+    for (var k in BUDGET_PRESETS.default) if (typeof b[k] === 'number') BUDGET[k] = b[k];
+    return getBudget();
+  }
+  function getBudget() {
+    var out = {};
+    for (var k in BUDGET) out[k] = BUDGET[k];
+    return out;
+  }
+
+  // Optional per-phase timing (off by default; no cost when disabled).
+  var PROFILE = false;
+  var PROF = null;
+  var nowMs = (typeof performance !== 'undefined' && performance.now)
+    ? function () { return performance.now(); }
+    : function () { return Date.now(); };
+
+  // ---------------------------------------------------------------------
   // Small helpers
   // ---------------------------------------------------------------------
   function kp(p) { return p[0] + ',' + p[1] + ',' + p[2]; }
@@ -358,8 +390,8 @@
     // same OLL/PLL case is worthless) and only states whose F2L is not much
     // worse than the shortest one.
     var keep = [], seen = {}, bestLen = all[0].steps.length;
-    for (var i = 0; i < all.length && keep.length < 24; i++) {
-      if (all[i].steps.length > bestLen + 12) break;
+    for (var i = 0; i < all.length && keep.length < BUDGET.f2lKeep; i++) {
+      if (all[i].steps.length > bestLen + BUDGET.f2lWindow) break;
       var sig = llKeyOf(all[i].cube, 'oll') + '/' + llKeyOf(all[i].cube, 'pll');
       if (seen[sig]) continue;
       seen[sig] = 1;
@@ -883,7 +915,7 @@
     var baseScore = baseMoves.length + bestTwoPairLen(base);
     var plans = [{ moves: baseMoves.slice(), score: baseScore }];
     if (!LBL || typeof LBL._crossCandidates !== 'function') return plans;
-    var alts = LBL._crossCandidates(cube, 4, 200) || [];
+    var alts = LBL._crossCandidates(cube, BUDGET.crossExtra, BUDGET.crossCandLimit) || [];
     var scored = [];
     for (var i = 0; i < alts.length; i++) {
       var c = fastClone(cube);
@@ -896,11 +928,11 @@
     scored.sort(function (a, b) { return a.score - b.score; });
     var seen = {};
     seen[baseMoves.join(' ')] = 1;
-    for (var j = 0; j < scored.length && plans.length < 48; j++) {
+    for (var j = 0; j < scored.length && plans.length < BUDGET.maxPlans; j++) {
       var sig = scored[j].moves.join(' ');
       if (seen[sig]) continue;
       // Only pay for a full F2L/LL search when the setup is genuinely better.
-      if (scored[j].score > baseScore + 1) continue;
+      if (scored[j].score > baseScore + BUDGET.planScoreSlack) continue;
       seen[sig] = 1;
       plans.push(scored[j]);
     }
@@ -913,16 +945,20 @@
     record(work, plan.moves, STAGE.CROSS,
       '\u767d\u5341\u5b57 BFS\u5019\u9009 (' + plan.moves.length + ' \u6b65)', st, 'Cross');
     if (!crossSolved(work)) return null;
+    var tf0 = PROF ? nowMs() : 0;
     var f = f2lCandidates(work);
+    if (PROF) PROF.f2l += nowMs() - tf0;
     if (!f.ok) return null;
     var best = null;
-    for (var ci = 0; ci < f.cands.length && ci < 24; ci++) {
+    for (var ci = 0; ci < f.cands.length && ci < BUDGET.llCandEvals; ci++) {
       var cand = f.cands[ci];
       var probeSteps = st.concat(cand.steps);
       var beforeLL = probeSteps.length;
       var probeCube = fastClone(cand.cube);
       var llPath = '1look';
+      var tl0 = PROF ? nowMs() : 0;
       var lr = solveLL(probeCube, probeSteps);
+      if (PROF) PROF.ll += nowMs() - tl0;
       if (!lr.ok) {
         if (!lr.fallback) continue;
         llPath = '2look';          // 表 miss 才落到两段式（回归测试要能断言这条没发生）
@@ -959,7 +995,10 @@
     }
     var crossMoves = LBL._solveCross(cube);
     if (!crossMoves) return fail('\u767d\u5341\u5b57\u72b6\u6001\u4e0d\u5728\u53ef\u8fbe\u8868\u4e2d');
+    PROF = PROFILE ? { crossPlans: 0, f2l: 0, ll: 0 } : null;
+    var tc0 = PROF ? nowMs() : 0;
     var plans = crossPlansFor(cube, crossMoves);
+    if (PROF) PROF.crossPlans += nowMs() - tc0;
     var pick = null;
     for (var pi = 0; pi < plans.length; pi++) {
       var ev = evaluateCrossPlan(cube, plans[pi]);
@@ -983,7 +1022,8 @@
       solvedAlready: false,
       method: METHOD,
       llPath: pick.ll || '',
-      llMoves: (typeof pick.llMoves === 'number') ? pick.llMoves : null
+      llMoves: (typeof pick.llMoves === 'number') ? pick.llMoves : null,
+      timings: PROF ? { crossPlansMs: +PROF.crossPlans.toFixed(2), f2lMs: +PROF.f2l.toFixed(2), llMs: +PROF.ll.toFixed(2) } : undefined
     };
     } catch (e) {
       return fail('\u6c42\u89e3\u5f02\u5e38\uff1a' + (e && e.message ? e.message : e));
@@ -1022,7 +1062,8 @@
       solvedAlready: false,
       method: res.method || METHOD,
       llPath: res.llPath || '',
-      llMoves: (typeof res.llMoves === 'number') ? res.llMoves : null
+      llMoves: (typeof res.llMoves === 'number') ? res.llMoves : null,
+      timings: res.timings
     };
   }
 
@@ -1049,6 +1090,17 @@
     },
     METHOD: METHOD,
     _llMeta: LL_META,
+    _llTables: LL1,
+    _fast: {
+      applyMove: fastApplyMove,
+      applySeq: fastApplySeq,
+      clone: fastClone,
+      ensureKeys: ensureKeys
+    },
+    _budgets: BUDGET_PRESETS,
+    _setBudget: setBudget,
+    _getBudget: getBudget,
+    _setProfile: function (on) { PROFILE = !!on; return PROFILE; },
     _cases: {
       f2l: 41,
       ollEdge: 8,

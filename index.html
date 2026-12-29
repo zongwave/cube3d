@@ -2380,6 +2380,38 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   var U_TURNS = [[], ['U'], ['U2'], ["U'"]];
 
   // ---------------------------------------------------------------------
+  // Search budget.  Every bound the search uses lives here so the
+  // quality / time trade-off is explicit and can be swept
+  // (tools/cfop_bench.js --pareto).  Defaults reproduce the tuned solver.
+  // ---------------------------------------------------------------------
+  var BUDGET_PRESETS = {
+    minimal: { crossExtra: 2, crossCandLimit: 64, planScoreSlack: 1, maxPlans: 4, f2lKeep: 12, f2lWindow: 12, llCandEvals: 4 },
+    fast: { crossExtra: 3, crossCandLimit: 128, planScoreSlack: 1, maxPlans: 12, f2lKeep: 24, f2lWindow: 12, llCandEvals: 8 },
+    default: { crossExtra: 4, crossCandLimit: 200, planScoreSlack: 1, maxPlans: 48, f2lKeep: 24, f2lWindow: 12, llCandEvals: 24 },
+    deep: { crossExtra: 5, crossCandLimit: 400, planScoreSlack: 1, maxPlans: 96, f2lKeep: 24, f2lWindow: 16, llCandEvals: 24 }
+  };
+  var BUDGET = {};
+  (function () { for (var k in BUDGET_PRESETS.default) BUDGET[k] = BUDGET_PRESETS.default[k]; })();
+  function setBudget(b) {
+    if (typeof b === 'string') b = BUDGET_PRESETS[b];
+    if (!b) return getBudget();
+    for (var k in BUDGET_PRESETS.default) if (typeof b[k] === 'number') BUDGET[k] = b[k];
+    return getBudget();
+  }
+  function getBudget() {
+    var out = {};
+    for (var k in BUDGET) out[k] = BUDGET[k];
+    return out;
+  }
+
+  // Optional per-phase timing (off by default; no cost when disabled).
+  var PROFILE = false;
+  var PROF = null;
+  var nowMs = (typeof performance !== 'undefined' && performance.now)
+    ? function () { return performance.now(); }
+    : function () { return Date.now(); };
+
+  // ---------------------------------------------------------------------
   // Small helpers
   // ---------------------------------------------------------------------
   function kp(p) { return p[0] + ',' + p[1] + ',' + p[2]; }
@@ -2701,8 +2733,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     // same OLL/PLL case is worthless) and only states whose F2L is not much
     // worse than the shortest one.
     var keep = [], seen = {}, bestLen = all[0].steps.length;
-    for (var i = 0; i < all.length && keep.length < 24; i++) {
-      if (all[i].steps.length > bestLen + 12) break;
+    for (var i = 0; i < all.length && keep.length < BUDGET.f2lKeep; i++) {
+      if (all[i].steps.length > bestLen + BUDGET.f2lWindow) break;
       var sig = llKeyOf(all[i].cube, 'oll') + '/' + llKeyOf(all[i].cube, 'pll');
       if (seen[sig]) continue;
       seen[sig] = 1;
@@ -3226,7 +3258,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var baseScore = baseMoves.length + bestTwoPairLen(base);
     var plans = [{ moves: baseMoves.slice(), score: baseScore }];
     if (!LBL || typeof LBL._crossCandidates !== 'function') return plans;
-    var alts = LBL._crossCandidates(cube, 4, 200) || [];
+    var alts = LBL._crossCandidates(cube, BUDGET.crossExtra, BUDGET.crossCandLimit) || [];
     var scored = [];
     for (var i = 0; i < alts.length; i++) {
       var c = fastClone(cube);
@@ -3239,11 +3271,11 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     scored.sort(function (a, b) { return a.score - b.score; });
     var seen = {};
     seen[baseMoves.join(' ')] = 1;
-    for (var j = 0; j < scored.length && plans.length < 48; j++) {
+    for (var j = 0; j < scored.length && plans.length < BUDGET.maxPlans; j++) {
       var sig = scored[j].moves.join(' ');
       if (seen[sig]) continue;
       // Only pay for a full F2L/LL search when the setup is genuinely better.
-      if (scored[j].score > baseScore + 1) continue;
+      if (scored[j].score > baseScore + BUDGET.planScoreSlack) continue;
       seen[sig] = 1;
       plans.push(scored[j]);
     }
@@ -3256,16 +3288,20 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     record(work, plan.moves, STAGE.CROSS,
       '\u767d\u5341\u5b57 BFS\u5019\u9009 (' + plan.moves.length + ' \u6b65)', st, 'Cross');
     if (!crossSolved(work)) return null;
+    var tf0 = PROF ? nowMs() : 0;
     var f = f2lCandidates(work);
+    if (PROF) PROF.f2l += nowMs() - tf0;
     if (!f.ok) return null;
     var best = null;
-    for (var ci = 0; ci < f.cands.length && ci < 24; ci++) {
+    for (var ci = 0; ci < f.cands.length && ci < BUDGET.llCandEvals; ci++) {
       var cand = f.cands[ci];
       var probeSteps = st.concat(cand.steps);
       var beforeLL = probeSteps.length;
       var probeCube = fastClone(cand.cube);
       var llPath = '1look';
+      var tl0 = PROF ? nowMs() : 0;
       var lr = solveLL(probeCube, probeSteps);
+      if (PROF) PROF.ll += nowMs() - tl0;
       if (!lr.ok) {
         if (!lr.fallback) continue;
         llPath = '2look';          // 表 miss 才落到两段式（回归测试要能断言这条没发生）
@@ -3302,7 +3338,10 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     var crossMoves = LBL._solveCross(cube);
     if (!crossMoves) return fail('\u767d\u5341\u5b57\u72b6\u6001\u4e0d\u5728\u53ef\u8fbe\u8868\u4e2d');
+    PROF = PROFILE ? { crossPlans: 0, f2l: 0, ll: 0 } : null;
+    var tc0 = PROF ? nowMs() : 0;
     var plans = crossPlansFor(cube, crossMoves);
+    if (PROF) PROF.crossPlans += nowMs() - tc0;
     var pick = null;
     for (var pi = 0; pi < plans.length; pi++) {
       var ev = evaluateCrossPlan(cube, plans[pi]);
@@ -3326,7 +3365,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       solvedAlready: false,
       method: METHOD,
       llPath: pick.ll || '',
-      llMoves: (typeof pick.llMoves === 'number') ? pick.llMoves : null
+      llMoves: (typeof pick.llMoves === 'number') ? pick.llMoves : null,
+      timings: PROF ? { crossPlansMs: +PROF.crossPlans.toFixed(2), f2lMs: +PROF.f2l.toFixed(2), llMs: +PROF.ll.toFixed(2) } : undefined
     };
     } catch (e) {
       return fail('\u6c42\u89e3\u5f02\u5e38\uff1a' + (e && e.message ? e.message : e));
@@ -3365,7 +3405,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       solvedAlready: false,
       method: res.method || METHOD,
       llPath: res.llPath || '',
-      llMoves: (typeof res.llMoves === 'number') ? res.llMoves : null
+      llMoves: (typeof res.llMoves === 'number') ? res.llMoves : null,
+      timings: res.timings
     };
   }
 
@@ -3392,6 +3433,17 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     },
     METHOD: METHOD,
     _llMeta: LL_META,
+    _llTables: LL1,
+    _fast: {
+      applyMove: fastApplyMove,
+      applySeq: fastApplySeq,
+      clone: fastClone,
+      ensureKeys: ensureKeys
+    },
+    _budgets: BUDGET_PRESETS,
+    _setBudget: setBudget,
+    _getBudget: getBudget,
+    _setProfile: function (on) { PROFILE = !!on; return PROFILE; },
     _cases: {
       f2l: 41,
       ollEdge: 8,
@@ -3446,6 +3498,42 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     if (axis === 'x') return [1,0,0, 0,c,-s, 0,s,c];
     if (axis === 'y') return [c,0,s, 0,1,0, -s,0,c];
     return [c,-s,0, s,c,0, 0,0,1];
+  }
+
+  // Turn a Singmaster move into the rigid layer animation that renders it:
+  // axis ('x'|'y'|'z'), layer coordinate (+1 / -1) and the signed target angle
+  // (quarter turn: -90deg for U/R/F, +90deg for D/L/B, double = 180deg).
+  // At angle === target the animated transform is EXACTLY CubeModel.applyMove.
+  function animationForMove(move) {
+    var p = CM.parseMove(move);
+    if (!p) return null;
+    var base = (p.face === 'U' || p.face === 'R' || p.face === 'F') ? -Math.PI / 2 : Math.PI / 2;
+    var target = p.amount === 1 ? base : (p.amount === 3 ? -base : base * 2);
+    var def = CM.moveDefs[p.face];
+    return { move: p.name, face: p.face, axis: def.axis, layer: def.layer, target: target };
+  }
+
+  // Pure per-cubie render state for a (possibly in-flight) layer animation.
+  // Only cubies whose coordinate along the animation axis equals the layer
+  // are rotated by axisRotation(axis, angle); everything else is untouched.
+  function animatedCubies(cube, anim) {
+    var cubies = cube.getCubies();
+    var out = new Array(cubies.length);
+    if (!anim) {
+      for (var i = 0; i < cubies.length; i++) out[i] = { pos: cubies[i].pos, rot: cubies[i].rot };
+      return out;
+    }
+    var axisIndex = anim.axis === 'x' ? 0 : (anim.axis === 'y' ? 1 : 2);
+    var mat = axisRotation(anim.axis, anim.angle);
+    for (var j = 0; j < cubies.length; j++) {
+      var cu = cubies[j];
+      if (cu.pos[axisIndex] === anim.layer) {
+        out[j] = { pos: CM.mulVec(mat, cu.pos), rot: CM.mul3(mat, cu.rot) };
+      } else {
+        out[j] = { pos: cu.pos, rot: cu.rot };
+      }
+    }
+    return out;
   }
   function viewNormal(n, view) {
     var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
@@ -3595,23 +3683,15 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
 
     var anim = opts.animation || null;
-    var animAxis = anim ? anim.axis : null;
-    var animLayer = anim ? anim.layer : 0;
-    var animMat = anim ? axisRotation(anim.axis, anim.angle) : null;
-    var axisIndex = animAxis === 'x' ? 0 : (animAxis === 'y' ? 1 : 2);
     var half = 0.455;
     var faces = [];
     var cubies = cube.getCubies();
+    var animStates = animatedCubies(cube, anim);
 
     for (var ci = 0; ci < cubies.length; ci++) {
       var cu = cubies[ci];
-      var pos = cu.pos.slice();
-      var rot = cu.rot.slice();
-      var moving = !!(anim && pos[axisIndex] === animLayer);
-      if (moving) {
-        pos = CM.mulVec(animMat, pos);
-        rot = CM.mul3(animMat, rot);
-      }
+      var pos = animStates[ci].pos;
+      var rot = animStates[ci].rot;
       for (var sj = 0; sj < cu.stickers.length; sj++) {
         var st = cu.stickers[sj];
         var n = CM.mulVec(rot, st.local);
@@ -3820,6 +3900,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   CubeRenderer.logoText = LOGO_TEXT;
   CubeRenderer.viewNormal = viewNormal;
   CubeRenderer.isLogoFacelet = isLogoFacelet;
+  CubeRenderer.animationForMove = animationForMove;
+  CubeRenderer.animatedCubies = animatedCubies;
+  CubeRenderer.axisRotation = axisRotation;
   root.CubeRenderer = CubeRenderer;
   
 })(typeof globalThis !== 'undefined' ? globalThis : this);
@@ -3950,14 +4033,12 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
 
   CubeApp.prototype.startMove = function (move, options) {
     options = options || {};
+    var anim = RENDER.animationForMove(move);
+    if (!anim) return false;
     var p = CM.parseMove(move);
-    if (!p) return false;
-    var base = (p.face === 'U' || p.face === 'R' || p.face === 'F') ? -Math.PI/2 : Math.PI/2;
-    var target = p.amount === 1 ? base : (p.amount === 3 ? -base : base * 2);
-    var def = CM.moveDefs[p.face];
     this.animation = {
-      move:p.name, p:p, axis:def.axis, layer:def.layer,
-      target:target, angle:0, start:performance.now(),
+      move:anim.move, p:p, axis:anim.axis, layer:anim.layer,
+      target:anim.target, angle:0, start:performance.now(),
       duration: options.duration == null ? 140 : options.duration,
       options: options
     };

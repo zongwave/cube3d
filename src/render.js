@@ -42,6 +42,42 @@
     if (axis === 'y') return [c,0,s, 0,1,0, -s,0,c];
     return [c,-s,0, s,c,0, 0,0,1];
   }
+
+  // Turn a Singmaster move into the rigid layer animation that renders it:
+  // axis ('x'|'y'|'z'), layer coordinate (+1 / -1) and the signed target angle
+  // (quarter turn: -90deg for U/R/F, +90deg for D/L/B, double = 180deg).
+  // At angle === target the animated transform is EXACTLY CubeModel.applyMove.
+  function animationForMove(move) {
+    var p = CM.parseMove(move);
+    if (!p) return null;
+    var base = (p.face === 'U' || p.face === 'R' || p.face === 'F') ? -Math.PI / 2 : Math.PI / 2;
+    var target = p.amount === 1 ? base : (p.amount === 3 ? -base : base * 2);
+    var def = CM.moveDefs[p.face];
+    return { move: p.name, face: p.face, axis: def.axis, layer: def.layer, target: target };
+  }
+
+  // Pure per-cubie render state for a (possibly in-flight) layer animation.
+  // Only cubies whose coordinate along the animation axis equals the layer
+  // are rotated by axisRotation(axis, angle); everything else is untouched.
+  function animatedCubies(cube, anim) {
+    var cubies = cube.getCubies();
+    var out = new Array(cubies.length);
+    if (!anim) {
+      for (var i = 0; i < cubies.length; i++) out[i] = { pos: cubies[i].pos, rot: cubies[i].rot };
+      return out;
+    }
+    var axisIndex = anim.axis === 'x' ? 0 : (anim.axis === 'y' ? 1 : 2);
+    var mat = axisRotation(anim.axis, anim.angle);
+    for (var j = 0; j < cubies.length; j++) {
+      var cu = cubies[j];
+      if (cu.pos[axisIndex] === anim.layer) {
+        out[j] = { pos: CM.mulVec(mat, cu.pos), rot: CM.mul3(mat, cu.rot) };
+      } else {
+        out[j] = { pos: cu.pos, rot: cu.rot };
+      }
+    }
+    return out;
+  }
   function viewNormal(n, view) {
     var cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
     var x1 = n[0]*cy + n[2]*sy;
@@ -190,23 +226,15 @@
     }
 
     var anim = opts.animation || null;
-    var animAxis = anim ? anim.axis : null;
-    var animLayer = anim ? anim.layer : 0;
-    var animMat = anim ? axisRotation(anim.axis, anim.angle) : null;
-    var axisIndex = animAxis === 'x' ? 0 : (animAxis === 'y' ? 1 : 2);
     var half = 0.455;
     var faces = [];
     var cubies = cube.getCubies();
+    var animStates = animatedCubies(cube, anim);
 
     for (var ci = 0; ci < cubies.length; ci++) {
       var cu = cubies[ci];
-      var pos = cu.pos.slice();
-      var rot = cu.rot.slice();
-      var moving = !!(anim && pos[axisIndex] === animLayer);
-      if (moving) {
-        pos = CM.mulVec(animMat, pos);
-        rot = CM.mul3(animMat, rot);
-      }
+      var pos = animStates[ci].pos;
+      var rot = animStates[ci].rot;
       for (var sj = 0; sj < cu.stickers.length; sj++) {
         var st = cu.stickers[sj];
         var n = CM.mulVec(rot, st.local);
@@ -415,6 +443,9 @@
   CubeRenderer.logoText = LOGO_TEXT;
   CubeRenderer.viewNormal = viewNormal;
   CubeRenderer.isLogoFacelet = isLogoFacelet;
+  CubeRenderer.animationForMove = animationForMove;
+  CubeRenderer.animatedCubies = animatedCubies;
+  CubeRenderer.axisRotation = axisRotation;
   root.CubeRenderer = CubeRenderer;
   /* NODE_ONLY_START */
   if (typeof module !== 'undefined') module.exports = { CubeRenderer: CubeRenderer };

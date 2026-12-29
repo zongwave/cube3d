@@ -3,6 +3,7 @@
 var fs = require('fs');
 var path = require('path');
 var CM = require('../src/model.js').CubeModel;
+var LV = require('./ll_verify.js');
 
 var NN = { U: [0,1,0], D: [0,-1,0], R: [1,0,0], L: [-1,0,0], F: [0,0,1], B: [0,0,-1] };
 var C_POS = [[1,1,1], [-1,1,1], [-1,1,-1], [1,1,-1]];
@@ -155,15 +156,27 @@ function simplifyMoves(list){
   }
   return out;
 }
+// An LL algorithm must leave every F2L / cross piece and every centre exactly
+// where it was: same identity, same position vector, identity orientation.
+// (Checking only the rotation matrix is not enough: a piece could have been
+// permuted to another slot while keeping an identity matrix.)
 function isLLOnly(moves){
   var c=new CM();
   c.applySequence(moves);
   var arr=c.getCubies();
   for(var i=0;i<arr.length;i++){
     var cu=arr[i];
-    if(cu.pos[1]===1 || cu.type==='center') continue;
-    var r=cu.rot;
-    if(!(r[0]===1&&r[1]===0&&r[2]===0&&r[3]===0&&r[4]===1&&r[5]===0&&r[6]===0&&r[7]===0&&r[8]===1)) return false;
+    if(cu.type!=='center' && cu.pos[1]===1) continue;   // U-layer pieces are free
+    var home=LV.homePosOf(cu);
+    if(!(cu.pos[0]===home[0] && cu.pos[1]===home[1] && cu.pos[2]===home[2])) return false;
+    if(cu.type==='center'){
+      // centres may spin about their own axis (U turns do that); only the
+      // outward sticker direction matters.
+      var n=CM.mulVec(cu.rot, cu.stickers[0].local);
+      if(!(n[0]===home[0] && n[1]===home[1] && n[2]===home[2])) return false;
+      continue;
+    }
+    if(!LV.rotIsIdentity(cu.rot)) return false;
   }
   return true;
 }
@@ -478,39 +491,43 @@ console.log('pll dijkstra '+((Date.now()-t0)/1000).toFixed(1)+'s');
 
 // ---------------- verify + emit ----------------
 function verifyOri(k,moves){ var c=oriCubes[k].clone(); c.applySequence(moves); return c.isSolved()||oriKey(c)==='11110000'; }
-function verifyOriStrict(k,moves){ var c=oriCubes[k].clone(); c.applySequence(moves); return oriKey(c)==='11110000'; }
-function verifyPll(k,moves){ var c=pllCubes[k].clone(); c.applySequence(moves); return pllKey(c)==='01230123' && oriKey(c)==='11110000'; }
+// Strict: target key reached AND every non-U piece (identity/position/rotation)
+// plus every centre is byte-identical before and after the algorithm.
+function verifyOriStrict(k,moves){
+  var c=oriCubes[k].clone();
+  var before=LV.snapshotNonLL(c);
+  c.applySequence(moves);
+  if(oriKey(c)!=='11110000') return false;
+  return LV.diffNonLL(before,c).ok;
+}
+function verifyPll(k,moves){
+  var c=pllCubes[k].clone();
+  var before=LV.snapshotNonLL(c);
+  c.applySequence(moves);
+  if(pllKey(c)!=='01230123' || oriKey(c)!=='11110000') return false;
+  return LV.diffNonLL(before,c).ok;
+}
 
+// Deterministic independence sample (no Math.random): 8 parity-legal
+// (corner perm, edge perm) pairs.  Failure is fatal (see below).
+var ORI_INDEP_PAIRS = LV.deterministicPermPairs(0x5EED1234, 8);
 function checkOriIndependence(k,moves){
-  var ek=k.slice(0,4), ck=k.slice(4);
-  for(var t=0;t<8;t++){
-    var cp=[0,1,2,3].sort(function(){ return Math.random()-0.5; }).join('');
-    var ep=[0,1,2,3];
-    for(var i=0;i<4;i++) ep[i]=i;
-    ep.sort(function(){ return Math.random()-0.5; });
-    var par=function(p){ var inv=0; for(var a=0;a<4;a++) for(var b=a+1;b<4;b++) if(p[a]>p[b]) inv++; return inv%2; };
-    if(par(cp)!=par(ep)){ var t2=ep[0]; ep[0]=ep[1]; ep[1]=t2; }
-    var c=new CM();
-    for(var i2=0;i2<4;i2++) placeCorner(c,C_SETS[Number(cp[i2])],i2,ck[i2]);
-    for(var j=0;j<4;j++) placeEdge(c,E_SETS[ep[j]],j,(ek[j]==='1')?0:1);
-    c.applySequence(moves);
-    if(oriKey(c)!=='11110000') return false;
-  }
-  return true;
+  return LV.checkOriIndependence(k,moves,ORI_INDEP_PAIRS);
 }
 
 var oll={}, pll={}, ollLens=[], pllLens=[], bad=[], indep=[];
 ORI_ALL.forEach(function(k){
   if(k==='11110000') return;
-  if(oriRes.dist[k]===Infinity) return;
+  if(oriRes.dist[k]===Infinity) return;        // illegal orientation encoding: not a cube state
   var mv=pathMoves(oriRes,k);
   if(!mv.length||!verifyOriStrict(k,mv)){ bad.push(k); return; }
-  if(!checkOriIndependence(k,mv)) indep.push(k);
+  var ind=checkOriIndependence(k,mv);
+  if(!ind.ok){ indep.push(k+' ('+ind.reason+')'); return; }
   oll[k]=mv; ollLens.push(mv.length);
 });
 PLL_ALL.forEach(function(k){
   if(k==='01230123') return;
-  if(pllRes.dist[k]===Infinity) return;
+  if(pllRes.dist[k]===Infinity){ bad.push('P'+k); return; }
   var mv=pathMoves(pllRes,k);
   if(!mv.length||!verifyPll(k,mv)){ bad.push('P'+k); return; }
   pll[k]=mv; pllLens.push(mv.length);
@@ -518,7 +535,26 @@ PLL_ALL.forEach(function(k){
 function avg(a){ return a.length? a.reduce(function(x,y){return x+y;},0)/a.length : 0; }
 console.log('OLL: '+Object.keys(oll).length+' reachable-total, avg='+avg(ollLens).toFixed(2)+' max='+(ollLens.length?Math.max.apply(null,ollLens):0)+' bad='+bad.length+' indepFail='+indep.length);
 console.log('PLL: '+Object.keys(pll).length+'/'+(PLL_ALL.length-1)+', avg='+avg(pllLens).toFixed(2)+' max='+(pllLens.length?Math.max.apply(null,pllLens):0)+' miss='+(PLL_ALL.length-1-Object.keys(pll).length));
-if(indep.length) console.log('  indep fail: '+indep.slice(0,6).join(' '));
+
+// ---- fail-fast: never emit a table that is not strictly verified ----
+if(bad.length) throw new Error('LL table generation failed: '+bad.length+' entries failed strict verification: '+bad.slice(0,10).join(' '));
+if(indep.length) throw new Error('OLL orientation-independence failed (algorithms do not solve orientation for every LL permutation): '+indep.slice(0,5).join('; '));
+if(Object.keys(oll).length!==215) throw new Error('OLL table incomplete: '+Object.keys(oll).length+'/215');
+if(Object.keys(pll).length!==287) throw new Error('PLL table incomplete: '+Object.keys(pll).length+'/287');
+// Second pass over the exact emitted algorithms: F2L cubie identity/position/
+// orientation preserved, plus the OLL permutation-independence property.
+Object.keys(oll).forEach(function(k){
+  if(!verifyOriStrict(k,oll[k])) throw new Error('emitted OLL alg fails strict F2L check: '+k);
+  var ind=checkOriIndependence(k,oll[k]);
+  if(!ind.ok) throw new Error('emitted OLL alg fails orientation independence: '+k+' ('+ind.reason+')');
+});
+Object.keys(pll).forEach(function(k){
+  if(!verifyPll(k,pll[k])) throw new Error('emitted PLL alg fails strict F2L check: '+k);
+});
+console.log('strict verification passed: OLL '+Object.keys(oll).length+'/'+Object.keys(oll).length+
+  ', PLL '+Object.keys(pll).length+'/'+Object.keys(pll).length+
+  ' (12 non-U pieces + 6 centres unchanged; OLL orientation-independent on '+
+  ORI_INDEP_PAIRS.length+' deterministic permutations)');
 
 // canonical artifact (readable diff) + direct injection into the solver
 fs.writeFileSync(path.join(__dirname, '_ll_tables.json'), JSON.stringify({ oll: oll, pll: pll }, null, 0) + '\n');

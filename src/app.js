@@ -127,14 +127,12 @@
 
   CubeApp.prototype.startMove = function (move, options) {
     options = options || {};
+    var anim = RENDER.animationForMove(move);
+    if (!anim) return false;
     var p = CM.parseMove(move);
-    if (!p) return false;
-    var base = (p.face === 'U' || p.face === 'R' || p.face === 'F') ? -Math.PI/2 : Math.PI/2;
-    var target = p.amount === 1 ? base : (p.amount === 3 ? -base : base * 2);
-    var def = CM.moveDefs[p.face];
     this.animation = {
-      move:p.name, p:p, axis:def.axis, layer:def.layer,
-      target:target, angle:0, start:performance.now(),
+      move:anim.move, p:p, axis:anim.axis, layer:anim.layer,
+      target:anim.target, angle:0, start:performance.now(),
       duration: options.duration == null ? 140 : options.duration,
       options: options
     };

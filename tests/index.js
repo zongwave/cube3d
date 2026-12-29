@@ -4,5 +4,8 @@
 require('./model.test.js');
 require('./solver.test.js');
 require('./cfop.test.js');
+require('./ll_tables.test.js');
+require('./cfop_fastmove.test.js');
+require('./animation.test.js');
 require('./scramble.test.js');
 require('./render.test.js');
