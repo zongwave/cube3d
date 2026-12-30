@@ -285,6 +285,15 @@ CSS += r"""
 }
 .cam-cell.uncertain { border: 2px dashed var(--danger); color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.8); }
 .cam-cell.centre { box-shadow: inset 0 0 0 2px rgba(255,255,255,0.55); }
+.cam-cell.fixed { cursor: default; }
+.camera-scheme { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin: 8px 0 2px; font-size: 11px; color: #d7e5fb; }
+.camera-scheme label { display: inline-flex; align-items: center; gap: 4px; }
+.camera-scheme select { background: #0d1522; color: #e8f0ff; border: 1px solid rgba(120,160,210,0.35); border-radius: 7px; padding: 3px 6px; font-family: inherit; font-size: 11px; }
+.camera-scheme-info { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: center; font-size: 10.5px; color: var(--muted); }
+.scheme-head { color: #d7e5fb; }
+.scheme-item { display: inline-flex; align-items: center; gap: 4px; }
+.scheme-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(0,0,0,0.4); }
+.scheme-pending { color: #ffd27a; flex-basis: 100%; text-align: center; }
 .cam-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; justify-content: center; }
 .cam-warn, .cam-err { font-size: 11px; line-height: 1.55; margin-top: 8px; }
 .cam-warn { color: #ffd27a; }
@@ -465,6 +474,26 @@ HTML = r"""<!DOCTYPE html>
         <video id="cameraVideo" autoplay playsinline muted></video>
         <div class="camera-guide-box" id="cameraGuideBox"><span>把魔方的一个面放进取景框</span></div>
       </div>
+      <div class="camera-scheme" id="cameraScheme">
+        <label>Front（前）<select id="cameraSchemeFront">
+          <option value="U">U 白</option>
+          <option value="D">D 黄</option>
+          <option value="F" selected>F 绿</option>
+          <option value="B">B 蓝</option>
+          <option value="L">L 橙</option>
+          <option value="R">R 红</option>
+        </select></label>
+        <label>Up（上）<select id="cameraSchemeUp">
+          <option value="U" selected>U 白</option>
+          <option value="D">D 黄</option>
+          <option value="F">F 绿</option>
+          <option value="B">B 蓝</option>
+          <option value="L">L 橙</option>
+          <option value="R">R 红</option>
+        </select></label>
+        <button id="btnCameraSchemeApply" class="btn mini" type="button">应用方案</button>
+        <div class="camera-scheme-info" id="cameraSchemeInfo"></div>
+      </div>
       <div class="camera-guide" id="cameraGuide"></div>
       <div class="camera-faces" id="cameraFaces"></div>
       <div class="cam-actions">
@@ -488,7 +517,7 @@ HTML = r"""<!DOCTYPE html>
         </div>
         <div id="cameraUploadList" class="cam-upload-list"></div>
       </div>
-      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传照片不再依赖选图顺序：每张照片会按<b>中心块颜色自动识别面身份</b>并进入「待确认的上传照片」列表，显示照片预览（旋转会同步旋转缩略图）、识别出的面与 3×3 预览；可点「旋转 90°」校正拍摄方向、点 U/D/F/B/L/R 改选面身份（中心块与所选面不一致会标出警告），核对后点「采用此照片」或「全部采用」写入对应面。采用时会按当前最新 U 面白平衡对原始帧重新完整扫描；采用 U 面得到白平衡后会重算待采用照片并同步已采用的上传面；「全部采用」会跳过重复面或已采集面并提示原因，单张替换已采集面需再点一次确认，避免静默覆盖（采用后同样走三态判定 / 确认本面无误 / 合法性校验流程）。「确认本面无误」仅表示你已人工逐格核对，不会提高算法置信度。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
+      <p class="camera-help">扫描前可在「配色方案」选择 <b>Front（前）</b> 与 <b>Up（上）</b> 中心颜色（默认 Front=F 绿 / Up=U 白，即 WCA 白上绿前；两者必须不同且相邻，采用内置标准配色 U-D / F-B / L-R 右手系推导其余四个中心），点「应用方案」后上方显示六面槽位↔中心色映射；六面网格的中心格由方案自动填充并固定，不参与识别置信度、不确定标记与手动改色（上传照片预览仍按视觉中心识别并保留中心不一致告警）。按 <b>上 U 白 → 下 D 黄 → 前 F 绿 → 后 B 蓝 → 左 L 橙 → 右 R 红</b> 槽位顺序依次展示魔方：上/下槽位（U/D 面）让 Front 中心色朝上，四个侧槽位让 Up 中心色朝上（默认即 U/D 面绿色朝上、F/B/L/R 面白色朝上）。更换 Front/Up 时若已有扫描数据会先提示、再次确认后才清空旧数据并应用，不会静默重映射。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传照片不再依赖选图顺序：每张照片会按<b>中心块颜色自动识别面身份</b>并进入「待确认的上传照片」列表，显示照片预览（旋转会同步旋转缩略图）、识别出的面与 3×3 预览；可点「旋转 90°」校正拍摄方向、点 U/D/F/B/L/R 改选面身份（中心块与所选面不一致会标出警告），核对后点「采用此照片」或「全部采用」写入对应面。采用时会按当前最新 U 面白平衡对原始帧重新完整扫描；采用 U 面得到白平衡后会重算待采用照片并同步已采用的上传面；「全部采用」会跳过重复面或已采集面并提示原因，单张替换已采集面需再点一次确认，避免静默覆盖（采用后同样走三态判定 / 确认本面无误 / 合法性校验流程）。「确认本面无误」仅表示你已人工逐格核对，不会提高算法置信度。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
     </div>
   </div>
 </div>

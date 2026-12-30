@@ -13,8 +13,10 @@
 //     than the single HTML file and no console errors / exceptions;
 //   * the 3D canvas renders; the camera modal opens without a camera device
 //     and shows the explicit fallback hint + upload / demo entry points;
-//   * the built-in synthetic demo scans six faces, assembles the cube and the
-//     CFOP teaching demo solves it end to end;
+//   * Issue #5 Front/Up scheme controls apply a non-default orientation and
+//     render the derived mapping, colour swatches and a fixed centre cell;
+//   * the built-in synthetic demo (under that scheme) scans six faces,
+//     assembles the cube and the CFOP teaching demo solves it end to end;
 //   * ?scramble= / invalid ?scramble= URL parameters work and a reload recovers;
 //   * with Chrome's fake media device: getUserMedia opens a real MediaStream,
 //     the video gets frames, capture / switch camera / close work and the
@@ -213,7 +215,26 @@ async function main() {
       check('camera modal opens without a device and keeps fallbacks', camState.open && camState.uploadBtn && camState.demoBtn && camState.shotDisabled, camState.status);
       check('no-camera message mentions fallback', /上传|模拟样例|未检测到摄像头|无法打开摄像头|HTTPS/.test(camState.status), camState.status.slice(0, 80));
 
-      // Built-in synthetic demo -> six faces -> assemble -> solve
+      // Issue #5: Front/Up scheme controls in the real DOM -> derived mapping,
+      // colour swatches and a fixed centre cell rendered before any scan.
+      const schemeUI = await b.evaluate(`(() => {
+        document.getElementById('cameraSchemeFront').value = 'R';
+        document.getElementById('cameraSchemeUp').value = 'U';
+        document.getElementById('btnCameraSchemeApply').click();
+        const info = document.getElementById('cameraSchemeInfo').textContent;
+        const grid = document.getElementById('cameraGrid').innerHTML;
+        const st = cubeApp.cameraSchemeState();
+        return { front: st.front, up: st.up, centers: st.centers, order: st.order, info: info,
+          fixedCentre: /class="cam-cell centre fixed"[^>]*data-cam-cell="4"/.test(grid),
+          schemeHtml: document.getElementById('cameraSchemeInfo').innerHTML };
+      })()`);
+      check('Front/Up scheme applies: derived mapping + swatches + fixed centre rendered',
+        schemeUI.front === 'R' && schemeUI.up === 'U' && schemeUI.centers.F === 'R' && schemeUI.centers.R === 'B' &&
+        /前 F/.test(schemeUI.info) && /R 红/.test(schemeUI.info) && /scheme-swatch/.test(schemeUI.schemeHtml) && schemeUI.fixedCentre,
+        JSON.stringify(schemeUI.centers) + ' | ' + schemeUI.info.slice(0, 70));
+
+      // Built-in synthetic demo -> six faces -> assemble -> solve (under the
+      // non-default Front=red/Up=white scheme applied above)
       await b.evaluate('document.getElementById("btnCameraDemo").click()');
       const demo = await b.evaluate(`(() => { const f = cubeApp.camera.faces; return Object.keys(f).map(k => k + ':' + (f[k] && f[k].ok)).join(','); })()`);
       check('built-in demo scans six faces ok', demo.split(',').every((x) => x.endsWith(':true')), demo);

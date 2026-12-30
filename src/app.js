@@ -63,6 +63,7 @@
       open: false, stream: null, facing: 'environment', activeFace: 'U',
       faces: { U: null, D: null, F: null, B: null, L: null, R: null },
       uploads: [], _uploadSeq: 0,
+      scheme: { front: 'F', up: 'U' }, schemeConfirm: null,
       whiteBalance: null, status: '', errors: [], source: null
     };
     this._lessonSeq = 0;
@@ -78,7 +79,8 @@
       'btnCamera','cameraModal','btnCameraClose','cameraStatus','cameraVideo','cameraGuide',
       'cameraFaces','cameraGrid','cameraWarnings','cameraErrors','btnCameraShot','btnCameraRetake','cameraGuideBox',
       'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','btnCameraConfirm','cameraFile',
-      'cameraUploads','cameraUploadList','btnCameraAcceptAll'];
+      'cameraUploads','cameraUploadList','btnCameraAcceptAll',
+      'cameraSchemeFront','cameraSchemeUp','btnCameraSchemeApply','cameraSchemeInfo'];
     for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
     this.bind();
     if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
@@ -125,6 +127,7 @@
     on('btnCameraDemo', function () { this.loadCameraDemo(); });
     on('btnCameraConfirm', function () { this.confirmCameraFace(); });
     on('btnCameraAcceptAll', function () { this.acceptAllUploads(); });
+    on('btnCameraSchemeApply', function () { this.applyCameraSchemeFromUI(); });
     if (this.el.cameraUploadList) this.el.cameraUploadList.addEventListener('click', function (ev) {
       self.onUploadListClick(ev);
     });
@@ -1247,6 +1250,129 @@
     this.startCameraStream();
   };
 
+  // ---------------------------------------------------------------------
+  // Front/Up centre-colour scheme (Issue #5).  cam.scheme = {front, up} is
+  // the confirmed orientation of the physical cube: Front (green by default)
+  // and Up (white by default) are colour tokens; the other four viewer-slot
+  // centres are derived from the built-in standard WCA colour scheme
+  // (opposite pairs U-D / F-B / L-R, right-handed).  Viewer slots are always
+  // U, D, F, B, L, R (positions relative to the user); each slot's face
+  // identity (centre-colour token) and guide-up direction follow the scheme.
+  // ---------------------------------------------------------------------
+  var CAMERA_SLOT_ZH = { U: '上', D: '下', F: '前', B: '后', L: '左', R: '右' };
+
+  CubeApp.prototype.cameraSchemeState = function () {
+    var s = (this.camera && this.camera.scheme) || {};
+    var colors = (CAMERA && CAMERA.COLORS) ? CAMERA.COLORS : CAMERA_FACES;
+    var front = colors.indexOf(s.front) >= 0 ? s.front : 'F';
+    var up = colors.indexOf(s.up) >= 0 ? s.up : 'U';
+    if (CAMERA && CAMERA.isAdjacentCenters && !CAMERA.isAdjacentCenters(front, up)) { front = 'F'; up = 'U'; }
+    var centers = (CAMERA && CAMERA.schemeCenterTokens) ? CAMERA.schemeCenterTokens(front, up) : null;
+    if (!centers) centers = { U: 'U', D: 'D', F: 'F', B: 'B', L: 'L', R: 'R' };
+    var order = [centers.U, centers.D, centers.F, centers.B, centers.L, centers.R];
+    return { front: front, up: up, centers: centers, order: order };
+  };
+
+  CubeApp.prototype.cameraGuideUp = function (face) {
+    var st = this.cameraSchemeState();
+    if (CAMERA && CAMERA.schemeGuideUp) return CAMERA.schemeGuideUp(face, st.front, st.up);
+    return (CAMERA && CAMERA.GUIDE_UP && CAMERA.GUIDE_UP[face]) || 'U';
+  };
+
+  CubeApp.prototype.cameraGuideText = function (face) {
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    if (!CAMERA || !CAMERA.GUIDE_TEXT) return '';
+    if (!CAMERA.schemeGuideUp) return CAMERA.GUIDE_TEXT[face] || '';
+    var st = this.cameraSchemeState();
+    var upTok = CAMERA.schemeGuideUp(face, st.front, st.up);
+    return (zh[face] || face) + '色面朝向摄像头，' + (zh[upTok] || upTok) + '色（' + upTok + '）朝上';
+  };
+
+  CubeApp.prototype.cameraSlotOfToken = function (token) {
+    var st = this.cameraSchemeState();
+    for (var i = 0; i < CAMERA_FACES.length; i++) {
+      if (st.centers[CAMERA_FACES[i]] === token) return CAMERA_FACES[i];
+    }
+    return token;
+  };
+
+  CubeApp.prototype.cameraHasScanData = function () {
+    var cam = this.camera;
+    if (!cam) return false;
+    if (cam.uploads && cam.uploads.length) return true;
+    if (cam.whiteBalance) return true;
+    if (cam.faces) {
+      for (var i = 0; i < CAMERA_FACES.length; i++) if (cam.faces[CAMERA_FACES[i]]) return true;
+    }
+    return false;
+  };
+
+  // Apply a Front/Up colour scheme.  Front and Up must be different and
+  // adjacent centres (never opposite).  If scan data already exists the first
+  // call only warns (schemeConfirm) - a second call with the same pair
+  // explicitly resets the stale faces/uploads/white balance before applying,
+  // so old data is never silently remapped to a different orientation.
+  CubeApp.prototype.setCameraScheme = function (front, up, opts) {
+    var cam = this.camera;
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    opts = opts || {};
+    front = front ? String(front).toUpperCase() : front;
+    up = up ? String(up).toUpperCase() : up;
+    if (!CAMERA || !CAMERA.isAdjacentCenters || !CAMERA.isAdjacentCenters(front, up)) {
+      cam.schemeConfirm = null;
+      cam.errors = ['配色方案无效：Front（前）与 Up（上）必须是不同且相邻的中心颜色（不能互为相对面，如 U/D、F/B、L/R）；当前为 Front=' + front + ' / Up=' + up + '。'];
+      this.cameraSetStatus('配色方案无效：Front 与 Up 必须是不同且相邻的中心颜色，请重新选择。');
+      this.renderCameraUI();
+      return false;
+    }
+    var cur = this.cameraSchemeState();
+    if (cur.front === front && cur.up === up && !opts.force) {
+      cam.scheme = { front: front, up: up };
+      cam.schemeConfirm = null;
+      cam.errors = [];
+      this.cameraSetStatus('配色方案未变化：Front=' + front + '（' + (zh[front] || '') + '）、Up=' + up + '（' + (zh[up] || '') + '）。');
+      this.renderCameraUI();
+      return true;
+    }
+    var hasData = this.cameraHasScanData();
+    var pending = cam.schemeConfirm;
+    if (hasData && !opts.force && !(pending && pending.front === front && pending.up === up)) {
+      cam.schemeConfirm = { front: front, up: up };
+      cam.errors = ['已有扫描数据：切换配色方案（Front=' + front + ' / Up=' + up + '）会改变六面身份映射并清空已采集的六面结果与待确认照片。若确认重置并应用，请再次点击「应用方案」；或先点「清空」再切换。'];
+      this.cameraSetStatus('已有扫描数据：再次点击「应用方案」将清空已采集结果并切换到 Front=' + front + ' / Up=' + up + '，不会静默重映射旧数据。');
+      this.renderCameraUI();
+      return false;
+    }
+    cam.scheme = { front: front, up: up };
+    cam.schemeConfirm = null;
+    cam.errors = [];
+    if (hasData) {
+      cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+      cam.uploads = [];
+      cam.whiteBalance = null;
+    }
+    var st = this.cameraSchemeState();
+    cam.activeFace = st.centers.U;
+    var planText = [];
+    for (var i = 0; i < CAMERA_FACES.length; i++) {
+      var slot = CAMERA_FACES[i];
+      planText.push((CAMERA_SLOT_ZH[slot] || slot) + ' ' + slot + '=' + st.centers[slot] + '（' + (zh[st.centers[slot]] || '') + '）');
+    }
+    this.cameraSetStatus('配色方案已应用（标准配色，Front=' + front + ' ' + (zh[front] || '') + '，Up=' + up + ' ' + (zh[up] || '') + '）：' +
+      planText.join('、') + (hasData ? '。已重置此前采集的六面数据与待确认照片。' : '。六面中心格将由该方案自动填充并固定。'));
+    this.renderCameraUI();
+    return true;
+  };
+
+  CubeApp.prototype.applyCameraSchemeFromUI = function () {
+    var st = this.cameraSchemeState();
+    var fEl = this.el && this.el.cameraSchemeFront;
+    var uEl = this.el && this.el.cameraSchemeUp;
+    var front = (fEl && fEl.value) ? String(fEl.value).toUpperCase() : st.front;
+    var up = (uEl && uEl.value) ? String(uEl.value).toUpperCase() : st.up;
+    return this.setCameraScheme(front, up);
+  };
+
   CubeApp.prototype.selectCameraFace = function (face) {
     if (CAMERA_FACES.indexOf(face) < 0) return;
     this.camera.activeFace = face;
@@ -1256,9 +1382,10 @@
 
   CubeApp.prototype.cameraNextFace = function (afterFace) {
     var cam = this.camera;
-    var start = CAMERA_FACES.indexOf(afterFace);
-    for (var k = 1; k <= CAMERA_FACES.length; k++) {
-      var f = CAMERA_FACES[(start + k) % CAMERA_FACES.length];
+    var order = this.cameraSchemeState().order;
+    var start = order.indexOf(afterFace);
+    for (var k = 1; k <= order.length; k++) {
+      var f = order[(start + k) % order.length];
       if (f !== afterFace && !cam.faces[f]) return f;
     }
     return null;
@@ -1305,8 +1432,9 @@
     cam.uploads = [];
     cam.whiteBalance = null;
     cam.errors = [];
-    cam.activeFace = 'U';
-    this.cameraSetStatus('已清空六面识别结果与待确认照片，请重新采集。');
+    cam.schemeConfirm = null;
+    cam.activeFace = this.cameraSchemeState().centers.U;
+    this.cameraSetStatus('已清空六面识别结果与待确认照片，请重新采集（当前配色方案保持不变）。');
     this.renderCameraUI();
   };
 
@@ -1325,6 +1453,9 @@
       warnings: (res.warnings || []).slice(),
       confidences: (res.confidences || []).slice(),
       uncertain: (res.uncertain || []).slice(),
+      centerFixed: !!res.centerFixed,
+      visualCenter: res.visualCenter || null,
+      centerMismatch: !!res.centerMismatch,
       source: source || 'camera'
     };
   };
@@ -1366,7 +1497,7 @@
       if (next) {
         cam.activeFace = next;
         this.cameraSetStatus(face + ' 面已采集 ✓（' + (zh[face] || '') + '）。请继续拍摄 ' + next + ' 面：' +
-          ((CAMERA && CAMERA.GUIDE_TEXT && CAMERA.GUIDE_TEXT[next]) || ''));
+          this.cameraGuideText(next));
       } else {
         this.cameraSetStatus('六面已采集完成 ✓：请点击「校验并载入 3D」检查合法性并载入魔方。');
       }
@@ -1378,9 +1509,11 @@
     if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法识别画面。'); return false; }
     opts = opts || {};
     var cam = this.camera;
+    var guideUp = this.cameraGuideUp(face);
     var scanOpts = {
       face: face,
-      upFace: CAMERA.GUIDE_UP[face],
+      upFace: guideUp,
+      knownCenter: face,
       whiteBalance: cam.whiteBalance || null
     };
     if (opts.detect) scanOpts.fallbackRect = CAMERA.defaultGuideRect(w, h);
@@ -1393,6 +1526,26 @@
       return false;
     }
     var entry = this.cameraEntryFromScan(res, source || 'camera');
+    // Issue #5: the scheme centre is fixed and never depends on visual
+    // classification.  A clearly readable, different physical centre is
+    // still a strong signal that the wrong face is on camera, so flag it
+    // (fail, not auto-accepted) instead of stamping the scheme centre over a
+    // wrong face.  An unreadable / low-confidence centre is fine - the fixed
+    // scheme centre recovers it.
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    var vc = res.visualCenter || null;
+    var vcf = res.visualCenterConfidence || 0;
+    var confMin = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+    if (entry.centerFixed && vc && vc !== face && vcf >= confMin && !res.visualCenterUncertain) {
+      entry.centerOk = false;
+      entry.centerMismatch = true;
+      entry.visualCenter = vc;
+      entry.ok = false;
+      entry.status = 'fail';
+      entry.needsConfirm = false;
+      entry.warnings = ['中心块视觉识别为 ' + vc + '（' + (zh[vc] || '') + '），与配色方案指定的 ' +
+        face + ' 面（' + (zh[face] || '') + '）不符：请确认展示的面或调整 Front/Up 配色方案（中心格仍按方案固定）'].concat(entry.warnings || []);
+    }
     this.cameraStoreFace(face, entry, res.whiteBalance);
     return true;
   };
@@ -1405,13 +1558,23 @@
     var f = cam.activeFace;
     var e = cam.faces[f];
     var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+    // Issue #5: a centre cell fixed by the Front/Up scheme is not an ordinary
+    // sticker: it cannot be cycled/recoloured from the grid (and clicking it
+    // before any scan does not create a blank grid).
+    if (idx === 4 && (!e || e.centerFixed !== false)) {
+      var zhc = CAMERA.COLOR_ZH || {};
+      this.cameraSetStatus(f + ' 面的中心格由配色方案固定为 ' + f + '（' + (zhc[f] || '') +
+        '），不参与普通贴纸改色；如需更换中心颜色请更改 Front/Up 配色方案。');
+      return false;
+    }
     if (!e) {
       var blank = [null, null, null, null, f, null, null, null, null];
       e = cam.faces[f] = {
         colors: blank.slice(), photoColors: blank.slice(), ok: false, status: 'fail',
         needsConfirm: false, lowConfidence: [], centerOk: true,
         blurred: false, warnings: [], confidences: [0, 0, 0, 0, 1, 0, 0, 0, 0],
-        uncertain: [true, true, true, true, false, true, true, true, true], source: 'manual'
+        uncertain: [true, true, true, true, false, true, true, true, true],
+        centerFixed: true, source: 'manual'
       };
     }
     if (!e.photoColors) e.photoColors = e.colors.slice();
@@ -1422,7 +1585,7 @@
     var next = CAMERA.cycleColor(e.photoColors[idx]);
     e.userEdited = true;
     e.photoColors[idx] = next;
-    var map = CAMERA.photoToModelIndex(f, CAMERA.GUIDE_UP[f]);
+    var map = CAMERA.photoToModelIndex(f, this.cameraGuideUp(f));
     var mi = map[idx];
     e.colors[mi] = next;
     // A manual edit is an explicit user confirmation of this cell.
@@ -1433,6 +1596,13 @@
     for (var k = 0; k < 9; k++) {
       if (!e.colors[k]) complete = false;
       if (!e.confidences[k] || e.confidences[k] < CONF) allConf = false;
+    }
+    // A fixed scheme centre is always the face token; upload / visual-centre
+    // grids keep checking the actual centre colour.
+    if (e.centerFixed === true) {
+      e.colors[4] = f;
+      e.confidences[4] = 1;
+      e.uncertain[4] = false;
     }
     e.centerOk = e.colors[4] === f;
     e.ok = complete && e.centerOk && !e.blurred && allConf;
@@ -1542,7 +1712,7 @@
     if (face) {
       res = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
         face: face,
-        upFace: CAMERA.GUIDE_UP[face],
+        upFace: this.cameraGuideUp(face),
         fallbackRect: rect,
         whiteBalance: wb,
         autoCalibrate: true
@@ -1596,7 +1766,14 @@
     var res = scan.res;
     item.detectedFace = auto.face || null;
     item.centerColor = auto.centerColor || null;
-    if (!item.face && item.detectedFace) item.face = item.detectedFace;
+    var assignedNow = false;
+    if (!item.face && item.detectedFace) { item.face = item.detectedFace; assignedNow = true; }
+    if (assignedNow) {
+      // Re-scan with the fixed face identity so the preview mapping uses the
+      // current Front/Up scheme guide-up (not only the default WCA guide).
+      var rescan = this.scanUploadPhoto(item.frame, item.rotation, item.face, cam.whiteBalance);
+      if (rescan && rescan.res) res = rescan.res;
+    }
     item.result = {
       colors: res.colors.slice(),
       photoColors: res.photoColors.slice(),
@@ -1609,6 +1786,7 @@
       warnings: (res.warnings || []).slice(),
       confidences: (res.confidences || []).slice(),
       uncertain: (res.uncertain || []).slice(),
+      centerFixed: !!res.centerFixed,
       minConfidence: res.minConfidence,
       whiteBalance: (res.whiteBalance && res.whiteBalance.length === 3) ? res.whiteBalance.slice() : null,
       whiteBalanceUsed: (res.whiteBalanceUsed && res.whiteBalanceUsed.length === 3) ? res.whiteBalanceUsed.slice() : null,
@@ -1632,7 +1810,7 @@
     cam.errors = [];
     this.cameraSetStatus('照片' + (item.name ? '「' + item.name + '」' : '') + '已旋转 90°（当前 ' + (item.rotation * 90) + '°）：' +
       (item.face
-        ? '按 ' + item.face + ' 面（' + (zh[item.face] || '') + '）采样，朝向要求：' + ((CAMERA.GUIDE_TEXT && CAMERA.GUIDE_TEXT[item.face]) || '')
+        ? '按 ' + item.face + ' 面（' + (zh[item.face] || '') + '）采样，朝向要求：' + this.cameraGuideText(item.face)
         : '仍无法识别中心块，请手动选择对应的面') + '。');
     this.renderCameraUI();
     return item.rotation;
@@ -1655,7 +1833,7 @@
     if (item.faceMismatch) {
       msg += '：注意中心块识别为 ' + item.detectedFace + '（' + (zh[item.detectedFace] || '') + '），与所选面不一致，请核对或改选';
     } else if (res.status === 'ok') {
-      msg += '：识别通过 ✓（' + ((CAMERA.GUIDE_TEXT && CAMERA.GUIDE_TEXT[face]) || '') + '）';
+      msg += '：识别通过 ✓（' + this.cameraGuideText(face) + '）';
     } else if (res.status === 'review') {
       msg += '：有 ' + ((res.lowConfidence && res.lowConfidence.length) || 1) + ' 格置信度不足，采用后需确认本面';
     } else {
@@ -1833,20 +2011,20 @@
     cam.errors = [];
     cam.source = 'demo';
     var allOk = true;
-    for (var i = 0; i < CAMERA_FACES.length; i++) {
-      var f = CAMERA_FACES[i];
-      var photo = CAMERA.modelToPhotoGrid(f, fl[f], CAMERA.GUIDE_UP[f]);
+    var stDemo = this.cameraSchemeState();
+    for (var i = 0; i < stDemo.order.length; i++) {
+      var f = stDemo.order[i];
+      var guideUp = this.cameraGuideUp(f);
+      var photo = CAMERA.modelToPhotoGrid(f, fl[f], guideUp);
       var fr = CAMERA.syntheticFrame(photo, { seed: 41 + i, light0: 0.78, light1: 1.05, noise: 4 });
-      var res = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, { face: f, rect: fr.rect, whiteBalance: cam.whiteBalance || null });
-      cam.faces[f] = {
-        colors: res.colors.slice(), photoColors: res.photoColors.slice(), ok: !!res.ok,
-        centerOk: !!res.centerOk, blurred: !!res.blurred, warnings: (res.warnings || []).slice(),
-        confidences: (res.confidences || []).slice(), uncertain: (res.uncertain || []).slice(), source: 'demo'
-      };
+      var res = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
+        face: f, upFace: guideUp, rect: fr.rect, knownCenter: f, whiteBalance: cam.whiteBalance || null
+      });
+      cam.faces[f] = this.cameraEntryFromScan(res, 'demo');
       if (f === 'U' && res.whiteBalance && res.whiteBalance.length === 3) cam.whiteBalance = res.whiteBalance.slice();
       if (!res.ok) allOk = false;
     }
-    cam.activeFace = 'U';
+    cam.activeFace = stDemo.centers.U;
     this.cameraSetStatus(allOk
       ? '已载入内置模拟样例（离线合成的六面 3×3 图像，用于无摄像头时体验完整流程）。点击「校验并载入 3D」写入魔方并可直接自动复原。'
       : '内置模拟样例识别存在告警：可点击网格手动改色，或重新载入。');
@@ -1891,7 +2069,7 @@
     if (next) {
       cam.activeFace = next;
       this.cameraSetStatus(f + ' 面已确认 ✓（' + (zh[f] || '') + '）。请继续拍摄 ' + next + ' 面：' +
-        (CAMERA.GUIDE_TEXT[next] || ''));
+        this.cameraGuideText(next));
     } else {
       this.cameraSetStatus('六面已采集并确认 ✓：请点击「校验并载入 3D」检查合法性并载入魔方。');
     }
@@ -1912,6 +2090,23 @@
     }
     if (missing.length) {
       cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
+      this.renderCameraUI();
+      return false;
+    }
+    // Issue #5: the six centres are fixed by the confirmed Front/Up scheme
+    // (derived bijection) and each face entry's centre must agree with its
+    // face identity before the state can be reconstructed.
+    var centerBad = [];
+    for (var csi = 0; csi < CAMERA_FACES.length; csi++) {
+      var csf = CAMERA_FACES[csi];
+      var cse = cam.faces[csf];
+      if (cse && cse.colors && cse.colors.length === 9 && cse.colors[4] !== csf) {
+        centerBad.push(csf + ' 面中心格为 ' + (cse.colors[4] || '空') + '，与配色方案中的面身份 ' + csf + ' 不一致');
+      }
+    }
+    if (centerBad.length) {
+      cam.errors = ['中心格与配色方案不一致：' + centerBad.join('；') + '。请更改 Front/Up 配色方案或重拍/修正对应面。'];
+      this.cameraSetStatus('六面中心格与配色方案不一致：请检查配色方案或重拍对应面。');
       this.renderCameraUI();
       return false;
     }
@@ -1993,21 +2188,40 @@
     if (el.cameraStatus) el.cameraStatus.textContent = cam.status || '';
     var f = cam.activeFace;
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
-    var guide = (CAMERA && CAMERA.GUIDE_TEXT) ? CAMERA.GUIDE_TEXT : {};
+    var stUI = this.cameraSchemeState();
+    if (el.cameraSchemeFront) el.cameraSchemeFront.value = stUI.front;
+    if (el.cameraSchemeUp) el.cameraSchemeUp.value = stUI.up;
+    if (el.cameraSchemeInfo) {
+      var sparts = [];
+      for (var spi = 0; spi < CAMERA_FACES.length; spi++) {
+        var pslot = CAMERA_FACES[spi];
+        var ptok = stUI.centers[pslot];
+        var phex = (CAMERA && CAMERA.COLOR_HEX && CAMERA.COLOR_HEX[ptok]) || '#888';
+        sparts.push('<span class="scheme-item"><b>' + (CAMERA_SLOT_ZH[pslot] || pslot) + ' ' + pslot + '</b>' +
+          '<i class="scheme-swatch" style="background:' + phex + '"></i>' + ptok + ' ' + (zh[ptok] || '') + '</span>');
+      }
+      var spend = cam.schemeConfirm
+        ? '<span class="scheme-pending">待确认重置：Front=' + cam.schemeConfirm.front + ' / Up=' + cam.schemeConfirm.up + '（再次点「应用方案」清空旧数据并应用）</span>'
+        : '';
+      el.cameraSchemeInfo.innerHTML = '<span class="scheme-head">标准配色 U-D / F-B / L-R</span>' + sparts.join('') + spend;
+    }
     if (el.cameraGuide) {
-      el.cameraGuide.textContent = '当前采集：' + f + ' 面（' + (zh[f] || '') + '）· ' + (guide[f] || '');
+      var slotOf = this.cameraSlotOfToken(f);
+      el.cameraGuide.textContent = '当前采集：' + (CAMERA_SLOT_ZH[slotOf] || slotOf) + ' 位 · ' + f + ' 面（' + (zh[f] || '') + '）· ' + this.cameraGuideText(f);
     }
     if (el.btnCameraShot) el.btnCameraShot.disabled = !cam.stream;
     var self = this;
     if (el.cameraFaces) {
       var chips = [];
       for (var i = 0; i < CAMERA_FACES.length; i++) {
-        var cf = CAMERA_FACES[i];
+        var cslot = CAMERA_FACES[i];
+        var cf = stUI.centers[cslot];
         var entry = cam.faces[cf];
         var cls = 'cam-chip' + (cf === f ? ' active' : '') + (entry ? (entry.ok ? ' done' : ' warn') : '');
         var mark = entry ? (entry.ok ? '✓' : '!') : '·';
-        chips.push('<button type="button" class="' + cls + '" data-cam-face="' + cf + '">' +
-          cf + ' ' + (zh[cf] || '') + ' ' + mark + '</button>');
+        chips.push('<button type="button" class="' + cls + '" data-cam-face="' + cf + '" title="' +
+          (CAMERA_SLOT_ZH[cslot] || cslot) + '位（' + cslot + '）：中心色 ' + cf + ' ' + (zh[cf] || '') + '">' +
+          (CAMERA_SLOT_ZH[cslot] || cslot) + ' ' + cf + ' ' + (zh[cf] || '') + ' ' + mark + '</button>');
       }
       el.cameraFaces.innerHTML = chips.join('');
       var btns = el.cameraFaces.querySelectorAll ? el.cameraFaces.querySelectorAll('button[data-cam-face]') : [];
@@ -2021,18 +2235,27 @@
     if (el.cameraGrid) {
       var ent = cam.faces[f];
       var photo = ent ? ent.photoColors : null;
-      var pmap = (CAMERA && CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(f, CAMERA.GUIDE_UP[f]) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+      var pmap = (CAMERA && CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(f, this.cameraGuideUp(f)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
       var cmin = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
       var cells = [];
       for (var k = 0; k < 9; k++) {
-        var tok = photo ? photo[k] : null;
+        // Issue #5: the centre cell always shows the scheme centre colour
+        // (even before any scan) and is fixed/known: no uncertainty flag,
+        // no confidence participation and no click-to-recolour.  Upload
+        // entries whose centre was visually classified keep the legacy
+        // editable visual centre (centerFixed === false).
+        var fixedCenter = (k === 4) && !(ent && ent.centerFixed === false);
+        var tok = fixedCenter ? f : (photo ? photo[k] : null);
         var pm = pmap[k];
         var hex = (tok && CAMERA && CAMERA.COLOR_HEX[tok]) ? CAMERA.COLOR_HEX[tok] : '#2a3445';
-        var lowCell = !!(tok && ent && ((ent.confidences && ent.confidences[pm] < cmin) || (ent.uncertain && ent.uncertain[pm])));
-        var bad = photo && (!tok || lowCell);
+        var lowCell = !fixedCenter && !!(tok && ent && ((ent.confidences && ent.confidences[pm] < cmin) || (ent.uncertain && ent.uncertain[pm])));
+        var bad = !fixedCenter && photo && (!tok || lowCell);
+        var ctitle = fixedCenter
+          ? '中心格：由 Front/Up 配色方案固定为 ' + f + ' ' + (zh[f] || '') + '，不参与识别/置信度，不可改色'
+          : (lowCell ? '置信度不足：点击改色或点「确认本面无误」' : '点击改色');
         cells.push('<button type="button" class="cam-cell' + (bad ? ' uncertain' : '') + (k === 4 ? ' centre' : '') +
-          '" data-cam-cell="' + k + '" style="background:' + hex + '" title="' +
-          (lowCell ? '置信度不足：点击改色或点「确认本面无误」' : '点击改色') + '"><span>' +
+          (fixedCenter ? ' fixed' : '') + '" data-cam-cell="' + k + '" style="background:' + hex + '" title="' +
+          ctitle + '"><span>' +
           (tok ? tok + ' ' + (zh[tok] || '') : '?') + '</span></button>');
       }
       el.cameraGrid.innerHTML = cells.join('');
@@ -2070,7 +2293,7 @@
               '" data-upload-face="' + ucf + '" data-upload-item="' + u + '">' + ucf + ' ' + (zh[ucf] || '') + '</button>');
           }
           var ucells = [];
-          var upmap = (CAMERA && uf) ? CAMERA.photoToModelIndex(uf, CAMERA.GUIDE_UP[uf]) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+          var upmap = (CAMERA && uf) ? CAMERA.photoToModelIndex(uf, this.cameraGuideUp(uf)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
           for (var uk2 = 0; uk2 < 9; uk2++) {
             var utok = r.photoColors ? r.photoColors[uk2] : null;
             var uhex = (utok && CAMERA && CAMERA.COLOR_HEX[utok]) ? CAMERA.COLOR_HEX[utok] : '#2a3445';
@@ -2088,7 +2311,7 @@
           } else if (uf && cam.faces[uf]) {
             unote = ' ⚠ ' + uf + ' 面已有采集结果：批量采用不会覆盖，点「采用此照片」需再次确认替换';
           }
-          var uhint = uf ? ((guide[uf] || '') + (it.faceMismatch ? ' · ⚠ 中心块识别为 ' + it.detectedFace + '，与所选 ' + uf + ' 面不一致' : '') + unote) : '请先选择这张照片对应的面';
+          var uhint = uf ? (this.cameraGuideText(uf) + (it.faceMismatch ? ' · ⚠ 中心块识别为 ' + it.detectedFace + '，与所选 ' + uf + ' 面不一致' : '') + unote) : '请先选择这张照片对应的面';
           uh.push('<div class="upload-item status-' + ust + '" data-upload-index="' + u + '">' +
             '<div class="upload-thumb-wrap">' +
             (it.preview ? '<img class="upload-thumb" src="' + escHtml(it.preview) + '" alt="" style="transform:rotate(' + ((it.rotation || 0) * 90) + 'deg)">' : '') +

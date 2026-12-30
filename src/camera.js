@@ -60,6 +60,59 @@
   };
 
   // ---------------------------------------------------------------------
+  // Front/Up centre-colour scheme (Issue #5)
+  // ---------------------------------------------------------------------
+  // A cube's colour scheme is the standard opposite pairs U-D, F-B, L-R with
+  // canonical handedness (U up, F front -> R right).  The user picks which
+  // colour is Front and which is Up for this scan; all six viewer positions
+  // and their guide-up orientations follow from that pair.
+  var OPPOSITE = { U: 'D', D: 'U', F: 'B', B: 'F', L: 'R', R: 'L' };
+  function isAdjacentCenters(a, b) {
+    return COLORS.indexOf(a) >= 0 && COLORS.indexOf(b) >= 0 && a !== b && OPPOSITE[a] !== b;
+  }
+  // Viewer slot (U/D/F/B/L/R position relative to the camera) -> centre
+  // colour token.  For the default Front=green/Up=white this is the identity
+  // mapping.  Derived from a proper cube rotation that sends token upColor to
+  // viewer +y and token frontColor to viewer +z; the viewer right token is
+  // cross(up, front) in the canonical token frame.
+  function schemeCenterTokens(frontColor, upColor) {
+    if (!isAdjacentCenters(frontColor, upColor)) return null;
+    var c = cross(N[upColor], N[frontColor]);
+    var right = null;
+    for (var i = 0; i < COLORS.length; i++) {
+      var t = COLORS[i];
+      if (N[t][0] === c[0] && N[t][1] === c[1] && N[t][2] === c[2]) { right = t; break; }
+    }
+    if (!right) return null;
+    return {
+      U: upColor, D: OPPOSITE[upColor],
+      F: frontColor, B: OPPOSITE[frontColor],
+      R: right, L: OPPOSITE[right]
+    };
+  }
+  // Which adjacent centre colour sits at the top of the photo when capturing
+  // the face whose centre colour is `token`: the chosen Up colour for the four
+  // side faces, the chosen Front colour for the Up/Down faces.  For the
+  // default scheme this equals GUIDE_UP exactly.
+  function schemeGuideUp(token, frontColor, upColor) {
+    if (token === upColor || token === OPPOSITE[upColor]) return frontColor;
+    return upColor;
+  }
+  // Ordered scan plan in viewer slot order U, D, F, B, L, R.
+  function schemeFacePlan(frontColor, upColor) {
+    var centers = schemeCenterTokens(frontColor, upColor);
+    if (!centers) return null;
+    var slots = ['U', 'D', 'F', 'B', 'L', 'R'];
+    var out = [];
+    for (var i = 0; i < slots.length; i++) {
+      var slot = slots[i];
+      var face = centers[slot];
+      out.push({ slot: slot, face: face, center: face, guideUp: schemeGuideUp(face, frontColor, upColor) });
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------
   // Small vector / matrix helpers
   // ---------------------------------------------------------------------
   function cross(a, b) {
@@ -221,7 +274,18 @@
     var center = list[4];
     var cal = calibrateCenter(center, faceName || null);
     var gain = cal.gain.slice();
-    if (opts.whiteBalance && opts.whiteBalance.length === 3) {
+    if (opts.forceGain && opts.forceGain.length === 3) {
+      // Used when a scheme-fixed centre is present but its visual sample is
+      // unreadable: calibrating on that garbage sample would corrupt the other
+      // eight stickers (e.g. clipping orange into yellow), so use a gain
+      // estimated from the non-centre cells instead.
+      gain = [
+        clamp(opts.forceGain[0], 0.15, 12),
+        clamp(opts.forceGain[1], 0.15, 12),
+        clamp(opts.forceGain[2], 0.15, 12)
+      ];
+      cal.whiteBalance = null;
+    } else if (opts.whiteBalance && opts.whiteBalance.length === 3) {
       // A white-centre white balance already carries both the colour cast and
       // the brightness scale of the capture; only re-normalise the brightness
       // to this face's own centre so a different exposure per face is tolerated.
@@ -1226,6 +1290,29 @@
     return { edge: edge, range: range, ratio: edge / Math.max(1, range) };
   }
 
+  // Issue #5: when a scheme-fixed centre is present but the visual centre is
+  // unreadable (glare/occlusion/foreign colour), estimate a neutral gain from
+  // the eight non-centre cells (optionally composed with the global white
+  // balance) so the centre sample does not corrupt the rest of the face.
+  function fallbackCenterGain(samples, whiteBalance) {
+    var list = normalizeSamples(samples);
+    var wb = (whiteBalance && whiteBalance.length === 3) ? whiteBalance : null;
+    var vals = [];
+    for (var i = 0; i < 9; i++) {
+      if (i === 4) continue;
+      var s = list[i];
+      if (!s || !s.n) continue;
+      var r = s.r * (wb ? wb[0] : 1), g = s.g * (wb ? wb[1] : 1), b = s.b * (wb ? wb[2] : 1);
+      vals.push(Math.max(r, g, b));
+    }
+    if (!vals.length) return wb ? wb.slice() : [1, 1, 1];
+    vals.sort(function (a, b2) { return a - b2; });
+    var ref = vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.75))];
+    var k = ref > 1 ? clamp(220 / ref, 0.35, 3) : 1;
+    if (wb) return [wb[0] * k, wb[1] * k, wb[2] * k];
+    return [k, k, k];
+  }
+
   // Full scan pipeline: locate the face (or use opts.rect / opts.quad),
   // sample the 3x3 grid, classify with centre calibration, map the captured
   // grid into the model chart and collect actionable warnings.
@@ -1243,7 +1330,8 @@
       }
     }
     var samples = sampleFaceQuad(rgba, width, height, quad);
-    var wantFace = (opts.face && opts.face !== 'auto') ? opts.face : null;
+    var knownCenter = (opts.knownCenter && COLORS.indexOf(opts.knownCenter) >= 0) ? opts.knownCenter : null;
+    var wantFace = knownCenter || ((opts.face && opts.face !== 'auto') ? opts.face : null);
     var first, cls, faceName, calSource = 'center', wbUsed = null, calResidual = null, autoPickActiveMargin = null;
     if (opts.autoCalibrate) {
       if (wantFace) {
@@ -1274,6 +1362,34 @@
       cls = first;
       if (!wantFace && faceName) cls = classifyFace(samples, faceName, opts);
       if (opts.whiteBalance && opts.whiteBalance.length === 3) calSource = 'whiteBalance';
+    }
+    // Issue #5: a centre fixed by the confirmed Front/Up colour scheme is
+    // known a priori.  It is not classified, does not carry confidence, is
+    // never marked uncertain and cannot be changed as an ordinary sticker.
+    // The raw visual centre reading is kept only as an optional sanity signal
+    // (app layer) so a clearly different physical centre can flag a wrong face.
+    var visualCenter = cls ? (cls.centerColor || null) : null;
+    var visualCenterConfidence = (cls && cls.confidences) ? (cls.confidences[4] || 0) : 0;
+    var visualCenterUncertain = cls ? !!(cls.uncertain && cls.uncertain[4]) : true;
+    if (knownCenter && cls && !opts.autoCalibrate &&
+        (!visualCenter || visualCenterConfidence < CONF_MIN || visualCenterUncertain)) {
+      // The visual centre is unreadable: re-classify the eight other cells
+      // with a gain estimated from themselves instead of the bad centre.
+      var fbOpts = {};
+      for (var fbk in opts) if (Object.prototype.hasOwnProperty.call(opts, fbk)) fbOpts[fbk] = opts[fbk];
+      fbOpts.forceGain = fallbackCenterGain(samples, opts.whiteBalance);
+      fbOpts.whiteBalance = null;
+      var clsFb = classifyFace(samples, wantFace, fbOpts);
+      clsFb.whiteBalance = null;
+      cls = clsFb;
+      first = clsFb;
+    }
+    if (knownCenter && cls) {
+      cls.colors[4] = knownCenter;
+      cls.confidences[4] = 1;
+      cls.uncertain[4] = false;
+      cls.centerColor = knownCenter;
+      cls.centerOk = true;
     }
     var warnings = [];
     if (!wantFace && !faceName) {
@@ -1365,6 +1481,10 @@
       uncertain: uncertain,
       centerColor: cls.centerColor,
       centerOk: cls.centerOk,
+      centerFixed: !!knownCenter,
+      visualCenter: visualCenter,
+      visualCenterConfidence: Math.round(visualCenterConfidence * 100) / 100,
+      visualCenterUncertain: visualCenterUncertain,
       whiteBalance: cls.whiteBalance,
       gain: cls.gain ? cls.gain.slice() : [1, 1, 1],
       calibration: calSource,
@@ -1724,6 +1844,11 @@
     COLOR_HEX: COLOR_HEX,
     GUIDE_UP: GUIDE_UP,
     GUIDE_TEXT: GUIDE_TEXT,
+    OPPOSITE: OPPOSITE,
+    isAdjacentCenters: isAdjacentCenters,
+    schemeCenterTokens: schemeCenterTokens,
+    schemeGuideUp: schemeGuideUp,
+    schemeFacePlan: schemeFacePlan,
     NOMINAL_V: NOMINAL_V,
     NOMINAL_RGB: NOMINAL_RGB,
     NOMINAL_LAB: NOMINAL_LAB,

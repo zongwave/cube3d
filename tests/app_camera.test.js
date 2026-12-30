@@ -342,15 +342,15 @@ test('camera UI: clicking grid cells cycles colours in photo order and syncs mod
   assert.equal(e2.photoColors[2], 'U');
   assert.equal(e2.colors[2], 'U');
   assert.equal(e2.ok, false, 'incomplete manual grid is not auto-accepted');
-  // the centre starts as the face colour (F) and cycles through the palette
+  // Issue #5: the centre cell is fixed by the Front/Up colour scheme and is
+  // not an editable ordinary sticker (blank manual grids included).
   assert.equal(e2.colors[4], 'F');
-  assert.equal(app.cameraCellClick(4), 'B', 'centre cycles F -> B');
-  assert.equal(e2.centerOk, false, 'centre no longer matches the face');
-  assert.equal(e2.colors[4], 'B', 'model centre updated');
-  // cycle back to F: B -> L -> R -> null -> U -> D -> F
-  for (let i = 0; i < 6; i++) app.cameraCellClick(4);
-  assert.equal(e2.colors[4], 'F');
+  assert.equal(e2.centerFixed, true, 'centre marked fixed/known');
+  assert.equal(app.cameraCellClick(4), false, 'fixed centre cannot be cycled');
+  assert.equal(e2.colors[4], 'F', 'centre unchanged');
+  assert.equal(e2.photoColors[4], 'F', 'photo-order centre stays fixed');
   assert.equal(e2.centerOk, true);
+  assert.ok(/配色方案/.test(app.camera.status), app.camera.status);
   // fill the remaining 7 cells so the manual grid becomes complete
   for (const idx of [0, 1, 3, 5, 6, 7, 8]) {
     while (!e2.photoColors[idx]) app.cameraCellClick(idx);
