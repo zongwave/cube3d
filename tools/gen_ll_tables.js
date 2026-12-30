@@ -508,9 +508,10 @@ function verifyPll(k,moves){
   return LV.diffNonLL(before,c).ok;
 }
 
-// Deterministic independence sample (no Math.random): 8 parity-legal
-// (corner perm, edge perm) pairs.  Failure is fatal (see below).
-var ORI_INDEP_PAIRS = LV.deterministicPermPairs(0x5EED1234, 8);
+// Exhaustive independence proof (no Math.random): all 288 parity-legal
+// (corner perm, edge perm) pairs (12*12 + 12*12).  Failure is fatal (see below).
+var ORI_INDEP_PAIRS = LV.allLegalPermPairs();
+if (ORI_INDEP_PAIRS.length !== 288) throw new Error('expected 288 legal LL permutation pairs, got ' + ORI_INDEP_PAIRS.length);
 function checkOriIndependence(k,moves){
   return LV.checkOriIndependence(k,moves,ORI_INDEP_PAIRS);
 }
@@ -553,8 +554,8 @@ Object.keys(pll).forEach(function(k){
 });
 console.log('strict verification passed: OLL '+Object.keys(oll).length+'/'+Object.keys(oll).length+
   ', PLL '+Object.keys(pll).length+'/'+Object.keys(pll).length+
-  ' (12 non-U pieces + 6 centres unchanged; OLL orientation-independent on '+
-  ORI_INDEP_PAIRS.length+' deterministic permutations)');
+  ' (12 non-U pieces + 6 centres unchanged; OLL orientation-independent exhaustively on all '+
+  ORI_INDEP_PAIRS.length+' legal LL permutation pairs = '+(Object.keys(oll).length*ORI_INDEP_PAIRS.length)+' checks)');
 
 // canonical artifact (readable diff) + direct injection into the solver
 fs.writeFileSync(path.join(__dirname, '_ll_tables.json'), JSON.stringify({ oll: oll, pll: pll }, null, 0) + '\n');

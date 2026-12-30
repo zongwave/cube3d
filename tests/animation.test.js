@@ -62,20 +62,36 @@ test('animation: during a turn only the target layer moves; non-layer cubies are
     // mid-turn (half the target angle)
     const mid = CubeRenderer.animatedCubies(base, { axis: anim.axis, layer: anim.layer, angle: anim.target * 0.5 });
     const cubies = base.getCubies();
-    let movingCount = 0;
+    let movingCount = 0, offAxisMoved = 0, axisCentre = 0;
     for (let i = 0; i < cubies.length; i++) {
       const cu = cubies[i];
       const inLayer = cu.pos[axisIndex] === anim.layer;
       if (inLayer) {
         movingCount++;
-        assert.ok(mv != null);
-        // the cubie really is rotated at a non-zero mid angle (unless it sits on the axis)
+        // "on axis" = the single centre cubie of the layer: its position is
+        // unchanged by the rotation, but its orientation must still spin.
+        const onAxis = (axisIndex === 0)
+          ? (cu.pos[1] === 0 && cu.pos[2] === 0)
+          : ((axisIndex === 1) ? (cu.pos[0] === 0 && cu.pos[2] === 0) : (cu.pos[0] === 0 && cu.pos[1] === 0));
+        if (onAxis) {
+          axisCentre++;
+          assert.ok(posEq(mid[i].pos, cu.pos), mv + ': axis centre ' + i + ' must keep position');
+          assert.ok(!rotEq(mid[i].rot, cu.rot), mv + ': axis centre ' + i + ' must spin at mid-angle');
+        } else {
+          // every other target-layer cubie (4 corners + 4 edges) must actually
+          // move (position or orientation) at a non-multiple-of-90 mid angle.
+          const moved = !posEq(mid[i].pos, cu.pos) || !rotEq(mid[i].rot, cu.rot);
+          assert.ok(moved, mv + ': target-layer cubie ' + i + ' at ' + cu.pos + ' did not move at mid-angle');
+          offAxisMoved++;
+        }
         continue;
       }
       assert.ok(posEq(mid[i].pos, cu.pos), mv + ': non-layer cubie ' + i + ' moved');
       assert.ok(rotEq(mid[i].rot, cu.rot), mv + ': non-layer cubie ' + i + ' rotated');
     }
     assert.equal(movingCount, 9, mv + ': a layer must contain 9 cubies');
+    assert.equal(offAxisMoved, 8, mv + ': 4 corners + 4 edges of the target layer must move at mid-angle');
+    assert.equal(axisCentre, 1, mv + ': exactly one centre sits on the rotation axis');
     // at angle 0 nothing moves at all
     const zero = CubeRenderer.animatedCubies(base, { axis: anim.axis, layer: anim.layer, angle: 0 });
     for (let j = 0; j < cubies.length; j++) {

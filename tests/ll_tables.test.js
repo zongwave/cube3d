@@ -7,7 +7,10 @@
 //   * leave the 4 F2L corners, 4 F2L edges, 4 cross edges and the 6 centres
 //     untouched: same piece identity, same position, same orientation matrix.
 // OLL algorithms must additionally be orientation-independent: they must solve
-// the orientation for ANY legal permutation of the last-layer pieces.
+// the orientation for EVERY legal permutation pair of the last-layer pieces.
+// The 4 corners and 4 edges each have 24 permutations, equal parity leaves
+// 12*12 + 12*12 = 288 pairs; all 288 are checked for every OLL key
+// (215 x 288 = 61,920 checks, exhaustive, no sampling).
 //
 // the same checks (tools/ll_verify.js) run fail-fast inside tools/gen_ll_tables.js.
 const test = require('node:test');
@@ -63,15 +66,19 @@ test('LL tables: every PLL algorithm strictly preserves F2L + cross + centres', 
   assert.equal(checked, 287);
 });
 
-test('LL tables: OLL algorithms are orientation-independent over legal LL permutations', () => {
-  const pairs = LV.deterministicPermPairs(0x5EED1234, 8);
-  let checked = 0;
-  for (const k of Object.keys(TABLES.oll)) {
+test('LL tables: OLL algorithms are orientation-independent over ALL 288 legal LL permutation pairs', () => {
+  const pairs = LV.allLegalPermPairs();
+  assert.equal(pairs.length, 288, '4 corner perms x 4 edge perms with equal parity must give 288 pairs');
+  const keys = Object.keys(TABLES.oll);
+  let checks = 0;
+  for (const k of keys) {
     const r = LV.checkOriIndependence(k, TABLES.oll[k].split(' '), pairs);
     assert.ok(r.ok, 'OLL ' + k + ' is not orientation-independent: ' + r.reason + ' | alg: ' + TABLES.oll[k]);
-    checked++;
+    checks += pairs.length;
   }
-  assert.equal(checked, 215);
+  assert.equal(keys.length, 215);
+  assert.equal(checks, 61920, 'must be the full 215 x 288 product, not a sample');
+  console.log('LL OLL independence: ' + keys.length + ' algs x ' + pairs.length + ' legal permutation pairs = ' + checks + ' checks');
 });
 
 test('LL tables: strict check rejects F2L-breaking / wrong-target algorithms (negative control)', () => {
@@ -94,7 +101,7 @@ test('LL tables: strict check rejects F2L-breaking / wrong-target algorithms (ne
   assert.equal(LV.verifyPllEntry('10230132', TABLES.pll['10230132'].split(' ')).ok, true);
 });
 
-test('LL tables: algs do not disturb non-U pieces on arbitrary legal states', () => {
+test('LL tables: algs do not disturb non-U pieces on arbitrary legal states (16 states x 502 algs, full product)', () => {
   const rng = RandomState.mulberry32(20261229);
   const states = [];
   for (let i = 0; i < 16; i++) {
@@ -105,13 +112,16 @@ test('LL tables: algs do not disturb non-U pieces on arbitrary legal states', ()
   }
   let checked = 0;
   for (const kind of ['oll', 'pll']) {
-    for (const k of Object.keys(TABLES[kind])) {
+    const keys = Object.keys(TABLES[kind]);
+    for (const k of keys) {
       const moves = TABLES[kind][k].split(' ');
-      const st = states[checked % states.length];
-      const r = LV.verifyOnAnyState(st, moves);
-      assert.ok(r.ok, kind.toUpperCase() + ' ' + k + ' disturbed a non-U piece on a random legal state: ' + r.reason);
-      checked++;
+      for (let si = 0; si < states.length; si++) {
+        const r = LV.verifyOnAnyState(states[si], moves);
+        assert.ok(r.ok, kind.toUpperCase() + ' ' + k + ' disturbed a non-U piece on random state ' + si + ': ' + r.reason);
+        checked++;
+      }
     }
   }
-  assert.equal(checked, 502);
+  assert.equal(checked, 16 * (215 + 287), 'must be the full 16 states x 502 algs = 8,032 product');
+  console.log('LL arbitrary-state: 16 states x 502 algs = ' + checked + ' checks');
 });

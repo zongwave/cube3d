@@ -236,8 +236,13 @@ function verifyPllEntry(key, moves) {
 }
 
 // OLL algorithms act on orientation only: they must solve the orientation for
-// ANY legal permutation of the last-layer pieces.  Deterministic sample of
-// parity-legal (corner perm, edge perm) pairs (no Math.random, reproducible).
+// EVERY legal permutation pair of the last-layer pieces.  The 4 corners and
+// the 4 edges each have 24 permutations; legality requires equal parity, so
+// there are 12*12 + 12*12 = 288 legal (corner perm, edge perm) pairs.
+// allLegalPermPairs() enumerates all 288 deterministically (no Math.random)
+// and checkOriIndependence() verifies ALL of them by default
+// (215 OLL algorithms x 288 pairs = 61,920 checks).
+// deterministicPermPairs(seed, n) is kept as a reproducible sampling helper.
 function mulberry32(seed) {
   var a = seed >>> 0;
   return function () {
@@ -252,6 +257,26 @@ function parity(p) {
   for (var a = 0; a < 4; a++) for (var b = a + 1; b < 4; b++) if (Number(p[a]) > Number(p[b])) inv++;
   return inv % 2;
 }
+function allPermutations4() {
+  var out = [];
+  (function gen(a, k) {
+    if (k === 4) { out.push(a.slice()); return; }
+    for (var i = k; i < 4; i++) {
+      var t = a[k]; a[k] = a[i]; a[i] = t;
+      gen(a, k + 1);
+      t = a[k]; a[k] = a[i]; a[i] = t;
+    }
+  })([0, 1, 2, 3], 0);
+  return out;
+}
+function allLegalPermPairs() {
+  var perms = allPermutations4(), even = [], odd = [], out = [];
+  for (var i = 0; i < perms.length; i++) (parity(perms[i]) === 0 ? even : odd).push(perms[i]);
+  for (var a = 0; a < even.length; a++) for (var b = 0; b < even.length; b++) out.push({ cp: even[a].slice(), ep: even[b].slice() });
+  for (var c = 0; c < odd.length; c++) for (var d = 0; d < odd.length; d++) out.push({ cp: odd[c].slice(), ep: odd[d].slice() });
+  return out;
+}
+
 function deterministicPermPairs(seed, count) {
   var rnd = mulberry32(seed == null ? 0x5EED1234 : seed);
   var out = [], seen = {};
@@ -275,9 +300,7 @@ function makeOriCubeWithPerm(oriKeyIn, cp, ep) {
   return cube;
 }
 function checkOriIndependence(key, moves, pairs) {
-  var list = pairs || deterministicPermPairs();
-  var before0 = null, cube0 = makeOriCubeWithPerm(key, list[0].cp, list[0].ep);
-  before0 = snapshotNonLL(cube0);
+  var list = pairs || allLegalPermPairs();
   for (var t = 0; t < list.length; t++) {
     var cube = makeOriCubeWithPerm(key, list[t].cp, list[t].ep);
     var before = snapshotNonLL(cube);
@@ -329,6 +352,7 @@ module.exports = {
   snapshotNonLL: snapshotNonLL, diffNonLL: diffNonLL,
   verifyOllEntry: verifyOllEntry, verifyPllEntry: verifyPllEntry,
   checkOriIndependence: checkOriIndependence,
+  allLegalPermPairs: allLegalPermPairs,
   deterministicPermPairs: deterministicPermPairs,
   verifyOnAnyState: verifyOnAnyState,
   colorKey: colorKey, homePosOf: homePosOf, rotIsIdentity: rotIsIdentity
