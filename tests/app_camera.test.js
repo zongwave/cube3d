@@ -364,3 +364,118 @@ test('camera UI: upload fallback explains missing browser APIs instead of throwi
   assert.ok(/安全上下文/.test(app.cameraErrorMessage({ name: 'SecurityError' })));
   assert.ok(/无法打开摄像头/.test(app.cameraErrorMessage({})));
 });
+
+test('camera UI: low-confidence faces stop for confirmation and block assembly until confirmed (P1)', () => {
+  // 1) real scan pipeline: all nine cells get a colour, one is below the
+  //    confidence threshold -> 'review', no auto-advance, cell highlighted.
+  {
+    const app = makeApp();
+    app.openCamera();
+    app.selectCameraFace('F');
+    const fr = CubeCamera.syntheticFrame([[186, 140, 140], 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'], { light0: 1, light1: 1 });
+    assert.equal(app.applyCapturedFrame('F', fr.rgba, fr.width, fr.height, 'camera', { detect: false }), true);
+    const e = app.camera.faces.F;
+    assert.ok(e.photoColors.every(Boolean), 'all nine cells classified');
+    assert.equal(e.ok, false, 'low-confidence face must not auto-pass');
+    assert.equal(e.status, 'review');
+    assert.equal(e.needsConfirm, true);
+    assert.deepEqual(e.lowConfidence, [0]);
+    assert.ok(e.confidences[0] < CubeCamera.CONFIDENCE_MIN);
+    assert.equal(app.camera.activeFace, 'F', 'review state does not auto-advance');
+    assert.ok(/置信度不足/.test(app.camera.status), app.camera.status);
+    assert.ok(/确认本面无误/.test(app.camera.status), app.camera.status);
+    const grid = app.el.cameraGrid.innerHTML;
+    assert.equal((grid.match(/uncertain/g) || []).length, 1, 'exactly the low-confidence cell is red-flagged');
+    assert.ok(/class="cam-cell uncertain"[^>]*data-cam-cell="0"/.test(grid), 'cell 0 flagged: ' + grid.slice(0, 160));
+    // explicit confirmation accepts the face and moves on
+    assert.equal(app.confirmCameraFace(), true);
+    assert.equal(e.ok, true);
+    assert.equal(e.status, 'ok');
+    assert.equal(e.needsConfirm, false);
+    assert.deepEqual(e.lowConfidence, []);
+  }
+
+  // 2) demo (valid state) with a simulated low-confidence cell on U:
+  //    assembly is blocked, grid flags the mapped photo cell, confirm -> ok.
+  {
+    const app = makeApp();
+    app.openCamera();
+    assert.equal(app.loadCameraDemo(), true);
+    const u = app.camera.faces.U;
+    const mi = CubeCamera.photoToModelIndex('U', CubeCamera.GUIDE_UP.U)[0]; // 2 (mirrored)
+    assert.equal(mi, 2);
+    u.confidences[mi] = 0.38;
+    u.uncertain[mi] = true;
+    u.lowConfidence = [mi];
+    u.ok = false;
+    u.status = 'review';
+    u.needsConfirm = true;
+    app.selectCameraFace('U');
+    app.renderCameraUI();
+    const grid = app.el.cameraGrid.innerHTML;
+    assert.equal((grid.match(/uncertain/g) || []).length, 1, 'one flagged cell');
+    assert.ok(/class="cam-cell uncertain"[^>]*data-cam-cell="0"/.test(grid), 'photo cell 0 maps to model cell 2 and is flagged');
+    const before = JSON.stringify(app.cube.getFacelets());
+    assert.equal(app.assembleCameraCube(), false, 'unconfirmed face blocks assembly');
+    assert.ok(app.camera.errors.some((x) => /尚未确认/.test(x) && /U 面/.test(x) && /置信度不足/.test(x)), app.camera.errors.join('|'));
+    assert.equal(JSON.stringify(app.cube.getFacelets()), before, 'cube untouched');
+    assert.equal(app.camera.open, true);
+    // confirm -> accepted, and the (valid) demo state assembles
+    assert.equal(app.confirmCameraFace(), true);
+    assert.equal(u.ok, true);
+    assert.equal(u.status, 'ok');
+    assert.deepEqual(u.lowConfidence, []);
+    assert.ok(/已确认|已采集并确认/.test(app.camera.status), app.camera.status);
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join(' | '));
+    assert.equal(app.mode, 'manual');
+    assert.equal(app.camera.open, false);
+  }
+
+  // 3) a manual cell edit counts as confirmation of that cell
+  {
+    const app = makeApp();
+    app.openCamera();
+    assert.equal(app.loadCameraDemo(), true);
+    const u = app.camera.faces.U;
+    const mi = CubeCamera.photoToModelIndex('U', CubeCamera.GUIDE_UP.U)[0];
+    const photo0 = u.photoColors[0];
+    u.confidences[mi] = 0.3;
+    u.uncertain[mi] = true;
+    u.lowConfidence = [mi];
+    u.ok = false;
+    u.status = 'review';
+    u.needsConfirm = true;
+    app.selectCameraFace('U');
+    const next = app.cameraCellClick(0);
+    assert.equal(next, CubeCamera.cycleColor(photo0), 'colour cycles');
+    assert.equal(u.confidences[mi], 1, 'edited cell is confirmed');
+    assert.equal(u.uncertain[mi], false);
+    assert.deepEqual(u.lowConfidence, []);
+    assert.equal(u.ok, true, 'face accepted once every cell is confident/confirmed');
+    assert.equal(u.status, 'ok');
+  }
+
+  // 4) blurred / incomplete / wrong-centre faces cannot be confirmed
+  {
+    const app = makeApp();
+    app.openCamera();
+    assert.equal(app.loadCameraDemo(), true);
+    const f = app.camera.faces.F;
+    f.blurred = true;
+    f.ok = false;
+    f.status = 'fail';
+    app.selectCameraFace('F');
+    assert.equal(app.confirmCameraFace(), false, 'blur cannot be confirmed away');
+    assert.ok(/模糊/.test(app.camera.status), app.camera.status);
+    assert.equal(f.ok, false);
+    assert.equal(app.assembleCameraCube(), false);
+    assert.ok(app.camera.errors.some((x) => /F 面画面模糊/.test(x)), app.camera.errors.join('|'));
+    // an incomplete manual face cannot be confirmed either
+    app.resetCameraFaces();
+    app.selectCameraFace('D');
+    assert.equal(app.confirmCameraFace(), false, 'no scan yet');
+    app.cameraCellClick(0);
+    assert.equal(app.confirmCameraFace(), false, 'incomplete grid cannot be confirmed');
+    assert.equal(app.camera.faces.D.ok, false);
+  }
+});

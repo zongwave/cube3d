@@ -428,6 +428,7 @@ body {
       <div class="cam-actions">
         <button id="btnCameraShot" class="btn primary" type="button">拍摄当前面</button>
         <button id="btnCameraRetake" class="btn" type="button">重拍当前面</button>
+        <button id="btnCameraConfirm" class="btn" type="button">确认本面无误</button>
         <button id="btnCameraSwitch" class="btn" type="button">切换摄像头</button>
         <button id="btnCameraUpload" class="btn" type="button">上传 6 张照片</button>
         <input id="cameraFile" type="file" accept="image/*" multiple hidden>
@@ -438,7 +439,7 @@ body {
       <div id="cameraWarnings" class="cam-warn hidden"></div>
       <div id="cameraErrors" class="cam-err hidden"></div>
       <div id="cameraGrid" class="cam-grid"></div>
-      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传 6 张照片按同样顺序（U, D, F, B, L, R）；少于 6 张时依次填入未采集的面。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
+      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传 6 张照片按同样顺序（U, D, F, B, L, R）；少于 6 张时依次填入未采集的面。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
     </div>
   </div>
 </div>
@@ -4528,6 +4529,10 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   // calibration (multiplicative light changes V but preserves H and S).
   var NOMINAL_V = { U: 0.96, D: 0.98, F: 0.65, B: 0.75, L: 1.0, R: 0.80 };
   var NOMINAL_MAX = { U: 245, D: 250, F: 165, B: 190, L: 255, R: 205 };
+  // Minimum per-sticker confidence for an automatic whole-face pass.  A cell
+  // that has a colour but scores below this threshold puts the face into
+  // the 'review' state (needs explicit user confirmation / correction).
+  var CONF_MIN = 0.45;
 
   // Capture guidance: which face sits on TOP of the photo for each face, so
   // that the captured grid can be mapped into the model facelet chart.
@@ -4733,11 +4738,11 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       if (s.spread > 26) {
         conf *= 0.35;
         un = true;
-        if (conf < 0.45) res = { color: null, confidence: conf };
+        if (conf < CONF_MIN) res = { color: null, confidence: conf };
       }
       colors.push(res.color || null);
       confs.push(res.color ? conf : 0);
-      uncertain.push(un || !res.color || conf < 0.45);
+      uncertain.push(un || !res.color || conf < CONF_MIN);
     }
     var centerColor = colors[4] || null;
     var centerOk = faceName ? centerColor === faceName : !!centerColor;
@@ -5138,27 +5143,56 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       uncertain[idx] = !!cls.uncertain[k];
     }
     var unknown = 0;
+    var low = [];
     for (var c = 0; c < 9; c++) {
       if (!colors[c]) {
         unknown++;
         if (unknown <= 4) {
-          warnings.push('第 ' + (((c / 3) | 0) + 1) + ' 行第 ' + ((c % 3) + 1) + ' 列无法识别（可能被手指遮挡或反光），请重拍或点击该格手动改色');
+          var upk = map.indexOf(c);
+          if (upk < 0) upk = c;
+          warnings.push('第 ' + (((upk / 3) | 0) + 1) + ' 行第 ' + ((upk % 3) + 1) + ' 列无法识别（可能被手指遮挡或反光），请重拍或点击该格手动改色');
         }
-      } else if (uncertain[c] && confidences[c] < 0.45) {
-        warnings.push('第 ' + (((c / 3) | 0) + 1) + ' 行第 ' + ((c % 3) + 1) + ' 列识别把握较低，请确认或点击该格改色');
+      } else if (confidences[c] < CONF_MIN || uncertain[c]) {
+        // Classified, but not confident enough to accept automatically.
+        low.push(c);
+        if (low.length <= 4) {
+          var lpk = map.indexOf(c);
+          if (lpk < 0) lpk = c;
+          warnings.push('第 ' + (((lpk / 3) | 0) + 1) + ' 行第 ' + ((lpk % 3) + 1) + ' 列置信度不足（' +
+            Math.round(confidences[c] * 100) + '% < ' + Math.round(CONF_MIN * 100) + '%），请确认颜色或点击该格改色');
+        }
       }
     }
     if (unknown > 4) warnings.push('共有 ' + unknown + ' 格未识别：请把魔方完整放入取景框内再拍');
+    if (low.length) {
+      warnings.push('共有 ' + low.length + ' 格置信度不足：本面不会自动通过，请确认无误或点击红框格改色');
+    }
     var focus = frameSharpness(rgba, width, height, quad);
     var blurred = focus.range > 30 && focus.ratio < 0.10;
     if (blurred) warnings.push('画面较模糊：请靠近并对焦后重拍');
     if (!detected && !opts.rect && !opts.quad) {
       warnings.push('未检测到完整的魔方面，已按取景框中央区域采样（请把魔方放进取景框内）');
     }
-    var classified = 9 - unknown;
-    var ok = !!faceName && cls.centerOk && unknown === 0 && classified >= 6 && !blurred;
+    // Three-state decision (Issue #4 review P1):
+    //   'ok'     auto-accepted: face identified, centre matches, not blurred,
+    //            all nine cells classified with confidence >= CONF_MIN;
+    //   'review' all nine cells have a colour, but at least one is below the
+    //            confidence threshold -> needs explicit confirmation / fix;
+    //   'fail'   unclassified cell(s), heavy blur, or centre/geometry failure.
+    var geometryOk = !!faceName && !!cls.centerOk;
+    var status = 'ok';
+    if (!geometryOk || blurred || unknown > 0) status = 'fail';
+    else if (low.length > 0) status = 'review';
+    var ok = status === 'ok';
+    var minConf = 1;
+    for (c = 0; c < 9; c++) { if (confidences[c] < minConf) minConf = confidences[c]; }
     return {
       ok: ok,
+      status: status,
+      needsConfirm: status === 'review',
+      lowConfidence: low,
+      minConfidence: Math.round(minConf * 100) / 100,
+      confidenceThreshold: CONF_MIN,
       face: faceName,
       detected: detected,
       quad: quad,
@@ -5436,7 +5470,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     for (var r = 0; r < 3; r++) {
       for (var c = 0; c < 3; c++) {
         var tok = tokens[r * 3 + c];
-        var rgb = SYNTH_RGB[tok] || [128, 128, 128];
+        var rgb = Array.isArray(tok) ? tok : (SYNTH_RGB[tok] || [128, 128, 128]);
         var cx0 = Math.round(x0 + c * cell) + gap, cx1 = Math.round(x0 + (c + 1) * cell) - gap;
         var cy0 = Math.round(y0 + r * cell) + gap, cy1 = Math.round(y0 + (r + 1) * cell) - gap;
         for (y = cy0; y < cy1; y++) {
@@ -5479,6 +5513,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     GUIDE_UP: GUIDE_UP,
     GUIDE_TEXT: GUIDE_TEXT,
     NOMINAL_V: NOMINAL_V,
+    CONFIDENCE_MIN: CONF_MIN,
     rgbToHsv: rgbToHsv,
     classifyHsv: classifyHsv,
     calibrateCenter: calibrateCenter,
@@ -6076,7 +6111,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       'lessonTarget','lessonFormula','lessonGroups','lessonSteps','btnPrevStep',
       'btnCamera','cameraModal','btnCameraClose','cameraStatus','cameraVideo','cameraGuide',
       'cameraFaces','cameraGrid','cameraWarnings','cameraErrors','btnCameraShot','btnCameraRetake','cameraGuideBox',
-      'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','cameraFile'];
+      'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','btnCameraConfirm','cameraFile'];
     for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
     this.bind();
     if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
@@ -6121,6 +6156,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     on('btnCameraSwitch', function () { this.switchCamera(); });
     on('btnCameraUpload', function () { if (this.el.cameraFile) this.el.cameraFile.click(); });
     on('btnCameraDemo', function () { this.loadCameraDemo(); });
+    on('btnCameraConfirm', function () { this.confirmCameraFace(); });
     on('btnCameraAssemble', function () { this.assembleCameraCube(); });
     on('btnCameraReset', function () { this.resetCameraFaces(); });
     if (this.el.cameraFile) this.el.cameraFile.addEventListener('change', function () {
@@ -7309,6 +7345,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       colors: res.colors.slice(),
       photoColors: res.photoColors.slice(),
       ok: !!res.ok,
+      status: res.status || (res.ok ? 'ok' : 'fail'),
+      needsConfirm: !!res.needsConfirm,
+      lowConfidence: (res.lowConfidence || []).slice(),
       centerOk: !!res.centerOk,
       blurred: !!res.blurred,
       warnings: (res.warnings || []).slice(),
@@ -7322,7 +7361,14 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     cam.errors = [];
     var zh = CAMERA.COLOR_ZH || {};
-    if (!res.ok) {
+    if (!res.ok && (res.status === 'review' || res.needsConfirm)) {
+      // All nine cells have a colour, but at least one is below the
+      // confidence threshold: never auto-accept / auto-advance.
+      cam.activeFace = face;
+      var nlow = (res.lowConfidence || []).length || 1;
+      this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）有 ' + nlow + ' 格置信度不足（已用红框标出）：本面不会自动通过，' +
+        '请点击「确认本面无误」或点击红框格改色后再继续。');
+    } else if (!res.ok) {
       cam.activeFace = face;
       this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）未通过自动校验：' +
         ((res.warnings && res.warnings[0]) || '存在无法识别的格子') + '。可点击下方网格改色，或重拍该面。');
@@ -7347,24 +7393,39 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var cam = this.camera;
     var f = cam.activeFace;
     var e = cam.faces[f];
+    var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
     if (!e) {
       var blank = [null, null, null, null, f, null, null, null, null];
       e = cam.faces[f] = {
-        colors: blank.slice(), photoColors: blank.slice(), ok: false, centerOk: true,
+        colors: blank.slice(), photoColors: blank.slice(), ok: false, status: 'fail',
+        needsConfirm: false, lowConfidence: [], centerOk: true,
         blurred: false, warnings: [], confidences: [0, 0, 0, 0, 1, 0, 0, 0, 0],
         uncertain: [true, true, true, true, false, true, true, true, true], source: 'manual'
       };
     }
     if (!e.photoColors) e.photoColors = e.colors.slice();
     if (!e.colors) e.colors = e.photoColors.slice();
+    if (!e.confidences || e.confidences.length !== 9) e.confidences = [1, 1, 1, 1, 1, 1, 1, 1, 1];
+    if (!e.uncertain || e.uncertain.length !== 9) e.uncertain = [false, false, false, false, false, false, false, false, false];
+    if (!e.lowConfidence) e.lowConfidence = [];
     var next = CAMERA.cycleColor(e.photoColors[idx]);
     e.photoColors[idx] = next;
     var map = CAMERA.photoToModelIndex(f, CAMERA.GUIDE_UP[f]);
-    e.colors[map[idx]] = next;
-    var complete = true;
-    for (var k = 0; k < 9; k++) if (!e.photoColors[k]) complete = false;
+    var mi = map[idx];
+    e.colors[mi] = next;
+    // A manual edit is an explicit user confirmation of this cell.
+    e.confidences[mi] = next ? 1 : 0;
+    e.uncertain[mi] = !next;
+    e.lowConfidence = e.lowConfidence.filter(function (x) { return x !== mi; });
+    var complete = true, allConf = true;
+    for (var k = 0; k < 9; k++) {
+      if (!e.colors[k]) complete = false;
+      if (!e.confidences[k] || e.confidences[k] < CONF) allConf = false;
+    }
     e.centerOk = e.colors[4] === f;
-    e.ok = complete && e.centerOk && !e.blurred;
+    e.ok = complete && e.centerOk && !e.blurred && allConf;
+    e.needsConfirm = !e.ok && complete && e.centerOk && !e.blurred;
+    e.status = e.ok ? 'ok' : (e.needsConfirm ? 'review' : 'fail');
     if (e.ok) e.warnings = [];
     cam.errors = [];
     var zh = CAMERA.COLOR_ZH || {};
@@ -7472,6 +7533,50 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     return allOk;
   };
 
+  // Explicitly confirm the current face when every cell has a colour but some
+  // are below the confidence threshold (scan status 'review').  Blurred,
+  // incomplete or centre-mismatched faces cannot be confirmed.
+  CubeApp.prototype.confirmCameraFace = function () {
+    var cam = this.camera;
+    var f = cam.activeFace;
+    var e = cam.faces[f];
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    if (!e || !e.colors || e.colors.length !== 9) {
+      this.cameraSetStatus('当前 ' + f + ' 面还没有识别结果：请先拍摄、上传图片或使用「内置模拟样例」。');
+      return false;
+    }
+    var complete = true;
+    for (var k = 0; k < 9; k++) if (!e.colors[k]) complete = false;
+    e.centerOk = e.colors[4] === f;
+    if (!complete || !e.centerOk || e.blurred) {
+      e.ok = false;
+      e.needsConfirm = false;
+      e.status = 'fail';
+      var why = e.blurred ? '画面模糊，请重拍' : (!complete ? '仍有未识别的格子，请先点击红框格改色' : '中心块与面不符，请检查展示的面或改色');
+      this.cameraSetStatus(f + ' 面（' + (zh[f] || '') + '）无法确认：' + why + '。');
+      this.renderCameraUI();
+      return false;
+    }
+    e.confidences = [1, 1, 1, 1, 1, 1, 1, 1, 1];
+    e.uncertain = [false, false, false, false, false, false, false, false, false];
+    e.lowConfidence = [];
+    e.warnings = [];
+    e.ok = true;
+    e.needsConfirm = false;
+    e.status = 'ok';
+    cam.errors = [];
+    var next = this.cameraNextFace(f);
+    if (next) {
+      cam.activeFace = next;
+      this.cameraSetStatus(f + ' 面已确认 ✓（' + (zh[f] || '') + '）。请继续拍摄 ' + next + ' 面：' +
+        (CAMERA.GUIDE_TEXT[next] || ''));
+    } else {
+      this.cameraSetStatus('六面已采集并确认 ✓：请点击「校验并载入 3D」检查合法性并载入魔方。');
+    }
+    this.renderCameraUI();
+    return true;
+  };
+
   CubeApp.prototype.assembleCameraCube = function () {
     if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法校验。'); return false; }
     var cam = this.camera;
@@ -7485,6 +7590,33 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     if (missing.length) {
       cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
+      this.renderCameraUI();
+      return false;
+    }
+    // Issue #4 review P1: a face that was not auto-accepted (low-confidence
+    // cells, blur, wrong centre, unclassified cells) must be explicitly
+    // confirmed / corrected before it can be loaded - a mis-recognised but
+    // still legal-looking state must never slip through silently.
+    var unconfirmed = [];
+    for (var u = 0; u < CAMERA_FACES.length; u++) {
+      var uf = CAMERA_FACES[u];
+      var ue = cam.faces[uf];
+      if (!ue || !ue.colors || ue.colors.length !== 9) continue;
+      if (ue.ok) continue;
+      var why;
+      var allCol = true;
+      for (var uk = 0; uk < 9; uk++) if (!ue.colors[uk]) allCol = false;
+      if (ue.blurred) why = '画面模糊，请重拍';
+      else if (ue.centerOk === false) why = '中心块与面不符，请检查展示的面或改色';
+      else if ((ue.lowConfidence && ue.lowConfidence.length) || ue.status === 'review' || ue.needsConfirm) {
+        why = '有 ' + ((ue.lowConfidence && ue.lowConfidence.length) || 1) + ' 格置信度不足，请点击「确认本面无误」或改色';
+      } else if (!allCol) why = '有未识别的格子，请改色或重拍';
+      else why = '未通过识别校验，请确认或重拍';
+      unconfirmed.push(uf + ' 面' + why);
+    }
+    if (unconfirmed.length) {
+      cam.errors = ['以下面尚未确认，不能载入：' + unconfirmed.join('；') + '。'];
+      this.cameraSetStatus('尚有未确认的面：请先确认本面无误 / 改色 / 重拍，再点击「校验并载入 3D」。');
       this.renderCameraUI();
       return false;
     }
@@ -7566,13 +7698,18 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     if (el.cameraGrid) {
       var ent = cam.faces[f];
       var photo = ent ? ent.photoColors : null;
+      var pmap = (CAMERA && CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(f, CAMERA.GUIDE_UP[f]) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+      var cmin = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
       var cells = [];
       for (var k = 0; k < 9; k++) {
         var tok = photo ? photo[k] : null;
+        var pm = pmap[k];
         var hex = (tok && CAMERA && CAMERA.COLOR_HEX[tok]) ? CAMERA.COLOR_HEX[tok] : '#2a3445';
-        var bad = photo && (!tok || (ent.uncertain && ent.uncertain[k]));
+        var lowCell = !!(tok && ent && ((ent.confidences && ent.confidences[pm] < cmin) || (ent.uncertain && ent.uncertain[pm])));
+        var bad = photo && (!tok || lowCell);
         cells.push('<button type="button" class="cam-cell' + (bad ? ' uncertain' : '') + (k === 4 ? ' centre' : '') +
-          '" data-cam-cell="' + k + '" style="background:' + hex + '" title="点击改色"><span>' +
+          '" data-cam-cell="' + k + '" style="background:' + hex + '" title="' +
+          (lowCell ? '置信度不足：点击改色或点「确认本面无误」' : '点击改色') + '"><span>' +
           (tok ? tok + ' ' + (zh[tok] || '') : '?') + '</span></button>');
       }
       el.cameraGrid.innerHTML = cells.join('');

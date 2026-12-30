@@ -87,7 +87,7 @@ function makeFrame(opts) {
       const v0 = i / 3 + push / 3, v1 = (i + 1) / 3 - push / 3;
       const cq = [bil(q, u0, v0), bil(q, u1, v0), bil(q, u1, v1), bil(q, u0, v1)];
       const tok = opts.tokens[i * 3 + j];
-      fillQuad(buf, w, h, cq, STICKER_RGB[tok] || [128, 128, 128]);
+      fillQuad(buf, w, h, cq, Array.isArray(tok) ? tok : (STICKER_RGB[tok] || [128, 128, 128]));
     }
   }
   const l0 = opts.light0 == null ? 0.8 : opts.light0, l1 = opts.light1 == null ? 1.08 : opts.light1;
@@ -409,6 +409,10 @@ test('camera: scanFrame recognises all six faces under light / cast / noise / ro
       const fr = makeFrame(Object.assign({ tokens: photo, quad }, opts));
       const res = scanFrame(fr.rgba, fr.width, fr.height, { face, rect, whiteBalance: wb });
       assert.equal(res.ok, true, face + ' / ' + name + ' ok: ' + JSON.stringify(res.warnings));
+      assert.equal(res.status, 'ok', face + ' / ' + name + ' status');
+      assert.equal(res.needsConfirm, false, face + ' / ' + name + ' needsConfirm');
+      assert.ok(res.lowConfidence.length === 0, face + ' / ' + name + ' no low-confidence cells');
+      assert.ok(res.minConfidence >= CubeCamera.CONFIDENCE_MIN, face + ' / ' + name + ' minConfidence ' + res.minConfidence);
       assert.equal(res.face, face);
       assert.equal(res.centerOk, true, face + ' / ' + name + ' centre');
       assert.equal(res.detected, false, 'guided rect scan is not auto-detected');
@@ -428,6 +432,7 @@ test('camera: scanFrame recognises all six faces under light / cast / noise / ro
     const bres = scanFrame(blur.rgba, blur.width, blur.height, { face: 'F', rect });
     assert.equal(bres.blurred, true, 'heavy blur must be flagged');
     assert.equal(bres.ok, false, 'blurred frame is not auto-accepted');
+    assert.equal(bres.status, 'fail', 'blur is a recognition failure, not a review state');
     assert.ok(bres.warnings.some((w) => w.indexOf('模糊') >= 0), 'blur warning: ' + bres.warnings.join('|'));
     assert.deepEqual(bres.photoColors, photo, 'colours still readable to allow manual confirmation');
 
@@ -436,6 +441,7 @@ test('camera: scanFrame recognises all six faces under light / cast / noise / ro
     const nulls = fres.photoColors.filter((c) => c === null).length;
     assert.equal(nulls, 1, 'the finger-covered cell is blank: ' + fres.photoColors.join(','));
     assert.equal(fres.ok, false, 'occluded frame is not auto-accepted');
+    assert.equal(fres.status, 'fail', 'unclassified cell is a recognition failure');
     assert.ok(fres.warnings.some((w) => w.indexOf('遮挡') >= 0), 'occlusion warning: ' + fres.warnings.join('|'));
     // manual correction restores the exact face
     const fixed = fres.photoColors.slice();
@@ -663,5 +669,108 @@ test('camera: syntheticFrame renders all six faces through scanFrame with light 
       assert.deepEqual(photoToModelGrid(f, res.photoColors, GUIDE_UP[f]).flat(), fl[f], name + ' / ' + f + ' facelets');
       if (f === 'U' && res.whiteBalance) wb = res.whiteBalance;
     }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6) Issue #4 review P1: three-state whole-face decision
+//    ok     = nine classified cells with confidence >= CONF_MIN + centre +
+//             sharpness all pass;
+//    review = nine classified cells but at least one below the threshold
+//             (must be confirmed / corrected, never auto-accepted);
+//    fail   = unclassified cell(s), heavy blur or centre/geometry failure.
+// ---------------------------------------------------------------------------
+test('camera: scanFrame three-state confidence gate (low-confidence cell never auto-passes)', () => {
+  const { scanFrame, syntheticFrame, CONFIDENCE_MIN } = CubeCamera;
+  assert.equal(CONFIDENCE_MIN, 0.45);
+  const rect = { x: 60, y: 30, w: 120, h: 120 };
+  const quad = [[60, 30], [180, 30], [180, 150], [60, 150]];
+  // Washed-out whitish sticker: classifies as U (white) but with confidence
+  // below the 0.45 threshold - all nine cells still receive a colour.
+  const LOW_RGB = [186, 140, 140];
+
+  // -- F face (identity orientation map): low-confidence photo cell 0 ------
+  {
+    const tokens = [LOW_RGB, 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'];
+    const fr = makeFrame({ tokens, quad, light0: 1, light1: 1 });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'F', rect });
+    assert.deepEqual(res.photoColors, ['U', 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'], 'all nine cells classified');
+    assert.ok(res.photoColors.every(Boolean), 'no unclassified cell');
+    assert.equal(res.colors[0], 'U');
+    assert.equal(res.uncertain[0], true, 'low-confidence cell flagged uncertain');
+    assert.ok(res.confidences[0] < CONFIDENCE_MIN, 'confidence ' + res.confidences[0]);
+    assert.equal(res.centerOk, true, 'centre is fine');
+    assert.equal(res.blurred, false, 'not blurred');
+    assert.equal(res.ok, false, 'low-confidence face must NOT be auto-accepted');
+    assert.equal(res.status, 'review');
+    assert.equal(res.needsConfirm, true);
+    assert.deepEqual(res.lowConfidence, [0]);
+    assert.equal(res.minConfidence, Math.round(res.confidences[0] * 100) / 100);
+    assert.ok(res.minConfidence < CONFIDENCE_MIN);
+    assert.ok(res.warnings.some((w) => /置信度不足/.test(w)), res.warnings.join('|'));
+    assert.ok(res.warnings.some((w) => /不会自动通过/.test(w)), res.warnings.join('|'));
+  }
+
+  // -- U face (mirrored photo -> model map): low photo cell 0 = model index 2
+  {
+    const tokens = [LOW_RGB, 'U', 'U', 'U', 'U', 'U', 'U', 'U', 'U'];
+    const fr = makeFrame({ tokens, quad, light0: 1, light1: 1 });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'U', rect });
+    assert.ok(res.photoColors.every(Boolean), 'all nine photo cells classified');
+    assert.equal(res.photoColors[0], 'U');
+    assert.equal(res.status, 'review', 'mirrored face also stops for confirmation');
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.lowConfidence, [2], 'low cell reported in model order (U photo 0 -> model 2)');
+    assert.equal(res.colors[2], 'U');
+    assert.equal(res.uncertain[2], true);
+    assert.ok(/置信度不足/.test(res.warnings.join('|')));
+  }
+
+  // -- a slightly better sticker (same hue, higher confidence) passes ------
+  {
+    const tokens = [[200, 160, 160], 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'];
+    const fr = makeFrame({ tokens, quad, light0: 1, light1: 1 });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'F', rect });
+    assert.equal(res.status, 'ok', 'confident white cell passes: ' + res.minConfidence);
+    assert.equal(res.ok, true);
+    assert.equal(res.needsConfirm, false);
+    assert.deepEqual(res.lowConfidence, []);
+    assert.ok(res.warnings.length === 0, res.warnings.join('|'));
+  }
+
+  // -- fail states: unclassified cell, heavy blur, wrong centre -----------
+  {
+    const gap = [128, 128, 128]; // grey -> null
+    const fr = makeFrame({ tokens: [gap, 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'], quad, light0: 1, light1: 1 });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'F', rect });
+    assert.equal(res.status, 'fail');
+    assert.equal(res.ok, false);
+    assert.equal(res.photoColors[0], null);
+    assert.deepEqual(res.lowConfidence, [], 'unclassified cells are not "review"');
+  }
+  {
+    const tokens = [LOW_RGB, 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'];
+    const fr = makeFrame({ tokens, quad, light0: 1, light1: 1, blur: 6 });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'F', rect });
+    assert.equal(res.blurred, true);
+    assert.equal(res.status, 'fail', 'blur dominates: fail, not review');
+    assert.equal(res.ok, false);
+  }
+  {
+    const tokens = [LOW_RGB, 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'];
+    const fr = makeFrame({ tokens, quad, light0: 1, light1: 1 });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'U', rect }); // F centre, expected U
+    assert.equal(res.centerOk, false);
+    assert.equal(res.status, 'fail', 'centre mismatch dominates: fail, not review');
+    assert.equal(res.ok, false);
+  }
+
+  // -- syntheticFrame accepts RGB array tokens too (used by UI tests) ------
+  {
+    const fr = syntheticFrame([LOW_RGB, 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F'], { light0: 1, light1: 1 });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'F', rect: fr.rect });
+    assert.equal(res.status, 'review', 'synthetic demo renderer reproduces the review state');
+    assert.ok(res.photoColors.every(Boolean));
+    assert.deepEqual(res.lowConfidence, [0]);
   }
 });

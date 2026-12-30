@@ -439,6 +439,7 @@ HTML = r"""<!DOCTYPE html>
       <div class="cam-actions">
         <button id="btnCameraShot" class="btn primary" type="button">拍摄当前面</button>
         <button id="btnCameraRetake" class="btn" type="button">重拍当前面</button>
+        <button id="btnCameraConfirm" class="btn" type="button">确认本面无误</button>
         <button id="btnCameraSwitch" class="btn" type="button">切换摄像头</button>
         <button id="btnCameraUpload" class="btn" type="button">上传 6 张照片</button>
         <input id="cameraFile" type="file" accept="image/*" multiple hidden>
@@ -449,7 +450,7 @@ HTML = r"""<!DOCTYPE html>
       <div id="cameraWarnings" class="cam-warn hidden"></div>
       <div id="cameraErrors" class="cam-err hidden"></div>
       <div id="cameraGrid" class="cam-grid"></div>
-      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传 6 张照片按同样顺序（U, D, F, B, L, R）；少于 6 张时依次填入未采集的面。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
+      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传 6 张照片按同样顺序（U, D, F, B, L, R）；少于 6 张时依次填入未采集的面。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
     </div>
   </div>
 </div>

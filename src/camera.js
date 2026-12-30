@@ -36,6 +36,10 @@
   // calibration (multiplicative light changes V but preserves H and S).
   var NOMINAL_V = { U: 0.96, D: 0.98, F: 0.65, B: 0.75, L: 1.0, R: 0.80 };
   var NOMINAL_MAX = { U: 245, D: 250, F: 165, B: 190, L: 255, R: 205 };
+  // Minimum per-sticker confidence for an automatic whole-face pass.  A cell
+  // that has a colour but scores below this threshold puts the face into
+  // the 'review' state (needs explicit user confirmation / correction).
+  var CONF_MIN = 0.45;
 
   // Capture guidance: which face sits on TOP of the photo for each face, so
   // that the captured grid can be mapped into the model facelet chart.
@@ -241,11 +245,11 @@
       if (s.spread > 26) {
         conf *= 0.35;
         un = true;
-        if (conf < 0.45) res = { color: null, confidence: conf };
+        if (conf < CONF_MIN) res = { color: null, confidence: conf };
       }
       colors.push(res.color || null);
       confs.push(res.color ? conf : 0);
-      uncertain.push(un || !res.color || conf < 0.45);
+      uncertain.push(un || !res.color || conf < CONF_MIN);
     }
     var centerColor = colors[4] || null;
     var centerOk = faceName ? centerColor === faceName : !!centerColor;
@@ -646,27 +650,56 @@
       uncertain[idx] = !!cls.uncertain[k];
     }
     var unknown = 0;
+    var low = [];
     for (var c = 0; c < 9; c++) {
       if (!colors[c]) {
         unknown++;
         if (unknown <= 4) {
-          warnings.push('第 ' + (((c / 3) | 0) + 1) + ' 行第 ' + ((c % 3) + 1) + ' 列无法识别（可能被手指遮挡或反光），请重拍或点击该格手动改色');
+          var upk = map.indexOf(c);
+          if (upk < 0) upk = c;
+          warnings.push('第 ' + (((upk / 3) | 0) + 1) + ' 行第 ' + ((upk % 3) + 1) + ' 列无法识别（可能被手指遮挡或反光），请重拍或点击该格手动改色');
         }
-      } else if (uncertain[c] && confidences[c] < 0.45) {
-        warnings.push('第 ' + (((c / 3) | 0) + 1) + ' 行第 ' + ((c % 3) + 1) + ' 列识别把握较低，请确认或点击该格改色');
+      } else if (confidences[c] < CONF_MIN || uncertain[c]) {
+        // Classified, but not confident enough to accept automatically.
+        low.push(c);
+        if (low.length <= 4) {
+          var lpk = map.indexOf(c);
+          if (lpk < 0) lpk = c;
+          warnings.push('第 ' + (((lpk / 3) | 0) + 1) + ' 行第 ' + ((lpk % 3) + 1) + ' 列置信度不足（' +
+            Math.round(confidences[c] * 100) + '% < ' + Math.round(CONF_MIN * 100) + '%），请确认颜色或点击该格改色');
+        }
       }
     }
     if (unknown > 4) warnings.push('共有 ' + unknown + ' 格未识别：请把魔方完整放入取景框内再拍');
+    if (low.length) {
+      warnings.push('共有 ' + low.length + ' 格置信度不足：本面不会自动通过，请确认无误或点击红框格改色');
+    }
     var focus = frameSharpness(rgba, width, height, quad);
     var blurred = focus.range > 30 && focus.ratio < 0.10;
     if (blurred) warnings.push('画面较模糊：请靠近并对焦后重拍');
     if (!detected && !opts.rect && !opts.quad) {
       warnings.push('未检测到完整的魔方面，已按取景框中央区域采样（请把魔方放进取景框内）');
     }
-    var classified = 9 - unknown;
-    var ok = !!faceName && cls.centerOk && unknown === 0 && classified >= 6 && !blurred;
+    // Three-state decision (Issue #4 review P1):
+    //   'ok'     auto-accepted: face identified, centre matches, not blurred,
+    //            all nine cells classified with confidence >= CONF_MIN;
+    //   'review' all nine cells have a colour, but at least one is below the
+    //            confidence threshold -> needs explicit confirmation / fix;
+    //   'fail'   unclassified cell(s), heavy blur, or centre/geometry failure.
+    var geometryOk = !!faceName && !!cls.centerOk;
+    var status = 'ok';
+    if (!geometryOk || blurred || unknown > 0) status = 'fail';
+    else if (low.length > 0) status = 'review';
+    var ok = status === 'ok';
+    var minConf = 1;
+    for (c = 0; c < 9; c++) { if (confidences[c] < minConf) minConf = confidences[c]; }
     return {
       ok: ok,
+      status: status,
+      needsConfirm: status === 'review',
+      lowConfidence: low,
+      minConfidence: Math.round(minConf * 100) / 100,
+      confidenceThreshold: CONF_MIN,
       face: faceName,
       detected: detected,
       quad: quad,
@@ -944,7 +977,7 @@
     for (var r = 0; r < 3; r++) {
       for (var c = 0; c < 3; c++) {
         var tok = tokens[r * 3 + c];
-        var rgb = SYNTH_RGB[tok] || [128, 128, 128];
+        var rgb = Array.isArray(tok) ? tok : (SYNTH_RGB[tok] || [128, 128, 128]);
         var cx0 = Math.round(x0 + c * cell) + gap, cx1 = Math.round(x0 + (c + 1) * cell) - gap;
         var cy0 = Math.round(y0 + r * cell) + gap, cy1 = Math.round(y0 + (r + 1) * cell) - gap;
         for (y = cy0; y < cy1; y++) {
@@ -987,6 +1020,7 @@
     GUIDE_UP: GUIDE_UP,
     GUIDE_TEXT: GUIDE_TEXT,
     NOMINAL_V: NOMINAL_V,
+    CONFIDENCE_MIN: CONF_MIN,
     rgbToHsv: rgbToHsv,
     classifyHsv: classifyHsv,
     calibrateCenter: calibrateCenter,
