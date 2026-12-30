@@ -36,6 +36,10 @@
   // calibration (multiplicative light changes V but preserves H and S).
   var NOMINAL_V = { U: 0.96, D: 0.98, F: 0.65, B: 0.75, L: 1.0, R: 0.80 };
   var NOMINAL_MAX = { U: 245, D: 250, F: 165, B: 190, L: 255, R: 205 };
+  // Nominal RGB print colours (same palette as the synthetic renderer).  Used
+  // only by the optional per-photo upload calibration to score how well a
+  // candidate gain explains all nine stickers on a face.
+  var NOMINAL_RGB = { U: [245, 245, 245], D: [250, 215, 0], F: [0, 165, 80], B: [0, 80, 190], L: [255, 120, 0], R: [205, 25, 35] };
   // Minimum per-sticker confidence for an automatic whole-face pass.  A cell
   // that has a colour but scores below this threshold puts the face into
   // the 'review' state (needs explicit user confirmation / correction).
@@ -268,6 +272,138 @@
       whiteBalance: cal.whiteBalance ? cal.whiteBalance.slice() : null,
       expected: faceName || null
     };
+  }
+
+  // ---------------------------------------------------------------------
+  // Per-photo calibration candidate search (Issue #4 P1 follow-up)
+  // ---------------------------------------------------------------------
+  // A still photo has no shared lighting guarantee with the other five
+  // photos: a warm/cool cast can differ per capture.  Upload analysis therefore
+  // evaluates a small deterministic set of colour-balance candidates per photo:
+  //   * the global white balance from the U-face white centre (when known);
+  //   * the local centre calibration used by regular camera scans;
+  //   * a coarse grid of chromatic gains that neutralises warm/cool casts.
+  // Candidates are scored by face-centre match, three-state status, how well
+  // the adjusted stickers fit the nominal print palette, and min confidence.
+  // The best candidate is then passed to scanFrame() as whiteBalance so the
+  // normal mapping / warnings / confidence pipeline still produces the result.
+  // Nothing here runs for camera captures or the synthetic accuracy benchmark
+  // unless opts.autoCalibrate is set.
+  var CALIB_AXIS = [0.70, 0.84, 1.0, 1.19, 1.42];
+  var CALIB_GRID = [];
+  (function () {
+    for (var ri = 0; ri < CALIB_AXIS.length; ri++) {
+      for (var bi = 0; bi < CALIB_AXIS.length; bi++) {
+        CALIB_GRID.push([CALIB_AXIS[ri], 1, CALIB_AXIS[bi]]);
+      }
+    }
+  })();
+
+  function classificationStatus(cls) {
+    if (!cls || !cls.centerOk) return 'fail';
+    var i;
+    for (i = 0; i < 9; i++) if (!cls.colors[i]) return 'fail';
+    for (i = 0; i < 9; i++) {
+      if (!cls.confidences || cls.confidences[i] < CONF_MIN) return 'review';
+      if (cls.uncertain && cls.uncertain[i]) return 'review';
+    }
+    return 'ok';
+  }
+
+  // Mean normalised RGB distance between each adjusted sticker and the
+  // nominal print colour it was classified as.  Brightness is removed per
+  // cell (max-channel normalisation) so exposure gradients do not dominate;
+  // the remaining error measures colour-cast / hue fit.  Lower is better.
+  function faceResidual(samples, cls) {
+    var list = normalizeSamples(samples);
+    var gain = (cls && cls.gain) ? cls.gain : [1, 1, 1];
+    var sum = 0;
+    for (var i = 0; i < 9; i++) {
+      var col = cls && cls.colors ? cls.colors[i] : null;
+      var nom = col ? NOMINAL_RGB[col] : null;
+      var s = list[i];
+      if (!nom || !s || s.n === 0) { sum += 1; continue; }
+      var adj = applyGain(s, gain);
+      var am = Math.max(adj.r, adj.g, adj.b) || 1;
+      var nm = Math.max(nom[0], nom[1], nom[2]) || 1;
+      var dr = adj.r / am - nom[0] / nm;
+      var dg = adj.g / am - nom[1] / nm;
+      var db = adj.b / am - nom[2] / nm;
+      sum += Math.sqrt((dr * dr + dg * dg + db * db) / 3);
+    }
+    return sum / 9;
+  }
+
+  function scoreClassification(samples, cls) {
+    var st = classificationStatus(cls);
+    var minConf = 1;
+    for (var i = 0; i < 9; i++) {
+      var c = (cls.confidences && cls.confidences[i]) || 0;
+      if (c < minConf) minConf = c;
+    }
+    return {
+      status: st,
+      rank: st === 'ok' ? 2 : (st === 'review' ? 1 : 0),
+      centerOk: cls.centerOk ? 1 : 0,
+      residual: faceResidual(samples, cls),
+      minConfidence: minConf
+    };
+  }
+
+  function betterClassification(a, b) {
+    if (a.rank !== b.rank) return a.rank > b.rank;
+    if (a.centerOk !== b.centerOk) return a.centerOk > b.centerOk;
+    if (Math.abs(a.residual - b.residual) > 1e-6) return a.residual < b.residual;
+    if (a.minConfidence !== b.minConfidence) return a.minConfidence > b.minConfidence;
+    return false;
+  }
+
+  function calibrationCandidates(opts) {
+    var list = [];
+    if (opts && opts.whiteBalance && opts.whiteBalance.length === 3) {
+      list.push({ gain: opts.whiteBalance.slice(), source: 'whiteBalance' });
+    }
+    list.push({ gain: null, source: 'center' });
+    var grid = (opts && opts.calibGrid) ? opts.calibGrid : CALIB_GRID;
+    for (var i = 0; i < grid.length; i++) {
+      list.push({ gain: grid[i], source: 'grid' });
+    }
+    return list;
+  }
+
+  function classifyFaceBest(samples, faceName, opts) {
+    opts = opts || {};
+    var cands = calibrationCandidates(opts);
+    var best = null;
+    for (var i = 0; i < cands.length; i++) {
+      var c = cands[i];
+      var cls = classifyFace(samples, faceName, c.gain ? { whiteBalance: c.gain } : {});
+      var q = scoreClassification(samples, cls);
+      if (!best || betterClassification(q, best.quality)) {
+        best = {
+          face: faceName || null,
+          source: c.source,
+          whiteBalance: c.gain ? c.gain.slice() : null,
+          cls: cls,
+          quality: q
+        };
+      }
+    }
+    return best;
+  }
+
+  // Detect the face identity from the centre by trying all six hypotheses with
+  // the same candidate search.  Only hypotheses whose centre truly classifies
+  // as that face are eligible, so an unreadable centre still yields null
+  // instead of a guess.
+  function detectFaceBest(samples, opts) {
+    var best = null;
+    for (var f = 0; f < COLORS.length; f++) {
+      var pick = classifyFaceBest(samples, COLORS[f], opts);
+      if (!pick || !pick.cls.centerOk) continue;
+      if (!best || betterClassification(pick.quality, best.quality)) best = pick;
+    }
+    return best;
   }
 
   // ---------------------------------------------------------------------
@@ -655,10 +791,33 @@
     }
     var samples = sampleFaceQuad(rgba, width, height, quad);
     var wantFace = (opts.face && opts.face !== 'auto') ? opts.face : null;
-    var first = classifyFace(samples, wantFace, opts);
-    var faceName = wantFace || first.centerColor || null;
-    var cls = first;
-    if (!wantFace && faceName) cls = classifyFace(samples, faceName, opts);
+    var first, cls, faceName, calSource = 'center', wbUsed = null;
+    if (opts.autoCalibrate) {
+      if (wantFace) {
+        var pick = classifyFaceBest(samples, wantFace, opts);
+        first = cls = pick.cls;
+        faceName = wantFace;
+        calSource = pick.source;
+        wbUsed = pick.whiteBalance;
+      } else {
+        var autoPick = detectFaceBest(samples, opts);
+        if (autoPick) {
+          first = cls = autoPick.cls;
+          faceName = autoPick.face;
+          calSource = autoPick.source;
+          wbUsed = autoPick.whiteBalance;
+        } else {
+          first = cls = classifyFace(samples, null, opts);
+          faceName = null;
+        }
+      }
+    } else {
+      first = classifyFace(samples, wantFace, opts);
+      faceName = wantFace || first.centerColor || null;
+      cls = first;
+      if (!wantFace && faceName) cls = classifyFace(samples, faceName, opts);
+      if (opts.whiteBalance && opts.whiteBalance.length === 3) calSource = 'whiteBalance';
+    }
     var warnings = [];
     if (!wantFace && !faceName) {
       warnings.push('无法识别中心块颜色：请把魔方放进取景框并保证光线充足');
@@ -739,6 +898,9 @@
       centerColor: cls.centerColor,
       centerOk: cls.centerOk,
       whiteBalance: cls.whiteBalance,
+      gain: cls.gain ? cls.gain.slice() : [1, 1, 1],
+      calibration: calSource,
+      whiteBalanceUsed: wbUsed ? wbUsed.slice() : null,
       sharpness: Math.round(focus.ratio * 100) / 100,
       focus: { edge: Math.round(focus.edge * 10) / 10, range: Math.round(focus.range * 10) / 10 },
       blurred: blurred,
@@ -1007,7 +1169,7 @@
   // cast, specular gloss, box blur and additive noise.  opts.palette maps
   // colour tokens to custom [r,g,b] values (different sticker prints /
   // materials).  Returns { rgba, width, height, quad, rect }.
-  var SYNTH_RGB = { U: [245, 245, 245], D: [250, 215, 0], F: [0, 165, 80], B: [0, 80, 190], L: [255, 120, 0], R: [205, 25, 35] };
+  var SYNTH_RGB = NOMINAL_RGB;
   function syntheticFrame(tokens, opts) {
     opts = opts || {};
     var w = opts.width || 240, h = opts.height || 180;
@@ -1090,6 +1252,7 @@
     GUIDE_UP: GUIDE_UP,
     GUIDE_TEXT: GUIDE_TEXT,
     NOMINAL_V: NOMINAL_V,
+    NOMINAL_RGB: NOMINAL_RGB,
     CONFIDENCE_MIN: CONF_MIN,
     rgbToHsv: rgbToHsv,
     classifyHsv: classifyHsv,
@@ -1097,6 +1260,11 @@
     applyGain: applyGain,
     classifyRgb: classifyRgb,
     classifyFace: classifyFace,
+    classificationStatus: classificationStatus,
+    faceResidual: faceResidual,
+    classifyFaceBest: classifyFaceBest,
+    detectFaceBest: detectFaceBest,
+    CALIB_GRID: CALIB_GRID,
     faceletRC: faceletRC,
     photoToModelIndex: photoToModelIndex,
     photoToModelGrid: photoToModelGrid,

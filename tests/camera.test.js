@@ -885,3 +885,70 @@ test('camera: rotation, mild perspective and resolution variants still scan to t
     check(auto, w + 'x' + h + ' auto');
   }
 });
+
+test('camera: per-photo upload calibration handles mixed warm/cool casts without guessing unreadable centres', () => {
+  const { scanFrame, syntheticFrame, modelToPhotoGrid, GUIDE_UP, FACE_ORDER, NOMINAL_RGB } = CubeCamera;
+  assert.deepEqual(NOMINAL_RGB, STICKER_RGB, 'exported nominal palette matches the synthetic sticker RGB');
+  const rng = RandomState.mulberry32(20261232);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  // Distinct warm/cool casts per photo (the U cast and the D/F casts point in
+  // opposite directions, so blindly applying the U white balance to every
+  // photo would corrupt some faces).
+  const casts = {
+    U: [1.30, 1.0, 0.78], D: [0.82, 1.0, 1.20], F: [1.35, 1.0, 0.70],
+    B: [0.90, 1.0, 1.10], L: [1.15, 1.0, 0.86], R: [0.92, 1.0, 1.08]
+  };
+  const frames = {};
+  for (let i = 0; i < FACE_ORDER.length; i++) {
+    const f = FACE_ORDER[i];
+    const photo = modelToPhotoGrid(f, fl[f], GUIDE_UP[f]);
+    const fr = syntheticFrame(photo, { seed: 121 + i, light0: 0.72, light1: 1.0, cast: casts[f], noise: 3 });
+    frames[f] = { fr, truth: fl[f][0].concat(fl[f][1], fl[f][2]) };
+  }
+  // 1) Upload calibration (autoCalibrate) with no global WB yet: every face
+  //    identity and every sticker is still recovered correctly.
+  for (const f of FACE_ORDER) {
+    const fr = frames[f].fr;
+    const res = scanFrame(fr.rgba, fr.width, fr.height, {
+      face: 'auto', fallbackRect: fr.rect, whiteBalance: null, autoCalibrate: true
+    });
+    assert.equal(res.face, f, f + ': face detected from centre under its own cast');
+    assert.equal(res.status, 'ok', f + ': status ok (' + JSON.stringify(res.warnings) + ')');
+    assert.deepEqual(res.colors, frames[f].truth, f + ': every cell matches truth');
+    assert.ok(['grid', 'center', 'whiteBalance'].includes(res.calibration), f + ': calibration source reported');
+    assert.ok(Array.isArray(res.gain) && res.gain.length === 3, f + ': gain reported');
+  }
+  // 2) Applying U's white balance (warm) to photos with cool/opposite casts
+  //    must not break them: candidate scoring falls back to per-photo
+  //    calibration when the global WB is the worse explanation.
+  const uRes = scanFrame(frames.U.fr.rgba, frames.U.fr.width, frames.U.fr.height, {
+    face: 'U', rect: frames.U.fr.rect, whiteBalance: null
+  });
+  assert.ok(uRes.whiteBalance && uRes.whiteBalance.length === 3, 'U white centre yields a white balance');
+  for (const f of FACE_ORDER) {
+    const fr = frames[f].fr;
+    const fixed = scanFrame(fr.rgba, fr.width, fr.height, {
+      face: f, upFace: GUIDE_UP[f], fallbackRect: fr.rect,
+      whiteBalance: uRes.whiteBalance, autoCalibrate: true
+    });
+    assert.equal(fixed.status, 'ok', f + ': fixed-face status with global WB candidate');
+    assert.deepEqual(fixed.colors, frames[f].truth, f + ': fixed-face colours with global WB candidate');
+    const auto = scanFrame(fr.rgba, fr.width, fr.height, {
+      face: 'auto', fallbackRect: fr.rect, whiteBalance: uRes.whiteBalance, autoCalibrate: true
+    });
+    assert.equal(auto.face, f, f + ': auto face identity with global WB candidate');
+    assert.deepEqual(auto.colors, frames[f].truth, f + ': auto colours with global WB candidate');
+  }
+  // 3) An unreadable purple centre must stay unknown even with the gain grid;
+  //    the calibration search must not "invent" a face from a uniform colour.
+  const purple = [150, 0, 150];
+  const bad = syntheticFrame([purple, purple, purple, purple, purple, purple, purple, purple, purple], { light0: 1, light1: 1 });
+  const bres = scanFrame(bad.rgba, bad.width, bad.height, {
+    face: 'auto', fallbackRect: bad.rect, autoCalibrate: true
+  });
+  assert.equal(bres.face, null, 'uniform purple frame has no detectable face');
+  assert.equal(bres.status, 'fail');
+});

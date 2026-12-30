@@ -1335,9 +1335,20 @@
     var cam = this.camera;
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
     cam.faces[face] = entry;
+    var wbChanged = false;
     if (face === 'U' && whiteBalance && whiteBalance.length === 3) {
-      cam.whiteBalance = whiteBalance.slice();
+      var oldWb = cam.whiteBalance;
+      if (!oldWb || oldWb.length !== 3 || oldWb[0] !== whiteBalance[0] ||
+          oldWb[1] !== whiteBalance[1] || oldWb[2] !== whiteBalance[2]) {
+        cam.whiteBalance = whiteBalance.slice();
+        wbChanged = true;
+      }
     }
+    // Issue #4 P1 follow-up: once the U-face white balance becomes available
+    // (or changes), pending uploads and already-adopted upload faces must be
+    // recomputed from their raw frames.  Otherwise their import-time result
+    // (computed before U was adopted) would be stale.
+    if (wbChanged) this.cameraResyncWhiteBalance(face);
     cam.errors = [];
     if (!entry.ok && (entry.status === 'review' || entry.needsConfirm)) {
       // All nine cells have a colour, but at least one is below the
@@ -1409,6 +1420,7 @@
     if (!e.uncertain || e.uncertain.length !== 9) e.uncertain = [false, false, false, false, false, false, false, false, false];
     if (!e.lowConfidence) e.lowConfidence = [];
     var next = CAMERA.cycleColor(e.photoColors[idx]);
+    e.userEdited = true;
     e.photoColors[idx] = next;
     var map = CAMERA.photoToModelIndex(f, CAMERA.GUIDE_UP[f]);
     var mi = map[idx];
@@ -1497,7 +1509,7 @@
       preview: preview || null,
       frame: { rgba: rgba, width: width, height: height },
       rotation: 0, face: null, detectedFace: null, centerColor: null,
-      faceMismatch: false, result: null
+      faceMismatch: false, confirmReplace: false, result: null
     };
     this.analyzeUploadItem(item);
     cam.uploads.push(item);
@@ -1511,32 +1523,80 @@
     return item;
   };
 
+  // Rotate a stored upload frame, run auto face detection and (when a face is
+  // assigned) a fixed-face scan.  autoCalibrate lets scanFrame pick the best
+  // per-photo colour balance (global U white balance, local centre calibration
+  // or a chromatic cast-neutralising gain grid) so photos with different
+  // warm/cool casts stay correct regardless of adoption order.
+  CubeApp.prototype.scanUploadPhoto = function (frame, rotation, face, whiteBalance) {
+    if (!CAMERA || !frame) return null;
+    var rot = ((rotation || 0) % 4 + 4) % 4;
+    var fr = rot ? CAMERA.rotateRgba(frame.rgba, frame.width, frame.height, rot)
+      : { rgba: frame.rgba, width: frame.width, height: frame.height };
+    var rect = CAMERA.defaultGuideRect(fr.width, fr.height);
+    var wb = (whiteBalance && whiteBalance.length === 3) ? whiteBalance.slice() : null;
+    var auto = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
+      face: 'auto', fallbackRect: rect, whiteBalance: wb, autoCalibrate: true
+    });
+    var res = auto;
+    if (face) {
+      res = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
+        face: face,
+        upFace: CAMERA.GUIDE_UP[face],
+        fallbackRect: rect,
+        whiteBalance: wb,
+        autoCalibrate: true
+      });
+    }
+    return { auto: auto, res: res };
+  };
+
+  CubeApp.prototype.uploadEntryMeta = function (item) {
+    return {
+      name: item.name || '',
+      preview: item.preview || null,
+      frame: item.frame,
+      rotation: ((item.rotation || 0) % 4 + 4) % 4,
+      detectedFace: item.detectedFace || null
+    };
+  };
+
+  // Recompute pending uploads and already-adopted upload faces from their raw
+  // frames with the latest cam.whiteBalance.  Manually edited / confirmed
+  // faces are left untouched (userEdited).  Does not touch status/UI so the
+  // caller (cameraStoreFace / acceptAllUploads) keeps control of messaging.
+  CubeApp.prototype.cameraResyncWhiteBalance = function (skipFace) {
+    var cam = this.camera;
+    if (!CAMERA) return;
+    var i, f;
+    if (cam.uploads && cam.uploads.length) {
+      for (i = 0; i < cam.uploads.length; i++) this.analyzeUploadItem(cam.uploads[i]);
+    }
+    for (i = 0; i < CAMERA_FACES.length; i++) {
+      f = CAMERA_FACES[i];
+      if (f === skipFace) continue;
+      var e = cam.faces[f];
+      if (!e || e.source !== 'upload' || !e.upload || e.userEdited) continue;
+      var scanned = this.scanUploadPhoto(e.upload.frame, e.upload.rotation, f, cam.whiteBalance);
+      if (!scanned || !scanned.res) continue;
+      var next = this.cameraEntryFromScan(scanned.res, 'upload');
+      next.upload = e.upload;
+      cam.faces[f] = next;
+    }
+  };
+
   // Analyse a pending upload: rotate the stored pixels, detect the face from
   // the centre sticker (face: 'auto') and rescan with the assigned face.
   CubeApp.prototype.analyzeUploadItem = function (item) {
     if (!CAMERA || !item || !item.frame) return item;
     var cam = this.camera;
-    var f = item.frame;
-    var rot = ((item.rotation || 0) % 4 + 4) % 4;
-    var fr = rot ? CAMERA.rotateRgba(f.rgba, f.width, f.height, rot)
-      : { rgba: f.rgba, width: f.width, height: f.height };
-    var rect = CAMERA.defaultGuideRect(fr.width, fr.height);
-    var wb = (cam.whiteBalance && cam.whiteBalance.length === 3) ? cam.whiteBalance.slice() : null;
-    var auto = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
-      face: 'auto', fallbackRect: rect, whiteBalance: wb
-    });
+    var scan = this.scanUploadPhoto(item.frame, item.rotation, item.face, cam.whiteBalance);
+    if (!scan) return item;
+    var auto = scan.auto;
+    var res = scan.res;
     item.detectedFace = auto.face || null;
     item.centerColor = auto.centerColor || null;
     if (!item.face && item.detectedFace) item.face = item.detectedFace;
-    var res = auto;
-    if (item.face) {
-      res = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
-        face: item.face,
-        upFace: CAMERA.GUIDE_UP[item.face],
-        fallbackRect: rect,
-        whiteBalance: wb
-      });
-    }
     item.result = {
       colors: res.colors.slice(),
       photoColors: res.photoColors.slice(),
@@ -1550,7 +1610,10 @@
       confidences: (res.confidences || []).slice(),
       uncertain: (res.uncertain || []).slice(),
       minConfidence: res.minConfidence,
-      whiteBalance: (res.whiteBalance && res.whiteBalance.length === 3) ? res.whiteBalance.slice() : null
+      whiteBalance: (res.whiteBalance && res.whiteBalance.length === 3) ? res.whiteBalance.slice() : null,
+      whiteBalanceUsed: (res.whiteBalanceUsed && res.whiteBalanceUsed.length === 3) ? res.whiteBalanceUsed.slice() : null,
+      calibration: res.calibration || null,
+      gain: res.gain ? res.gain.slice() : null
     };
     item.faceMismatch = !!(item.face && item.detectedFace && item.detectedFace !== item.face);
     return item;
@@ -1563,6 +1626,7 @@
     var item = cam.uploads && cam.uploads[index];
     if (!item || !CAMERA) return false;
     item.rotation = ((item.rotation || 0) + 1) % 4;
+    item.confirmReplace = false;
     this.analyzeUploadItem(item);
     var zh = CAMERA.COLOR_ZH || {};
     cam.errors = [];
@@ -1582,6 +1646,7 @@
     var item = cam.uploads && cam.uploads[index];
     if (!item || !CAMERA) return false;
     item.face = face;
+    item.confirmReplace = false;
     this.analyzeUploadItem(item);
     cam.errors = [];
     var zh = CAMERA.COLOR_ZH || {};
@@ -1624,12 +1689,28 @@
       this.renderCameraUI();
       return false;
     }
+    var occupied = !!cam.faces[item.face];
+    if (occupied && !item.confirmReplace) {
+      item.confirmReplace = true;
+      cam.errors = [item.face + ' 面已有采集结果：再次点击「采用此照片」将替换该面原有结果；若不想替换，请点「丢弃」或切换面身份。'];
+      this.cameraSetStatus(item.face + ' 面已有采集结果：再次点击「采用此照片」将显式替换原有结果。');
+      this.renderCameraUI();
+      return false;
+    }
+    // Never use the result cached when the photo was added: re-scan the original frame
+    // with the latest U-face white balance (Issue #4 P1 follow-up).
+    this.analyzeUploadItem(item);
     var entry = this.cameraEntryFromScan(item.result, 'upload');
+    entry.upload = this.uploadEntryMeta(item);
     cam.uploads.splice(index, 1);
     this.cameraStoreFace(item.face, entry, item.result && item.result.whiteBalance);
+    var notes = [];
+    if (occupied) notes.push('已替换 ' + item.face + ' 面原有结果');
     if (item.faceMismatch) {
-      this.cameraSetStatus(this.camera.status + '（注意：照片中心块识别为 ' + item.detectedFace +
-        '，与所选 ' + item.face + ' 面不一致，请核对或点击网格改色）');
+      notes.push('注意：照片中心块识别为 ' + item.detectedFace + '，与所选 ' + item.face + ' 面不一致，请核对或点击网格改色');
+    }
+    if (notes.length) {
+      this.cameraSetStatus(this.camera.status + '（' + notes.join('；') + '）');
       if (this.el && this.el.cameraStatus) this.el.cameraStatus.textContent = this.camera.status;
     }
     return true;
@@ -1637,23 +1718,73 @@
 
   CubeApp.prototype.acceptAllUploads = function () {
     var cam = this.camera;
-    var list = (cam.uploads || []).slice();
-    if (!list.length) { this.cameraSetStatus('没有待采用的上传照片。'); return 0; }
+    var pending = (cam.uploads || []).slice();
+    if (!pending.length) { this.cameraSetStatus('没有待采用的上传照片。'); return 0; }
     if (!CAMERA) return 0;
-    var remaining = [], accepted = 0, mismatched = 0;
-    for (var i = 0; i < list.length; i++) {
-      var item = list[i];
-      if (!item.face) { remaining.push(item); continue; }
+    var remaining = pending.slice();
+    var conflicts = [];
+    var conflictSeen = {};
+    var accepted = 0, mismatched = 0;
+    var i, j;
+    // First refresh every pending item against the latest white balance and
+    // run auto face detection so counts below are current.
+    for (i = 0; i < pending.length; i++) this.analyzeUploadItem(pending[i]);
+    for (i = 0; i < pending.length; i++) {
+      var item = pending[i];
+      if (remaining.indexOf(item) < 0) continue;
+      var face = item.face;
+      if (!face) continue;
+      // Count still-pending photos that point at this face (including ones
+      // whose centre detection may have changed after a U-face resync).
+      var same = 0;
+      for (j = 0; j < pending.length; j++) {
+        if (remaining.indexOf(pending[j]) >= 0 && pending[j].face === face) same++;
+      }
+      if (same > 1) {
+        if (!conflictSeen[face]) {
+          conflictSeen[face] = true;
+          conflicts.push(face + ' 面：本批次有 ' + same + ' 张待采用照片都指向该面' +
+            (cam.faces[face] ? '（且该面已有采集结果）' : '') +
+            '，批量采用不会覆盖，请逐张核对后用「采用此照片」显式选择替换或丢弃');
+        }
+        continue;
+      }
+      if (cam.faces[face]) {
+        if (!conflictSeen[face]) {
+          conflictSeen[face] = true;
+          conflicts.push(face + ' 面：已有采集结果，批量采用不会覆盖，请先清空/重拍该面或逐张点「采用此照片」显式替换');
+        }
+        continue;
+      }
+      // Re-scan with the latest white balance (U may have been adopted earlier
+      // in this batch) and adopt.
+      this.analyzeUploadItem(item);
       var entry = this.cameraEntryFromScan(item.result, 'upload');
+      entry.upload = this.uploadEntryMeta(item);
       if (item.faceMismatch) mismatched++;
       this.cameraStoreFace(item.face, entry, item.result && item.result.whiteBalance);
+      var pos = remaining.indexOf(item);
+      if (pos >= 0) remaining.splice(pos, 1);
       accepted++;
     }
     cam.uploads = remaining;
+    cam.errors = conflicts.slice();
+    var noFace = 0;
+    for (i = 0; i < remaining.length; i++) if (!remaining[i].face) noFace++;
     if (accepted) {
-      this.cameraSetStatus('已采用 ' + accepted + ' 张上传照片' +
-        (mismatched ? '（其中 ' + mismatched + ' 张中心块与所选面不一致，请核对）' : '') +
-        (remaining.length ? '；仍有 ' + remaining.length + ' 张无法识别中心块，请手动选择对应的面。' : '。请检查六面状态（按提示确认/改色）后，再点「校验并载入 3D」。'));
+      var msg = '已采用 ' + accepted + ' 张上传照片' +
+        (mismatched ? '（其中 ' + mismatched + ' 张中心块与所选面不一致，请核对）' : '');
+      if (conflicts.length) msg += '；已跳过 ' + conflicts.length + ' 个冲突面（' + conflicts.join('；') + '）';
+      if (remaining.length) {
+        msg += noFace
+          ? '；仍有 ' + noFace + ' 张无法识别中心块，请手动选择对应的面。'
+          : '；仍有 ' + remaining.length + ' 张照片未采用，请核对下方提示。';
+      } else {
+        msg += '。请检查六面状态（按提示确认/改色）后，再点「校验并载入 3D」。';
+      }
+      this.cameraSetStatus(msg);
+    } else if (conflicts.length) {
+      this.cameraSetStatus('没有可自动采用的照片：已跳过重复或已采集面的照片（' + conflicts.join('；') + '）。请核对后逐张点「采用此照片」显式替换或丢弃。');
     } else {
       this.cameraSetStatus('没有可自动采用的照片：' + remaining.length + ' 张无法识别中心块，请逐张点击对应面的按钮指定面身份后再采用。');
     }
@@ -1751,6 +1882,7 @@
     e.uncertain = [false, false, false, false, false, false, false, false, false];
     e.lowConfidence = [];
     e.warnings = [];
+    e.userEdited = true;
     e.ok = true;
     e.needsConfirm = false;
     e.status = 'ok';
@@ -1918,6 +2050,11 @@
       if (el.cameraUploadList) {
         var uh = [];
         var ucmin = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+        var ucounts = {};
+        for (var uci = 0; uci < uploads.length; uci++) {
+          var ucf0 = uploads[uci].face;
+          if (ucf0) ucounts[ucf0] = (ucounts[ucf0] || 0) + 1;
+        }
         for (var u = 0; u < uploads.length; u++) {
           var it = uploads[u];
           var r = it.result || {};
@@ -1943,7 +2080,15 @@
               '" style="background:' + uhex + '" title="' + (utok ? utok + ' ' + (zh[utok] || '') : '?') + '"></span>');
           }
           var uwl = (r.warnings || []).slice(0, 2).join('；');
-          var uhint = uf ? ((guide[uf] || '') + (it.faceMismatch ? ' · ⚠ 中心块识别为 ' + it.detectedFace + '，与所选 ' + uf + ' 面不一致' : '')) : '请先选择这张照片对应的面';
+          var unote = '';
+          if (uf && ucounts[uf] > 1) {
+            unote = ' ⚠ 本批次有 ' + ucounts[uf] + ' 张照片都指向 ' + uf + ' 面' +
+              (cam.faces[uf] ? '（且该面已有采集结果）' : '') +
+              '：批量采用会跳过，请逐张核对后用「采用此照片」明确选择';
+          } else if (uf && cam.faces[uf]) {
+            unote = ' ⚠ ' + uf + ' 面已有采集结果：批量采用不会覆盖，点「采用此照片」需再次确认替换';
+          }
+          var uhint = uf ? ((guide[uf] || '') + (it.faceMismatch ? ' · ⚠ 中心块识别为 ' + it.detectedFace + '，与所选 ' + uf + ' 面不一致' : '') + unote) : '请先选择这张照片对应的面';
           uh.push('<div class="upload-item status-' + ust + '" data-upload-index="' + u + '">' +
             '<div class="upload-thumb-wrap">' +
             (it.preview ? '<img class="upload-thumb" src="' + escHtml(it.preview) + '" alt="" style="transform:rotate(' + ((it.rotation || 0) * 90) + 'deg)">' : '') +

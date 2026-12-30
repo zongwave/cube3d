@@ -913,3 +913,207 @@ test('camera UI: resolution changes re-align the guide box; camera switching sto
     assert.equal(JSON.stringify(app.cube.getFacelets()), before, 'closing the camera never mutates the cube');
   }
 });
+
+test('camera UI: upload re-scans with the latest U white balance and is order-independent (P1)', () => {
+  const rng = RandomState.mulberry32(20261233);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  const truth = {};
+  for (const f of CubeCamera.FACE_ORDER) truth[f] = fl[f][0].concat(fl[f][1], fl[f][2]);
+  const expectedState = CubeCamera.faceletString(fl);
+  // Distinct warm/cool casts per photo, including opposite directions between
+  // U and other faces: applying U's white balance blindly would corrupt them.
+  const casts = {
+    U: [1.30, 1.0, 0.78], D: [0.82, 1.0, 1.20], F: [1.35, 1.0, 0.70],
+    B: [0.90, 1.0, 1.10], L: [1.15, 1.0, 0.86], R: [0.92, 1.0, 1.08]
+  };
+  const frames = {};
+  for (let i = 0; i < CubeCamera.FACE_ORDER.length; i++) {
+    const f = CubeCamera.FACE_ORDER[i];
+    const photo = CubeCamera.modelToPhotoGrid(f, fl[f], CubeCamera.GUIDE_UP[f]);
+    const fr = CubeCamera.syntheticFrame(photo, { seed: 221 + i, light0: 0.72, light1: 1.0, cast: casts[f], noise: 3 });
+    frames[f] = { photo, fr };
+  }
+  const addAll = (app, order) => {
+    const items = {};
+    for (const f of order) {
+      const fr = frames[f].fr;
+      items[f] = app.addUploadItem(f.toLowerCase() + '.png', null, fr.rgba, fr.width, fr.height);
+    }
+    return items;
+  };
+
+  // A) out-of-order import; adopt U first (sets WB), then adopt the rest.
+  {
+    const app = makeApp();
+    app.openCamera();
+    const items = addAll(app, ['F', 'R', 'U', 'B', 'L', 'D']);
+    assert.equal(app.camera.whiteBalance, null, 'no white balance before U is adopted');
+    for (const f of CubeCamera.FACE_ORDER) {
+      assert.equal(items[f].detectedFace, f, f + ': face detected from centre');
+      assert.equal(items[f].face, f, f + ': suggested face');
+    }
+    const before = {};
+    for (const f of CubeCamera.FACE_ORDER) before[f] = items[f].result;
+    // Poison one cached pending result: adopting U must re-analyse all pending
+    // photos from their raw frames instead of keeping the import-time cache.
+    items.D.result.colors = new Array(9).fill(null);
+    items.D.result.ok = false;
+    items.D.result.status = 'fail';
+    const uIdx = app.camera.uploads.indexOf(items.U);
+    assert.equal(app.acceptUploadItem(uIdx), true);
+    assert.ok(Array.isArray(app.camera.whiteBalance) && app.camera.whiteBalance.length === 3, 'U adoption updates white balance');
+    assert.deepEqual(app.camera.faces.U.colors, truth.U);
+    for (const f of ['F', 'R', 'B', 'L', 'D']) {
+      assert.notStrictEqual(items[f].result, before[f], f + ': pending photo re-analysed after U adoption');
+      assert.deepEqual(items[f].result.colors, truth[f], f + ': pending result matches truth after U adoption');
+    }
+    assert.equal(items.D.result.status, 'ok', 'poisoned stale cache repaired by re-analysis');
+    for (const f of ['D', 'L', 'R', 'F', 'B']) {
+      const idx = app.camera.uploads.indexOf(items[f]);
+      assert.equal(app.acceptUploadItem(idx), true, f + ': adopted');
+      assert.deepEqual(app.camera.faces[f].colors, truth[f], f + ': adopted face matches truth');
+    }
+    assert.equal(app.camera.uploads.length, 0);
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), expectedState, 'A: reconstructed cube matches truth');
+    assert.deepEqual(app.cube.getFacelets(), fl);
+  }
+
+  // B) reverse adoption order (U last): previously adopted upload faces must
+  //    be resynchronised from their raw frames once U sets the white balance.
+  {
+    const app = makeApp();
+    app.openCamera();
+    const items = addAll(app, ['D', 'L', 'R', 'F', 'B', 'U']);
+    const entriesBefore = {};
+    for (const f of ['D', 'L', 'R', 'F', 'B']) {
+      const idx = app.camera.uploads.indexOf(items[f]);
+      assert.equal(app.acceptUploadItem(idx), true);
+      assert.equal(app.camera.whiteBalance, null, f + ': no WB before U');
+      assert.deepEqual(app.camera.faces[f].colors, truth[f]);
+      entriesBefore[f] = app.camera.faces[f];
+    }
+    app.camera.faces.D.colors = new Array(9).fill(null);
+    app.camera.faces.D.ok = false;
+    app.camera.faces.D.status = 'fail';
+    const uIdx = app.camera.uploads.indexOf(items.U);
+    assert.equal(app.acceptUploadItem(uIdx), true);
+    assert.ok(Array.isArray(app.camera.whiteBalance) && app.camera.whiteBalance.length === 3, 'U last still sets white balance');
+    for (const f of ['D', 'L', 'R', 'F', 'B']) {
+      assert.notStrictEqual(app.camera.faces[f], entriesBefore[f], f + ': adopted upload face resynced after U WB');
+      assert.equal(app.camera.faces[f].source, 'upload');
+      assert.deepEqual(app.camera.faces[f].colors, truth[f], f + ': resynced face matches truth');
+    }
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), expectedState, 'B: same correct state as order A');
+  }
+
+  // C) bulk adopt in another shuffled order (U in the middle) yields the same state.
+  {
+    const app = makeApp();
+    app.openCamera();
+    addAll(app, ['B', 'U', 'R', 'D', 'L', 'F']);
+    assert.equal(app.acceptAllUploads(), 6);
+    assert.equal(app.camera.uploads.length, 0);
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), expectedState, 'C: bulk adopt matches truth');
+  }
+});
+
+test('camera UI: duplicate / already-collected faces are never silently overwritten by uploads (P2)', () => {
+  const rng = RandomState.mulberry32(20261234);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  const frames = {};
+  for (const f of ['F', 'R', 'D']) {
+    const photo = CubeCamera.modelToPhotoGrid(f, fl[f], CubeCamera.GUIDE_UP[f]);
+    const fr = CubeCamera.syntheticFrame(photo, { seed: 331 + f.charCodeAt(0), light0: 0.78, light1: 1.05, noise: 2 });
+    frames[f] = { fr, truth: fl[f][0].concat(fl[f][1], fl[f][2]) };
+  }
+
+  // 1) Batch with two photos for the same empty face: batch adopts neither;
+  //    a single explicit adopt works; a second adopt into the now-occupied
+  //    slot requires a second confirming click.
+  {
+    const app = makeApp();
+    app.openCamera();
+    const frF = frames.F.fr;
+    const f1 = app.addUploadItem('f1.png', null, frF.rgba, frF.width, frF.height);
+    const f2 = app.addUploadItem('f2.png', null, frF.rgba, frF.width, frF.height);
+    assert.equal(f1.face, 'F');
+    assert.equal(f2.face, 'F');
+    assert.equal(app.acceptAllUploads(), 0, 'duplicate batch face not auto-adopted');
+    assert.equal(app.camera.faces.F, null, 'no face slot written');
+    assert.equal(app.camera.uploads.length, 2, 'both photos stay pending');
+    assert.ok(app.camera.errors.some((x) => /F 面/.test(x) && /本批次有 2 张/.test(x) && /不会覆盖/.test(x)),
+      app.camera.errors.join('|'));
+    assert.ok(/重复|跳过/.test(app.camera.status), app.camera.status);
+    assert.ok(/批量采用会跳过/.test(app.el.cameraUploadList.innerHTML), 'UI warns about duplicate face in batch');
+    assert.equal(app.acceptUploadItem(0), true, 'single adopt into an empty slot needs no extra confirmation');
+    assert.deepEqual(app.camera.faces.F.colors, frames.F.truth);
+    assert.equal(app.camera.uploads.length, 1);
+    const snapshot = JSON.stringify(app.camera.faces.F);
+    const pending = app.camera.uploads[0];
+    assert.equal(app.acceptUploadItem(0), false, 'occupied slot requires explicit replacement confirmation');
+    assert.equal(JSON.stringify(app.camera.faces.F), snapshot, 'face slot unchanged on first occupied click');
+    assert.equal(app.camera.uploads.length, 1, 'photo remains pending');
+    assert.equal(pending.confirmReplace, true);
+    assert.ok(app.camera.errors.some((x) => /F 面/.test(x) && /已有采集结果/.test(x) && /再次点击/.test(x)),
+      app.camera.errors.join('|'));
+    assert.ok(/已有采集结果/.test(app.el.cameraUploadList.innerHTML), 'UI warns occupied slot');
+    assert.equal(app.acceptUploadItem(0), true, 'second explicit click replaces');
+    assert.equal(app.camera.uploads.length, 0);
+    assert.deepEqual(app.camera.faces.F.colors, frames.F.truth);
+    assert.ok(/替换/.test(app.camera.status), app.camera.status);
+  }
+
+  // 2) Already-collected F + two new F photos + one D photo: bulk adopts only
+  //    D; existing F is untouched; both new F photos stay pending with both
+  //    duplicate-batch and already-collected reasons shown.
+  {
+    const app = makeApp();
+    app.openCamera();
+    const frF = frames.F.fr;
+    const frD = frames.D.fr;
+    app.addUploadItem('pre-f.png', null, frF.rgba, frF.width, frF.height);
+    assert.equal(app.acceptUploadItem(0), true);
+    const preEntry = app.camera.faces.F;
+    const preJson = JSON.stringify(preEntry);
+    const nf1 = app.addUploadItem('new-f1.png', null, frF.rgba, frF.width, frF.height);
+    const nf2 = app.addUploadItem('new-f2.png', null, frF.rgba, frF.width, frF.height);
+    app.addUploadItem('d.png', null, frD.rgba, frD.width, frD.height);
+    assert.equal(app.acceptAllUploads(), 1, 'only the unambiguous D photo is adopted');
+    assert.equal(app.camera.faces.F, preEntry, 'collected F entry not replaced');
+    assert.equal(JSON.stringify(app.camera.faces.F), preJson, 'collected F content unchanged');
+    assert.deepEqual(app.camera.faces.D.colors, frames.D.truth);
+    assert.equal(app.camera.uploads.length, 2, 'both conflicting F photos stay pending');
+    assert.ok(app.camera.uploads.includes(nf1) && app.camera.uploads.includes(nf2));
+    assert.ok(app.camera.errors.some((x) => /F 面/.test(x) && /本批次有 2 张/.test(x) && /已有采集结果/.test(x)),
+      app.camera.errors.join('|'));
+    assert.ok(/已跳过/.test(app.camera.status), app.camera.status);
+  }
+
+  // 3) Already-collected F + a single new F photo: bulk refuses to overwrite.
+  {
+    const app = makeApp();
+    app.openCamera();
+    const frF = frames.F.fr;
+    app.addUploadItem('pre-f.png', null, frF.rgba, frF.width, frF.height);
+    assert.equal(app.acceptUploadItem(0), true);
+    const preEntry = app.camera.faces.F;
+    const preJson = JSON.stringify(preEntry);
+    app.addUploadItem('new-f.png', null, frF.rgba, frF.width, frF.height);
+    assert.equal(app.acceptAllUploads(), 0, 'occupied face is not overwritten by bulk adopt');
+    assert.equal(app.camera.faces.F, preEntry);
+    assert.equal(JSON.stringify(app.camera.faces.F), preJson);
+    assert.equal(app.camera.uploads.length, 1);
+    assert.ok(app.camera.errors.some((x) => /F 面：已有采集结果/.test(x) && /不会覆盖/.test(x)),
+      app.camera.errors.join('|'));
+    assert.ok(/已有采集结果/.test(app.el.cameraUploadList.innerHTML), 'UI warns about occupied face');
+  }
+});
