@@ -181,6 +181,57 @@ CSS += r"""
 .help-table code { color: #c9e6ff; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; }
 .muted { color: var(--muted); font-size: 11px; line-height: 1.6; }
 .mono.warn { color: #ffb3b3; }
+/* 教学面板：阶段 / 目标块 / 公式 / 分组与步骤列表 */
+.lesson {
+  position: absolute; top: 76px; right: 22px; width: 300px;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 18px; padding: 13px 13px 12px;
+  box-shadow: var(--shadow); backdrop-filter: blur(12px);
+  z-index: 4; max-height: calc(100vh - 220px); overflow: auto;
+}
+.lesson-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.lesson-head strong { font-size: 13px; letter-spacing: .08em; color: #d7e5fb; }
+.lesson-phases { display: flex; gap: 6px; margin-bottom: 9px; flex-wrap: wrap; }
+.phase-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid rgba(120,160,210,0.18); border-radius: 999px;
+  padding: 3px 8px; font-size: 10px; color: var(--muted); background: rgba(6,12,22,0.45);
+}
+.phase-chip b { font-size: 10px; letter-spacing: .04em; font-weight: 700; color: #cfe0f7; }
+.phase-chip i { font-style: normal; font-size: 9px; opacity: .8; }
+.phase-chip.active { border-color: rgba(255,217,74,0.65); background: rgba(255,217,74,0.12); color: var(--accent); }
+.phase-chip.active b { color: var(--accent); }
+.phase-chip.done { border-color: rgba(66,211,146,0.45); color: var(--good); }
+.phase-chip.done b { color: var(--good); }
+.phase-chip.skip { opacity: .55; }
+.lesson-now { background: rgba(6,12,22,0.45); border: 1px solid rgba(120,160,210,0.14); border-radius: 12px; padding: 9px 10px; }
+.lesson-title { font-size: 13px; font-weight: 800; color: var(--accent); letter-spacing: .02em; }
+.lesson-desc { font-size: 11px; color: #d7e5fb; margin-top: 3px; line-height: 1.5; }
+.lesson-target { font-size: 10.5px; color: #9fd8ff; margin-top: 4px; line-height: 1.5; }
+.lesson-formula { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.lesson-formula .tok {
+  display: inline-block; padding: 1px 5px; border-radius: 5px; font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: rgba(120,160,210,0.12); color: #b9cbe8;
+}
+.lesson-formula .tok.done { background: rgba(66,211,146,0.14); color: var(--good); }
+.lesson-formula .tok.cur { background: rgba(255,217,74,0.92); color: #231b02; font-weight: 800; }
+.lesson-sub { font-size: 10px; letter-spacing: .12em; color: var(--muted); margin: 9px 0 5px; }
+.lesson-groups, .lesson-steps { display: flex; flex-direction: column; gap: 4px; }
+.lesson-groups .grp, .lesson-steps .st {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; text-align: left; border: 1px solid rgba(120,160,210,0.14);
+  background: rgba(6,12,22,0.45); color: #d7e5fb; border-radius: 9px;
+  padding: 5px 8px; font-size: 11px; cursor: pointer; font-family: inherit;
+}
+.lesson-steps .st { justify-content: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.lesson-steps .st i { font-style: normal; font-size: 9.5px; color: var(--muted); }
+.lesson-groups .grp:hover, .lesson-steps .st:hover { border-color: rgba(255,217,74,0.55); }
+.lesson-groups .grp.active, .lesson-steps .st.active { border-color: rgba(255,217,74,0.7); background: rgba(255,217,74,0.12); color: var(--accent); }
+.lesson-groups .grp.done, .lesson-steps .st.done { border-color: rgba(66,211,146,0.35); color: var(--good); }
+.lesson-groups .grp-m { font-size: 10px; color: var(--muted); white-space: nowrap; }
+.lesson-keys { margin-top: 9px; font-size: 9.5px; color: var(--muted); line-height: 1.5; }
+@media (max-width: 1080px) { .lesson { display: none !important; } }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(130,170,220,0.22); border-radius: 8px; }
 @media (max-width: 780px) {
@@ -249,6 +300,22 @@ HTML = r"""<!DOCTYPE html>
     <div id="formulaNow" class="formula"></div>
   </div>
 
+  <aside id="lessonPanel" class="lesson hidden" aria-label="CFOP 教学面板">
+    <div class="lesson-head"><strong id="lessonHead">CFOP 教学</strong><span id="lessonProgress" class="pill">0 / 0</span></div>
+    <div id="lessonPhases" class="lesson-phases"></div>
+    <div class="lesson-now">
+      <div id="lessonTitle" class="lesson-title">—</div>
+      <div id="lessonDesc" class="lesson-desc">—</div>
+      <div id="lessonTarget" class="lesson-target"></div>
+      <div id="lessonFormula" class="lesson-formula"></div>
+    </div>
+    <div class="lesson-sub">阶段分组（点击跳转）</div>
+    <div id="lessonGroups" class="lesson-groups"></div>
+    <div class="lesson-sub">当前组步骤（点击跳转）</div>
+    <div id="lessonSteps" class="lesson-steps"></div>
+    <div class="lesson-keys">Space 暂停/继续 · 单步 / → 下一步 · 上一步 / ← 回退</div>
+  </aside>
+
   <div class="progress-wrap">
     <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
     <div id="progressText" class="progress-text">0 / 0</div>
@@ -258,6 +325,7 @@ HTML = r"""<!DOCTYPE html>
     <button id="btnScramble" class="btn primary" type="button">打乱 S</button>
     <button id="btnSolve" class="btn primary" type="button">自动复原</button>
     <button id="btnPause" class="btn" type="button">暂停</button>
+    <button id="btnPrevStep" class="btn" type="button">上一步</button>
     <button id="btnStep" class="btn" type="button">单步</button>
     <select id="speedSelect" class="select" aria-label="演示速度">
       <option value="0.25">0.25×</option>
@@ -286,7 +354,8 @@ HTML = r"""<!DOCTYPE html>
         <div class="help-card"><b>键盘转面</b><p>小写 <code>u d l r f b</code> = 顺时针；<code>Shift + 字母</code> = 逆时针。例：<code>r</code> 是 R，<code>Shift+r</code> 是 R'。</p></div>
         <div class="help-card"><b>视角</b><p>鼠标左键拖拽或单指拖拽旋转；滚轮缩放；双击复位。可选 <code>X/Y/Z</code> 微调视角。</p></div>
         <div class="help-card"><b>鼠标转面</b><p>点击任意小面，该面所属外层层会高亮，并出现两个弧形箭头：顺时针 / 逆时针。点击箭头执行。</p></div>
-        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 暂停/继续自动演示 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
+        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 暂停/继续自动演示 · <code>←</code> 上一步 · <code>→</code> 单步 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
+        <div class="help-card"><b>教学演示</b><p>自动复原会分阶段演示 Cross → F2L（按 pair 分组）→ OLL → PLL：右侧教学面板显示当前阶段/组、目标块（高亮要处理的块与槽位）、标准 case 与公式，画布同步逐层动画；可 暂停/继续（<code>Space</code>）、单步（<code>单步</code> 或 <code>→</code>）、回退（<code>上一步</code> 或 <code>←</code>），点击分组/步骤可直接跳转。</p></div>
       </div>
       <h3>CFOP 速拧阶段说明（默认）</h3>
       <div class="help-grid">
@@ -323,6 +392,9 @@ HTML = r"""<!DOCTYPE html>
 /*__SOLVER_CFOP__*/
 </script>
 <script>
+/*__LESSON__*/
+</script>
+<script>
 /*__RENDER__*/
 </script>
 <script>
@@ -343,6 +415,7 @@ def main() -> None:
     model = read_source("model.js")
     solver = read_source("solver.js")
     solver_cfop = read_source("solver_cfop.js")
+    lesson = read_source("lesson.js")
     scramble = read_source("scramble.js")
     render = read_source("render.js")
     app = read_source("app.js")
@@ -350,6 +423,7 @@ def main() -> None:
     html = html.replace("/*__MODEL__*/", model)
     html = html.replace("/*__SOLVER__*/", solver)
     html = html.replace("/*__SOLVER_CFOP__*/", solver_cfop)
+    html = html.replace("/*__LESSON__*/", lesson)
     html = html.replace("/*__SCRAMBLE__*/", scramble)
     html = html.replace("/*__RENDER__*/", render)
     html = html.replace("/*__APP__*/", app)

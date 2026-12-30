@@ -178,6 +178,57 @@ body {
 .help-table code { color: #c9e6ff; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; }
 .muted { color: var(--muted); font-size: 11px; line-height: 1.6; }
 .mono.warn { color: #ffb3b3; }
+/* 教学面板：阶段 / 目标块 / 公式 / 分组与步骤列表 */
+.lesson {
+  position: absolute; top: 76px; right: 22px; width: 300px;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 18px; padding: 13px 13px 12px;
+  box-shadow: var(--shadow); backdrop-filter: blur(12px);
+  z-index: 4; max-height: calc(100vh - 220px); overflow: auto;
+}
+.lesson-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.lesson-head strong { font-size: 13px; letter-spacing: .08em; color: #d7e5fb; }
+.lesson-phases { display: flex; gap: 6px; margin-bottom: 9px; flex-wrap: wrap; }
+.phase-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid rgba(120,160,210,0.18); border-radius: 999px;
+  padding: 3px 8px; font-size: 10px; color: var(--muted); background: rgba(6,12,22,0.45);
+}
+.phase-chip b { font-size: 10px; letter-spacing: .04em; font-weight: 700; color: #cfe0f7; }
+.phase-chip i { font-style: normal; font-size: 9px; opacity: .8; }
+.phase-chip.active { border-color: rgba(255,217,74,0.65); background: rgba(255,217,74,0.12); color: var(--accent); }
+.phase-chip.active b { color: var(--accent); }
+.phase-chip.done { border-color: rgba(66,211,146,0.45); color: var(--good); }
+.phase-chip.done b { color: var(--good); }
+.phase-chip.skip { opacity: .55; }
+.lesson-now { background: rgba(6,12,22,0.45); border: 1px solid rgba(120,160,210,0.14); border-radius: 12px; padding: 9px 10px; }
+.lesson-title { font-size: 13px; font-weight: 800; color: var(--accent); letter-spacing: .02em; }
+.lesson-desc { font-size: 11px; color: #d7e5fb; margin-top: 3px; line-height: 1.5; }
+.lesson-target { font-size: 10.5px; color: #9fd8ff; margin-top: 4px; line-height: 1.5; }
+.lesson-formula { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.lesson-formula .tok {
+  display: inline-block; padding: 1px 5px; border-radius: 5px; font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: rgba(120,160,210,0.12); color: #b9cbe8;
+}
+.lesson-formula .tok.done { background: rgba(66,211,146,0.14); color: var(--good); }
+.lesson-formula .tok.cur { background: rgba(255,217,74,0.92); color: #231b02; font-weight: 800; }
+.lesson-sub { font-size: 10px; letter-spacing: .12em; color: var(--muted); margin: 9px 0 5px; }
+.lesson-groups, .lesson-steps { display: flex; flex-direction: column; gap: 4px; }
+.lesson-groups .grp, .lesson-steps .st {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; text-align: left; border: 1px solid rgba(120,160,210,0.14);
+  background: rgba(6,12,22,0.45); color: #d7e5fb; border-radius: 9px;
+  padding: 5px 8px; font-size: 11px; cursor: pointer; font-family: inherit;
+}
+.lesson-steps .st { justify-content: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.lesson-steps .st i { font-style: normal; font-size: 9.5px; color: var(--muted); }
+.lesson-groups .grp:hover, .lesson-steps .st:hover { border-color: rgba(255,217,74,0.55); }
+.lesson-groups .grp.active, .lesson-steps .st.active { border-color: rgba(255,217,74,0.7); background: rgba(255,217,74,0.12); color: var(--accent); }
+.lesson-groups .grp.done, .lesson-steps .st.done { border-color: rgba(66,211,146,0.35); color: var(--good); }
+.lesson-groups .grp-m { font-size: 10px; color: var(--muted); white-space: nowrap; }
+.lesson-keys { margin-top: 9px; font-size: 9.5px; color: var(--muted); line-height: 1.5; }
+@media (max-width: 1080px) { .lesson { display: none !important; } }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(130,170,220,0.22); border-radius: 8px; }
 @media (max-width: 780px) {
@@ -238,6 +289,22 @@ body {
     <div id="formulaNow" class="formula"></div>
   </div>
 
+  <aside id="lessonPanel" class="lesson hidden" aria-label="CFOP 教学面板">
+    <div class="lesson-head"><strong id="lessonHead">CFOP 教学</strong><span id="lessonProgress" class="pill">0 / 0</span></div>
+    <div id="lessonPhases" class="lesson-phases"></div>
+    <div class="lesson-now">
+      <div id="lessonTitle" class="lesson-title">—</div>
+      <div id="lessonDesc" class="lesson-desc">—</div>
+      <div id="lessonTarget" class="lesson-target"></div>
+      <div id="lessonFormula" class="lesson-formula"></div>
+    </div>
+    <div class="lesson-sub">阶段分组（点击跳转）</div>
+    <div id="lessonGroups" class="lesson-groups"></div>
+    <div class="lesson-sub">当前组步骤（点击跳转）</div>
+    <div id="lessonSteps" class="lesson-steps"></div>
+    <div class="lesson-keys">Space 暂停/继续 · 单步 / → 下一步 · 上一步 / ← 回退</div>
+  </aside>
+
   <div class="progress-wrap">
     <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
     <div id="progressText" class="progress-text">0 / 0</div>
@@ -247,6 +314,7 @@ body {
     <button id="btnScramble" class="btn primary" type="button">打乱 S</button>
     <button id="btnSolve" class="btn primary" type="button">自动复原</button>
     <button id="btnPause" class="btn" type="button">暂停</button>
+    <button id="btnPrevStep" class="btn" type="button">上一步</button>
     <button id="btnStep" class="btn" type="button">单步</button>
     <select id="speedSelect" class="select" aria-label="演示速度">
       <option value="0.25">0.25×</option>
@@ -275,7 +343,8 @@ body {
         <div class="help-card"><b>键盘转面</b><p>小写 <code>u d l r f b</code> = 顺时针；<code>Shift + 字母</code> = 逆时针。例：<code>r</code> 是 R，<code>Shift+r</code> 是 R'。</p></div>
         <div class="help-card"><b>视角</b><p>鼠标左键拖拽或单指拖拽旋转；滚轮缩放；双击复位。可选 <code>X/Y/Z</code> 微调视角。</p></div>
         <div class="help-card"><b>鼠标转面</b><p>点击任意小面，该面所属外层层会高亮，并出现两个弧形箭头：顺时针 / 逆时针。点击箭头执行。</p></div>
-        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 暂停/继续自动演示 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
+        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 暂停/继续自动演示 · <code>←</code> 上一步 · <code>→</code> 单步 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
+        <div class="help-card"><b>教学演示</b><p>自动复原会分阶段演示 Cross → F2L（按 pair 分组）→ OLL → PLL：右侧教学面板显示当前阶段/组、目标块（高亮要处理的块与槽位）、标准 case 与公式，画布同步逐层动画；可 暂停/继续（<code>Space</code>）、单步（<code>单步</code> 或 <code>→</code>）、回退（<code>上一步</code> 或 <code>←</code>），点击分组/步骤可直接跳转。</p></div>
       </div>
       <h3>CFOP 速拧阶段说明（默认）</h3>
       <div class="help-grid">
@@ -2553,18 +2622,22 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     return null;
   }
 
-  function record(cube, moves, stage, formula, steps, caseName) {
+  function record(cube, moves, stage, formula, steps, caseName, slotName) {
     var norm = new Array(moves.length);
     for (var i = 0; i < moves.length; i++) {
       var mv = moveInfo(moves[i]);
       norm[i] = mv.name;
       fastApplyMove(cube, mv.name);
-      steps.push({
+      var st = {
         move: mv.name,
         stage: stage,
         formula: formula,
         case: caseName || ''
-      });
+      };
+      // Teaching hint: which F2L slot this step works on (additive metadata,
+      // does not affect the solve).  Mapped to the public frame on output.
+      if (slotName) st.slot = slotName;
+      steps.push(st);
     }
     return norm;
   }
@@ -2668,12 +2741,12 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
           var caseNo = entry[2];
           var seq = pre.concat(alg);
           var trial = fastClone(cube);
-          record(trial, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', [], 'F2L-' + pad2(caseNo));
+          record(trial, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', [], 'F2L-' + pad2(caseNo), s.name);
           if (slotSolved(trial, s)) {
             var keep = true;
             for (var ki = 0; ki < solvedOrder.length; ki++) if (!slotSolved(trial, SLOTS[solvedOrder[ki]])) keep = false;
             if (!keep) return { ok: false, reason: 'F2L-' + (oi + 1) + ' \u7834\u574f\u4e86\u5df2\u5b8c\u6210\u7684\u69fd\u4f4d' };
-            record(cube, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', steps, 'F2L-' + pad2(caseNo));
+            record(cube, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', steps, 'F2L-' + pad2(caseNo), s.name);
             done = true;
             break;
           }
@@ -2687,7 +2760,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
           else return { ok: false, reason: 'F2L \u53d6\u51fa\u5faa\u73af (' + s.name + ')' };
         }
         guard[guardKey] = true;
-        record(cube, ej.eject, stage, 'F2L \u53d6\u51fa(' + ej.name + ') ' + ej.eject.join(' '), steps, 'F2L \u53d6\u51fa');
+        record(cube, ej.eject, stage, 'F2L \u53d6\u51fa(' + ej.name + ') ' + ej.eject.join(' '), steps, 'F2L \u53d6\u51fa', s.name);
       }
       if (!done) return { ok: false, reason: 'F2L-' + (oi + 1) + ' \u672a\u5b8c\u6210' };
       solvedOrder.push(si);
@@ -3152,16 +3225,20 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         if (pp.face === cp.face) {
           var amount = (pp.amount + cp.amount) % 4;
           if (amount === 0) { out.pop(); continue; }
-          out[out.length - 1] = {
+          var merged = {
             move: pp.face + (amount === 1 ? '' : (amount === 2 ? '2' : "'")),
             stage: prev.stage,
             formula: prev.formula,
             case: prev.case || ''
           };
+          if (prev.slot) merged.slot = prev.slot;
+          out[out.length - 1] = merged;
           continue;
         }
       }
-      out.push({ move: cp.name, stage: cur.stage, formula: cur.formula, case: cur.case || '' });
+      var next = { move: cp.name, stage: cur.stage, formula: cur.formula, case: cur.case || '' };
+      if (cur.slot) next.slot = cur.slot;
+      out.push(next);
     }
     return out;
   }
@@ -3382,15 +3459,19 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         return pre + CM.rotateMoveName(face + (suffix || ''), CM.ROT_Z_180);
       });
   }
+  // Engine frame -> public (white-top / green-front) F2L slot names.
+  var USER_SLOT = { FR: 'UFL', BR: 'UBL', BL: 'UBR', FL: 'URF' };
   function mapResultToUser(res, external) {
     if (!res.ok || res.solvedAlready) return res;
     var mapped = res.steps.map(function (st) {
-      return {
+      var out = {
         move: CM.rotateMoveName(st.move, CM.ROT_Z_180),
         stage: st.stage,
         formula: userFormula(st.formula),
         case: st.case || ''
       };
+      if (st.slot) out.slot = USER_SLOT[st.slot] || '';
+      return out;
     });
     var simple = simplifySteps(mapped);
     var moves = simple.map(function (st) { return st.move; });
@@ -3456,6 +3537,516 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
 
   root.CubeSolverCFOP = CubeSolverCFOP;
   if (typeof module !== 'undefined') module.exports = { CubeSolverCFOP: root.CubeSolverCFOP };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+<script>
+(function (root) {
+  'use strict';
+  var CM = root.CubeModel;
+  
+  if (!CM) throw new Error('CubeModel is required before CubeLesson');
+
+  // ---------------------------------------------------------------------
+  // CubeLesson: turn a CFOP / LBL solve result into a step-by-step lesson.
+  //
+  // Everything here works in the public WCA frame (white on U, green on F),
+  // which is exactly the frame of the solver output and of the 3D view:
+  //   * Cross  : white cross on the U layer;
+  //   * F2L    : four slots = U-layer corner + the middle-layer edge under it;
+  //   * OLL/PLL: the last layer is the D layer (yellow).
+  //
+  // The lesson never changes the solve result: it only adds teaching data
+  // (groups, target pieces / slots, descriptions, formula token positions).
+  // ---------------------------------------------------------------------
+
+  var N = { U:[0,1,0], D:[0,-1,0], R:[1,0,0], L:[-1,0,0], F:[0,0,1], B:[0,0,-1] };
+  var COLOR_ORDER = ['U','D','R','L','F','B'];
+  var COLOR_ZH = { U:'白', D:'黄', R:'红', L:'橙', F:'绿', B:'蓝' };
+  var PHASES = ['cross', 'f2l', 'oll', 'pll'];
+  var PHASE_LABEL = { cross:'Cross', f2l:'F2L', oll:'OLL', pll:'PLL' };
+  var MOVE_RE = /^[UDLRFB](2|')?$/;
+
+  // F2L slots in the public frame: the corner home is on the white (U) layer
+  // and the matching middle-layer edge home sits directly below it.
+  var SLOTS = [
+    { name:'URF', cornerHome:[1,1,1],  edgeHome:[1,0,1],  cornerColors:['U','R','F'], edgeColors:['R','F'] },
+    { name:'UFL', cornerHome:[-1,1,1], edgeHome:[-1,0,1], cornerColors:['U','F','L'], edgeColors:['F','L'] },
+    { name:'UBL', cornerHome:[-1,1,-1], edgeHome:[-1,0,-1], cornerColors:['U','L','B'], edgeColors:['L','B'] },
+    { name:'UBR', cornerHome:[1,1,-1], edgeHome:[1,0,-1], cornerColors:['U','B','R'], edgeColors:['B','R'] }
+  ];
+  var CROSS_EDGES = [
+    { name:'UR', home:[1,1,0],  colors:['U','R'] },
+    { name:'UF', home:[0,1,1],  colors:['U','F'] },
+    { name:'UL', home:[-1,1,0], colors:['U','L'] },
+    { name:'UB', home:[0,1,-1], colors:['U','B'] }
+  ];
+
+  function colorsKey(colors) { return colors.slice().sort().join(''); }
+  function colorsOf(cu) {
+    var out = [];
+    for (var i = 0; i < cu.stickers.length; i++) out.push(cu.stickers[i].color);
+    return out;
+  }
+  function pieceKey(cu) { return colorsOf(cu).sort().join(''); }
+  function faceOfNormal(n) {
+    if (n[1] >= 0.5) return 'U';
+    if (n[1] <= -0.5) return 'D';
+    if (n[0] >= 0.5) return 'R';
+    if (n[0] <= -0.5) return 'L';
+    if (n[2] >= 0.5) return 'F';
+    if (n[2] <= -0.5) return 'B';
+    return null;
+  }
+  // A piece is placed iff every sticker faces the face whose letter equals
+  // the sticker colour (the colour set is the piece identity).
+  function isPlaced(cu) {
+    for (var i = 0; i < cu.stickers.length; i++) {
+      var st = cu.stickers[i];
+      if (faceOfNormal(CM.mulVec(cu.rot, st.local)) !== st.color) return false;
+    }
+    return true;
+  }
+  function homeOf(cu) {
+    var p = [0, 0, 0];
+    for (var i = 0; i < cu.stickers.length; i++) {
+      var d = N[cu.stickers[i].color];
+      if (!d) continue;
+      p[0] += d[0]; p[1] += d[1]; p[2] += d[2];
+    }
+    return p;
+  }
+  function pieceName(colors, type) {
+    var arr = colors.slice().sort(function (a, b) {
+      return COLOR_ORDER.indexOf(a) - COLOR_ORDER.indexOf(b);
+    });
+    var s = '';
+    for (var i = 0; i < arr.length; i++) s += (COLOR_ZH[arr[i]] || arr[i]);
+    return s + (type === 'corner' ? '角' : '棱');
+  }
+  function slotSolved(cube, slot) {
+    var corner = cube.findCubieByColors(slot.cornerColors);
+    if (!corner || !isPlaced(corner)) return false;
+    var edge = cube.findCubieByColors(slot.edgeColors);
+    if (!edge || !isPlaced(edge)) return false;
+    return true;
+  }
+  // Last-layer pieces by identity: the 4 corners + 4 edges that carry the
+  // D (yellow) sticker.  Identity-based so a boundary merge that temporarily
+  // displaces one of them is still described correctly.
+  function llPieces(cube) {
+    var out = [];
+    var arr = cube.getCubies();
+    for (var i = 0; i < arr.length; i++) {
+      var cu = arr[i];
+      if (cu.type === 'center') continue;
+      if (colorsOf(cu).indexOf('D') >= 0) out.push(cu);
+    }
+    return out;
+  }
+  function llOriented(cube, cu) {
+    return cu.pos[1] === -1 && cube.colorAt(cu, N.D) === 'D';
+  }
+  function misorientedLL(cube) {
+    var out = [];
+    var list = llPieces(cube);
+    for (var i = 0; i < list.length; i++) if (!llOriented(cube, list[i])) out.push(list[i]);
+    return out;
+  }
+  function misplacedLL(cube) {
+    var out = [];
+    var list = llPieces(cube);
+    for (var i = 0; i < list.length; i++) if (!isPlaced(list[i])) out.push(list[i]);
+    return out;
+  }
+  function toCube(state) {
+    if (!state) return null;
+    try {
+      if (typeof state.clone === 'function' && typeof state.getCubies === 'function') return state.clone();
+      if (state && Array.isArray(state.cubies)) return CM.fromState(state);
+    } catch (e) { return null; }
+    return null;
+  }
+  function classifyStage(name) {
+    var s = String(name || '');
+    if (s.indexOf('F2L') >= 0) return 'f2l';
+    if (s.indexOf('第一层') >= 0) return 'f2l';
+    if (s.indexOf('中棱') >= 0) return 'f2l';
+    if (s.indexOf('OLL') >= 0 || s.indexOf('顶面') >= 0) return 'oll';
+    if (s.indexOf('PLL') >= 0 || s.indexOf('顶层排列') >= 0) return 'pll';
+    if (s.indexOf('十字') >= 0) return 'cross';
+    return 'other';
+  }
+  function parseFormulaMoves(formula) {
+    var out = [];
+    var text = String(formula || '').replace(/[()]/g, ' ').replace(/·/g, ' ');
+    var parts = text.split(/\s+/);
+    for (var i = 0; i < parts.length; i++) if (MOVE_RE.test(parts[i])) out.push(parts[i]);
+    return out;
+  }
+  function onlyLastLayerTurns(moves) {
+    if (!moves.length) return false;
+    for (var i = 0; i < moves.length; i++) if (moves[i].charAt(0) !== 'D') return false;
+    return true;
+  }
+  function isSkipCase(caseName, moves) {
+    return /skip/i.test(String(caseName || '')) || onlyLastLayerTurns(moves);
+  }
+
+  function build(cubeState, solveResult, options) {
+    options = options || {};
+    var cube = toCube(cubeState);
+    if (!cube || !solveResult || solveResult.ok === false) return null;
+    var srcSteps = solveResult.steps || [];
+    if (!srcSteps.length) return null;
+    var method = options.method || solveResult.method || 'CFOP';
+    var i, g, m, s, mv, parsed;
+
+    // 1) Group consecutive steps into teaching groups.  F2L groups keep one
+    // group per stage (F2L-1..4); OLL/PLL sub-stages (edges / corners) are
+    // merged into a single one-look group because the algorithm is one look.
+    var rawGroups = [];
+    var cur = null;
+    for (i = 0; i < srcSteps.length; i++) {
+      s = srcSteps[i];
+      var phase = classifyStage(s.stage);
+      var stageName = s.stage || '';
+      var mergeStages = phase === 'oll' || phase === 'pll' || phase === 'cross';
+      if (!cur || cur.phase !== phase || (!mergeStages && cur.lastStage !== stageName)) {
+        cur = { phase: phase, lastStage: stageName, stageNames: [], from: i, to: i, moves: [], stepIndexes: [] };
+        rawGroups.push(cur);
+      }
+      parsed = CM.parseMove(s.move);
+      mv = parsed ? parsed.name : s.move;
+      cur.to = i + 1;
+      cur.lastStage = stageName;
+      if (cur.stageNames.indexOf(stageName) < 0) cur.stageNames.push(stageName);
+      cur.moves.push(mv);
+      cur.stepIndexes.push(i);
+    }
+
+    // 2) Replay the solution on a private clone: every group gets the cube
+    // state before / after its moves so targets can be derived from reality.
+    var work = cube.clone();
+    var states = [];
+    for (g = 0; g < rawGroups.length; g++) {
+      var startCube = work.clone();
+      for (m = 0; m < rawGroups[g].moves.length; m++) work.applyMove(rawGroups[g].moves[m]);
+      states.push({ startCube: startCube, endCube: work.clone() });
+    }
+
+    var lesson = {
+      method: method,
+      totalSteps: srcSteps.length,
+      phases: [],
+      groups: [],
+      steps: []
+    };
+
+    // 3) Group shells first (no descriptions yet; F2L slot attribution needs
+    // all groups because simplifySteps can merge a move across a boundary).
+    for (g = 0; g < rawGroups.length; g++) {
+      var rg = rawGroups[g];
+      var first = srcSteps[rg.stepIndexes[0]];
+      lesson.groups.push({
+        index: g,
+        phase: rg.phase,
+        phaseLabel: PHASE_LABEL[rg.phase] || rg.phase,
+        stageNames: rg.stageNames.slice(),
+        from: rg.from,
+        to: rg.to,
+        moves: rg.moves.slice(),
+        stepIndexes: rg.stepIndexes.slice(),
+        caseName: first.case || '',
+        formula: first.formula || '',
+        formulaMoves: [],
+        title: rg.lastStage || '步骤',
+        desc: '',
+        targets: null,
+        slot: null
+      });
+    }
+
+    // 4) CFOP F2L: attribute the slot each pair works on.
+    //   4a) The solver tags every F2L step with its target slot (already in
+    //       the public frame, e.g. 'UFL'); use the majority tag of the group.
+    //   4b) Fallback for foreign results without tags: attribute by cube
+    //       state.  simplifySteps can merge a move across a group boundary,
+    //       so the first slot completed goes to the earliest waiting group and
+    //       leftover groups take the remaining slot that is not solved yet at
+    //       their start (XCross slots solved earlier are never re-assigned).
+    if (method === 'CFOP') {
+      var attributed = {};
+      for (g = 0; g < lesson.groups.length; g++) {
+        var G = lesson.groups[g];
+        if (G.phase !== 'f2l') continue;
+        var tagCounts = {}, bestTag = null, bestN = 0;
+        for (i = 0; i < G.stepIndexes.length; i++) {
+          var tag = srcSteps[G.stepIndexes[i]].slot;
+          if (!tag) continue;
+          tagCounts[tag] = (tagCounts[tag] || 0) + 1;
+          if (tagCounts[tag] > bestN) { bestN = tagCounts[tag]; bestTag = tag; }
+        }
+        if (bestTag) { G.slot = bestTag; attributed[bestTag] = true; }
+      }
+      var pending = [];
+      var carry = [];
+      function assignSlot(grp, slot) {
+        if (!grp || grp.slot || !slot || attributed[slot.name]) return false;
+        grp.slot = slot.name;
+        attributed[slot.name] = true;
+        return true;
+      }
+      for (g = 0; g < lesson.groups.length; g++) {
+        var G3 = lesson.groups[g];
+        if (G3.phase !== 'f2l' || G3.slot) continue;
+        if (carry.length) assignSlot(G3, carry.shift());
+        var st0 = states[g].startCube, st1 = states[g].endCube;
+        for (i = 0; i < SLOTS.length; i++) {
+          if (attributed[SLOTS[i].name]) continue;
+          if (!slotSolved(st0, SLOTS[i]) && slotSolved(st1, SLOTS[i])) {
+            if (!G3.slot && pending.length === 0) assignSlot(G3, SLOTS[i]);
+            else if (pending.length) assignSlot(pending.shift(), SLOTS[i]);
+            else carry.push(SLOTS[i]);
+          }
+        }
+        if (!G3.slot) pending.push(G3);
+      }
+      for (g = 0; g < lesson.groups.length; g++) {
+        var G4 = lesson.groups[g];
+        if (G4.phase !== 'f2l' || G4.slot) continue;
+        var stStart = states[g].startCube;
+        for (i = 0; i < SLOTS.length; i++) {
+          if (!attributed[SLOTS[i].name] && !slotSolved(stStart, SLOTS[i])) { assignSlot(G4, SLOTS[i]); break; }
+        }
+        if (!G4.slot) {
+          for (i = 0; i < SLOTS.length; i++) {
+            if (!attributed[SLOTS[i].name]) { assignSlot(G4, SLOTS[i]); break; }
+          }
+        }
+      }
+    }
+
+    // 5) Teaching metadata (title / description / target pieces + slots).
+    var f2lCount = 0;
+    for (g = 0; g < lesson.groups.length; g++) {
+      var grp = lesson.groups[g];
+      var stt = states[g];
+      var caseName = grp.caseName;
+      if (grp.phase === 'cross') {
+        var miss = [];
+        for (i = 0; i < CROSS_EDGES.length; i++) {
+          var ce = CROSS_EDGES[i];
+          var wcu = stt.startCube.findCubieByColors(ce.colors);
+          if (wcu && !isPlaced(wcu)) miss.push(ce);
+        }
+        if (!miss.length) miss = CROSS_EDGES.slice();
+        grp.title = 'Cross 白十字';
+        grp.desc = '白十字：把 4 个白色棱块归位到顶层十字';
+        grp.targets = {
+          cubies: miss.map(function (e) { return colorsKey(e.colors); }),
+          slots: miss.map(function (e) { return e.home.slice(); }),
+          label: miss.map(function (e) { return pieceName(e.colors, 'edge'); }).join(' / ')
+        };
+      } else if (grp.phase === 'f2l') {
+        f2lCount++;
+        if (method === 'CFOP') {
+          var nm = /F2L-(\d+)/.exec(grp.stageNames[grp.stageNames.length - 1] || '');
+          var pairNo = nm ? Number(nm[1]) : f2lCount;
+          grp.title = 'F2L pair ' + pairNo;
+          var slot = null;
+          for (i = 0; i < SLOTS.length; i++) if (SLOTS[i].name === grp.slot) slot = SLOTS[i];
+          if (slot) {
+            grp.desc = pieceName(slot.cornerColors, 'corner') + ' + ' + pieceName(slot.edgeColors, 'edge') + ' → ' + slot.name + ' 槽位';
+            grp.targets = {
+              cubies: [colorsKey(slot.cornerColors), colorsKey(slot.edgeColors)],
+              slots: [slot.cornerHome.slice(), slot.edgeHome.slice()],
+              label: pieceName(slot.cornerColors, 'corner') + ' + ' + pieceName(slot.edgeColors, 'edge') + ' → ' + slot.name
+            };
+          } else {
+            grp.desc = '把一组 F2L 角块 + 棱块插入槽位';
+          }
+        } else if ((grp.stageNames[0] || '').indexOf('中棱') >= 0 || (grp.stageNames[0] || '').indexOf('F2L') >= 0) {
+          var mid = [];
+          var arrM = stt.startCube.getCubies();
+          for (i = 0; i < arrM.length; i++) {
+            var mc = arrM[i];
+            if (mc.type !== 'edge') continue;
+            var mcols = colorsOf(mc);
+            if (mcols.indexOf('U') >= 0 || mcols.indexOf('D') >= 0) continue;
+            if (!isPlaced(mc)) mid.push(mc);
+          }
+          grp.title = '中棱（中间层棱块）';
+          grp.desc = '中棱：把中间层棱块插入对应的 F2L 槽位';
+          if (mid.length) {
+            grp.targets = {
+              cubies: mid.map(pieceKey),
+              slots: mid.map(homeOf),
+              label: mid.map(function (c) { return pieceName(colorsOf(c), 'edge'); }).join(' / ')
+            };
+          }
+        } else {
+          var wc = [];
+          var arrC = stt.startCube.getCubies();
+          for (i = 0; i < arrC.length; i++) {
+            var wco = arrC[i];
+            if (wco.type !== 'corner') continue;
+            if (colorsOf(wco).indexOf('U') < 0) continue;
+            if (!isPlaced(wco)) wc.push(wco);
+          }
+          grp.title = '第一层角（白色角块）';
+          grp.desc = '第一层角：把白色角块归位到顶层角位置';
+          if (wc.length) {
+            grp.targets = {
+              cubies: wc.map(pieceKey),
+              slots: wc.map(homeOf),
+              label: wc.map(function (c) { return pieceName(colorsOf(c), 'corner'); }).join(' / ')
+            };
+          }
+        }
+      } else if (grp.phase === 'oll') {
+        grp.title = 'OLL 顶层朝向';
+        if (isSkipCase(caseName, grp.moves)) {
+          grp.desc = (caseName || 'OLL') + '：顶层朝向已正确，只需调整最后一层（AUF）';
+          grp.targets = { cubies: llPieces(stt.startCube).map(pieceKey), slots: [], label: '最后一层（AUF 对齐）' };
+        } else {
+          var bad = misorientedLL(stt.startCube);
+          if (!bad.length) bad = llPieces(stt.startCube);
+          grp.desc = (caseName ? caseName + '：' : '') + '把最后一层（黄色面）朝向翻正' +
+            (bad.length ? '（' + bad.length + ' 个顶层块朝向错误）' : '');
+          grp.targets = {
+            cubies: bad.map(pieceKey),
+            slots: [],
+            label: bad.map(function (c) { return pieceName(colorsOf(c), c.type); }).join(' / ')
+          };
+        }
+      } else if (grp.phase === 'pll') {
+        grp.title = 'PLL 顶层排列';
+        if (isSkipCase(caseName, grp.moves)) {
+          grp.desc = (caseName || 'PLL') + '：顶层已排好，只需调整最后一层（AUF）对齐';
+          grp.targets = { cubies: llPieces(stt.startCube).map(pieceKey), slots: [], label: '最后一层（AUF 对齐）' };
+        } else {
+          var mis = misplacedLL(stt.startCube);
+          if (!mis.length) mis = llPieces(stt.startCube);
+          grp.desc = (caseName ? caseName + '：' : '') + '把最后一层的块交换到正确位置' +
+            (mis.length ? '（' + mis.length + ' 个块不在原位）' : '');
+          grp.targets = {
+            cubies: mis.map(pieceKey),
+            slots: mis.map(homeOf),
+            label: mis.map(function (c) { return pieceName(colorsOf(c), c.type); }).join(' / ')
+          };
+        }
+      } else {
+        grp.title = grp.stageNames[0] || '步骤';
+        grp.desc = grp.title;
+      }
+    }
+
+    // 6) Per-step view data + formula token positions.
+    for (g = 0; g < lesson.groups.length; g++) {
+      var grp2 = lesson.groups[g];
+      var fm = parseFormulaMoves(grp2.formula);
+      if (!fm.length) fm = grp2.moves.slice();
+      grp2.formulaMoves = fm;
+      var cursor = 0;
+      for (var k = 0; k < grp2.stepIndexes.length; k++) {
+        var si = grp2.stepIndexes[k];
+        var src = srcSteps[si];
+        var tok = -1;
+        for (var t = cursor; t < fm.length; t++) {
+          if (fm[t] === grp2.moves[k]) { tok = t; cursor = t + 1; break; }
+        }
+        if (tok < 0 && cursor < fm.length) tok = cursor; // merged move: point at the next token
+        lesson.steps[si] = {
+          index: si,
+          move: grp2.moves[k],
+          stage: src.stage || '',
+          formula: src.formula || '',
+          caseName: src.case || '',
+          slot: src.slot || '',
+          groupIndex: g,
+          phase: grp2.phase,
+          phaseLabel: grp2.phaseLabel,
+          stepInGroup: k,
+          groupSteps: grp2.stepIndexes.length,
+          tokenIndex: tok
+        };
+      }
+    }
+
+    // 7) Phase chips (Cross / F2L / OLL / PLL; missing phases are reported as
+    // "skip" instead of being hidden, e.g. a PLL skip).
+    var agg = {};
+    for (g = 0; g < lesson.groups.length; g++) {
+      var GP = lesson.groups[g];
+      if (!agg[GP.phase]) agg[GP.phase] = { from: GP.from, to: GP.to, groups: 0 };
+      agg[GP.phase].to = GP.to;
+      agg[GP.phase].groups++;
+    }
+    lesson.phases = PHASES.map(function (ph) {
+      var a = agg[ph];
+      if (!a) return { phase: ph, label: PHASE_LABEL[ph], from: 0, to: 0, steps: 0, groups: 0, present: false };
+      return { phase: ph, label: PHASE_LABEL[ph], from: a.from, to: a.to, steps: a.to - a.from, groups: a.groups, present: true };
+    });
+
+    return lesson;
+  }
+
+  // Pure view state for a given executed-step count (auto.index).
+  function viewAt(lesson, stepIndex) {
+    if (!lesson) return null;
+    var total = lesson.totalSteps;
+    var idx = Number(stepIndex);
+    if (!isFinite(idx)) idx = 0;
+    idx = Math.max(0, Math.min(total, Math.round(idx)));
+    var group = null;
+    if (lesson.groups.length) {
+      if (idx >= total) group = lesson.groups[lesson.groups.length - 1];
+      else {
+        for (var g = 0; g < lesson.groups.length; g++) {
+          if (idx >= lesson.groups[g].from && idx < lesson.groups[g].to) { group = lesson.groups[g]; break; }
+        }
+      }
+    }
+    var step = idx < total ? (lesson.steps[idx] || null) : null;
+    var phases = [];
+    for (var i = 0; i < lesson.phases.length; i++) {
+      var p = lesson.phases[i];
+      var state = 'todo';
+      if (!p.present) state = 'skip';
+      else if (idx >= p.to) state = 'done';
+      else if (idx >= p.from) state = 'active';
+      phases.push({
+        phase: p.phase, label: p.label, from: p.from, to: p.to, steps: p.steps, present: p.present,
+        state: state,
+        doneSteps: p.present ? Math.max(0, Math.min(p.steps, idx - p.from)) : 0
+      });
+    }
+    var highlight = null;
+    if (idx < total && group && group.targets) {
+      highlight = {
+        cubies: group.targets.cubies.slice(),
+        slots: group.targets.slots.map(function (sp) { return sp.slice(); })
+      };
+    }
+    return {
+      stepIndex: idx, total: total, finished: idx >= total,
+      group: group, step: step, phases: phases, highlight: highlight
+    };
+  }
+
+  var CubeLesson = {
+    build: build,
+    viewAt: viewAt,
+    classifyStage: classifyStage,
+    pieceName: pieceName,
+    parseFormulaMoves: parseFormulaMoves,
+    SLOTS: SLOTS,
+    CROSS_EDGES: CROSS_EDGES,
+    PHASES: PHASES
+  };
+  root.CubeLesson = CubeLesson;
+  
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 </script>
@@ -3608,6 +4199,12 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     if (Math.abs(n[1]) > 0.5) return [[1,0,0],[0,0,1]];
     return [[1,0,0],[0,1,0]];
   }
+  // Sorted sticker colours = cubie identity (same key the lesson targets use).
+  function cubieColorKey(cu) {
+    var out = [];
+    for (var i = 0; i < cu.stickers.length; i++) out.push(cu.stickers[i].color);
+    return out.sort().join('');
+  }
   function stickerColor(cube, cu, rot, normal) {
     for (var i = 0; i < cu.stickers.length; i++) {
       var wn = CM.mulVec(rot, cu.stickers[i].local);
@@ -3649,6 +4246,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     if (!view.focal) view.focal = Math.min(w, h) * 1.15;
     this.pickFaces = [];
     this.buttons = [];
+    this.highlighted = [];
     this.lastView = view;
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -3688,6 +4286,18 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var cubies = cube.getCubies();
     var animStates = animatedCubies(cube, anim);
 
+    // Lesson highlight: cubies are matched by identity (sticker colour set)
+    // so the glow follows the target piece while it is being animated; slots
+    // are matched by the discrete home position of the cubie.
+    var hl = opts.highlight || null;
+    var hlPieces = {}, hlSlots = {};
+    if (hl) {
+      var hc = hl.cubies || [];
+      for (var hi = 0; hi < hc.length; hi++) hlPieces[hc[hi]] = 1;
+      var hsp = hl.slots || [];
+      for (var hj = 0; hj < hsp.length; hj++) hlSlots[hsp[hj][0] + ',' + hsp[hj][1] + ',' + hsp[hj][2]] = 1;
+    }
+
     for (var ci = 0; ci < cubies.length; ci++) {
       var cu = cubies[ci];
       var pos = animStates[ci].pos;
@@ -3716,6 +4326,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
           face:faceName,
           pos:cu.pos.slice(),
           normal:n.slice(),
+          ckey:cubieColorKey(cu),
+          hlPiece:!!hlPieces[cubieColorKey(cu)],
+          hlSlot:!!hlSlots[cu.pos[0] + ',' + cu.pos[1] + ',' + cu.pos[2]],
           // logo 只贴一块：白中心 = model 的 D 中心（pos 恒为 [0,-1,0]）
           logo: isLogoFacelet(faceName, cu.pos)
         });
@@ -3757,6 +4370,20 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       ctx.stroke();
       if (fa.logo) drawLogo(ctx, ip);     // 白中心上的 "zongwave" 标记（WCA 3l1：只在中心块）
       ctx.restore();
+      if (fa.hlPiece || fa.hlSlot) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(ip[0].x, ip[0].y);
+        for (var hq = 1; hq < 4; hq++) ctx.lineTo(ip[hq].x, ip[hq].y);
+        ctx.closePath();
+        ctx.shadowColor = fa.hlPiece ? '#ffd94a' : '#48c6ef';
+        ctx.shadowBlur = fa.hlPiece ? 18 : 10;
+        ctx.strokeStyle = fa.hlPiece ? 'rgba(255,225,98,0.95)' : 'rgba(96,203,255,0.82)';
+        ctx.lineWidth = fa.hlPiece ? 2.6 : 1.8;
+        ctx.stroke();
+        ctx.restore();
+        this.highlighted.push({ ckey: fa.ckey, pos: fa.pos, kind: fa.hlPiece ? 'piece' : 'slot' });
+      }
       this.pickFaces.push({
         pts:pts, depth:fa.depth, face:fa.face, pos:fa.pos, normal:fa.normal
       });
@@ -3903,6 +4530,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   CubeRenderer.animationForMove = animationForMove;
   CubeRenderer.animatedCubies = animatedCubies;
   CubeRenderer.axisRotation = axisRotation;
+  CubeRenderer.cubieColorKey = cubieColorKey;
   root.CubeRenderer = CubeRenderer;
   
 })(typeof globalThis !== 'undefined' ? globalThis : this);
@@ -3915,6 +4543,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   var SOLVER = root.CubeSolver;
   var CFOP = root.CubeSolverCFOP;
   var RENDER = root.CubeRenderer;
+  var LESSON = root.CubeLesson;
   
 
   function fmtTime(ms) {
@@ -3960,12 +4589,17 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     this.bestMoves = parseInt(readStore('cube3d.bestMoves', '0'), 10) || 0;
     this.solverMethod = readStore('cube3d.solverMethod', 'CFOP') === 'LBL' ? 'LBL' : 'CFOP';
     this.lastSolve = null;
+    this.lesson = null;
+    this._lessonSeq = 0;
+    this._lessonSig = '';
     this.el = {};
     var ids = ['status','timer','moveCount','bestTime','bestMoves','recentMoves','scrambleText',
       'stageNow','formulaNow','progressBar','progressText','stageBadge','hud','btnScramble','btnSolve',
       'btnUndo','btnRedo','btnReset','btnHelp','btnSound','btnPause','btnStep','btnSkip','btnCopyScramble',
       'hudToggle','speedSelect','helpModal','btnCloseHelp','toast',
-      'solverSelect','solveInfo','solveWarn'];
+      'solverSelect','solveInfo','solveWarn',
+      'lessonPanel','lessonHead','lessonProgress','lessonPhases','lessonTitle','lessonDesc',
+      'lessonTarget','lessonFormula','lessonGroups','lessonSteps','btnPrevStep'];
     for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
     this.bind();
     if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
@@ -3999,6 +4633,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     on('btnSound', function () { this.toggleSound(); });
     on('btnPause', function () { this.togglePause(); });
     on('btnStep', function () { this.singleStep(); });
+    on('btnPrevStep', function () { this.autoStepBack(); });
     on('btnSkip', function () { this.skipCurrentAnimation(); });
     on('btnCopyScramble', function () { this.copyScramble(); });
     on('hudToggle', function () { this.el.hud.classList.toggle('collapsed'); });
@@ -4087,6 +4722,10 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       this.undoStack.push(move);
       this.moveLog.push(move);
       this.solveMoveCount++;
+    } else if (options.source === 'auto-back') {
+      if (this.undoStack.length) this.undoStack.pop();
+      if (this.moveLog.length) this.moveLog.pop();
+      this.solveMoveCount = Math.max(0, this.solveMoveCount - 1);
     } else if (options.log !== false) {
       this.moveLog.push(move);
     }
@@ -4109,6 +4748,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       selectedFace:this.selectedFace,
       solved:this.cube.isSolved() && this.mode !== 'scramble',
       animation:this.animation ? { axis:this.animation.axis, layer:this.animation.layer, angle:this.animation.angle } : null,
+      highlight:this.lessonHighlight(),
       confetti:this.confetti,
       now:now
     });
@@ -4313,6 +4953,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     this.auto.steps = [];
     this.auto.index = 0;
     this.auto.single = false;
+    this.auto.target = null;
+    this.lesson = null;
+    this._lessonSig = '';
   };
 
   CubeApp.prototype.setSolverMethod = function (method, announce) {
@@ -4407,10 +5050,17 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     this.auto.single = false;
     this.auto.playing = true;
     this.auto.paused = false;
+    this.auto.target = null;
     if (this.el.speedSelect) this.auto.speed = parseFloat(this.el.speedSelect.value) || 1;
     this.mode = 'auto';
     this.selectedFace = null;
     this.confetti = [];
+    // Teaching layer: pure derivation from the solve result, never changes it.
+    this.lesson = null;
+    try { if (LESSON) this.lesson = LESSON.build(this.cube, res, { method: used }); } catch (e) { this.lesson = null; }
+    this._lessonSeq = (this._lessonSeq || 0) + 1;
+    this._lessonSig = '';
+    this.auto.lesson = this.lesson;
     this.lastSolve = {
       method: used, requested: want, moves: res.moves.length,
       stages: res.stages || [], fallbackReason: fallbackReason, error: null
@@ -4441,6 +5091,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var step = this.auto.steps[this.auto.index];
     if (this.el.stageNow) this.el.stageNow.textContent = step.stage || '';
     if (this.el.formulaNow) this.el.formulaNow.textContent = (step.move ? step.move + ' · ' : '') + (step.formula || '');
+    this.updateLessonUI();
     this.updateHUD();
     var speed = this.auto.speed || 1;
     var self = this;
@@ -4486,10 +5137,89 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       this.stopAuto();
       if (!this.prepareAuto()) return;
     }
+    this.auto.target = null;
     this.auto.playing = true;
     this.auto.paused = true;
     this.mode = 'auto';
     this.playNextAuto(true);
+  };
+
+  // Step back one move (undo the last executed solver step).  Used by the
+  // teaching controls; leaves the demo paused so "继续" can resume.
+  CubeApp.prototype.autoStepBack = function () {
+    if (this.mode === 'scramble') return false;
+    if (this.animation) { this.toast('请等待当前转动结束'); return false; }
+    if (!this.auto.steps.length || this.auto.index <= 0) { this.toast('已在解法开头'); return false; }
+    this.auto.target = null;
+    this.auto.index--;
+    var step = this.auto.steps[this.auto.index];
+    this.auto.playing = false;
+    this.auto.paused = true;
+    this.auto.single = false;
+    this.mode = 'paused';
+    var self = this;
+    this.requestMove(CM.invertMove(step.move), {
+      source: 'auto-back', record: false, log: false,
+      duration: Math.max(16, Math.round(110 / (this.auto.speed || 1))),
+      onComplete: function () { self.updateProgress(); self.updateHUD(); }
+    });
+    this.updateProgress();
+    this.updateHUD();
+    return true;
+  };
+
+  // Jump the demo to the state right before step `target` (0..steps.length).
+  CubeApp.prototype.jumpToStep = function (target) {
+    if (this.mode === 'scramble') { this.toast('打乱中，请稍候'); return false; }
+    if (this.animation) { this.toast('请等待当前转动结束'); return false; }
+    var steps = this.auto.steps;
+    if (!steps.length || !this.lesson) return false;
+    target = Math.max(0, Math.min(steps.length, Number(target) | 0));
+    this.auto.playing = false;
+    this.auto.paused = true;
+    this.auto.single = false;
+    this.mode = 'paused';
+    this.auto.target = target;
+    if (this.auto.index !== target) this.stepJump();
+    else this.auto.target = null;
+    this.updateHUD();
+    return true;
+  };
+
+  CubeApp.prototype.stepJump = function () {
+    if (this.animation || this.auto.target == null) return;
+    var steps = this.auto.steps;
+    var target = this.auto.target;
+    if (this.auto.index === target) { this.auto.target = null; this.updateHUD(); return; }
+    var forward = this.auto.index < target;
+    var idx = forward ? this.auto.index : this.auto.index - 1;
+    if (idx < 0 || idx >= steps.length) { this.auto.target = null; this.updateHUD(); return; }
+    var move = forward ? steps[idx].move : CM.invertMove(steps[idx].move);
+    var self = this;
+    var speed = this.auto.speed || 1;
+    this.requestMove(move, {
+      source: forward ? 'auto' : 'auto-back', record: forward, log: forward,
+      duration: Math.max(16, Math.round(70 / speed)),
+      onComplete: function () {
+        if (forward) self.auto.index++; else self.auto.index--;
+        self.updateProgress();
+        self.updateHUD();
+        if (self.auto.target != null && self.auto.index !== self.auto.target && !self.animation) self.stepJump();
+        else if (self.auto.target != null && self.auto.index === self.auto.target) { self.auto.target = null; self.updateHUD(); }
+      }
+    });
+  };
+
+  CubeApp.prototype.lessonView = function () {
+    if (!this.lesson || !LESSON) return null;
+    return LESSON.viewAt(this.lesson, this.auto.index);
+  };
+
+  CubeApp.prototype.lessonHighlight = function () {
+    if (!this.lesson) return null;
+    if (this.mode !== 'auto' && this.mode !== 'paused') return null;
+    var view = this.lessonView();
+    return view && view.highlight ? view.highlight : null;
   };
 
   CubeApp.prototype.finishAuto = function () {
@@ -4498,6 +5228,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     this.auto.single = false;
     if (this.el.stageNow) this.el.stageNow.textContent = '自动演示完成';
     if (this.el.formulaNow) this.el.formulaNow.textContent = '';
+    this.updateLessonUI();
     this.checkSolved();
     if (!this.cube.isSolved()) this.toast('自动演示结束，但魔方未复原');
     this.updateHUD();
@@ -4552,6 +5283,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   CubeApp.prototype.manualMove = function (move) {
     if (this.mode === 'scramble') { this.toast('打乱中，请稍候'); return; }
     if (this.auto.playing || this.auto.paused) { this.toast('自动演示中，先暂停或完成演示'); return; }
+    // Manual turn after a finished demo leaves the lesson behind.
+    if (this.lesson) { this.lesson = null; this._lessonSig = ''; }
     if (this.animation && this.queue.length >= 1) return;
     if (this.cube.isSolved() && !this.timer.running) this.startTimer();
     this.mode = 'manual';
@@ -4593,12 +5326,120 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     if (this.el.btnSound) this.el.btnSound.textContent = this.soundOn ? '音效：开' : '音效：关';
     if (this.el.btnUndo) this.el.btnUndo.disabled = this.undoStack.length === 0;
     if (this.el.btnRedo) this.el.btnRedo.disabled = this.redoStack.length === 0;
+    if (this.el.btnPrevStep) {
+      this.el.btnPrevStep.disabled = !(this.auto.steps.length > 0 && this.auto.index > 0) || !!this.animation || this.mode === 'scramble';
+    }
     if (this.el.stageBadge) {
       var hasStage = !!(this.el.stageNow && this.el.stageNow.textContent);
       this.el.stageBadge.classList.toggle('hidden', !hasStage);
     }
     this.updateSolveInfo();
     this.updateProgress();
+    this.updateLessonUI();
+  };
+
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  CubeApp.prototype.lessonFormulaHtml = function (lesson, view) {
+    var grp = view.group;
+    if (!grp) return '';
+    var fm = grp.formulaMoves || [];
+    if (!fm.length) return escHtml(grp.formula || grp.moves.join(' '));
+    var step = view.step;
+    var inside = !!(step && step.groupIndex === grp.index);
+    var cur = inside ? step.tokenIndex : -1;
+    var out = [];
+    for (var i = 0; i < fm.length; i++) {
+      var cls = 'tok';
+      if (inside) {
+        if (i < cur) cls += ' done';
+        else if (i === cur) cls += ' cur';
+      } else if (view.stepIndex >= grp.to) cls += ' done';
+      out.push('<span class="' + cls + '">' + escHtml(fm[i]) + '</span>');
+    }
+    return out.join(' ');
+  };
+
+  // Teaching panel: phase chips, current group (title / description / target
+  // pieces / formula tokens), clickable group list and step list.  Pure DOM
+  // rendering over CubeLesson.viewAt(); does nothing when the panel is absent.
+  CubeApp.prototype.updateLessonUI = function () {
+    var el = this.el || {};
+    var panel = el.lessonPanel;
+    if (!panel) return;
+    var lesson = this.lesson;
+    var show = !!(lesson && lesson.groups && lesson.groups.length);
+    var sig = show ? [this._lessonSeq || 0, this.auto.index, this.mode].join('|') : 'none';
+    if (sig === this._lessonSig) return;
+    this._lessonSig = sig;
+    if (panel.classList) panel.classList.toggle('hidden', !show);
+    if (!show) return;
+    var view = this.lessonView();
+    if (!view) return;
+    if (el.lessonHead) el.lessonHead.textContent = (lesson.method === 'LBL' ? 'LBL' : 'CFOP') + ' \u6559\u5b66';
+    if (el.lessonProgress) el.lessonProgress.textContent = view.stepIndex + ' / ' + view.total;
+    if (el.lessonPhases) {
+      var ph = [];
+      for (var i = 0; i < view.phases.length; i++) {
+        var p = view.phases[i];
+        var cnt = p.present ? (p.doneSteps + '/' + p.steps) : '\u8df3\u8fc7';
+        ph.push('<span class="phase-chip ' + p.state + '" data-phase="' + p.phase + '"><b>' +
+          escHtml(p.label) + '</b><i>' + cnt + '</i></span>');
+      }
+      el.lessonPhases.innerHTML = ph.join('');
+    }
+    var grp = view.group;
+    if (el.lessonTitle) {
+      var title = grp ? grp.title : '';
+      if (grp && grp.caseName && title.indexOf(grp.caseName) < 0) title += ' · ' + grp.caseName;
+      el.lessonTitle.textContent = title;
+    }
+    if (el.lessonDesc) el.lessonDesc.textContent = grp ? (grp.desc || '') : '';
+    if (el.lessonTarget) {
+      el.lessonTarget.textContent = (grp && grp.targets && grp.targets.label) ? ('\u76ee\u6807\u5757\uff1a' + grp.targets.label) : '';
+    }
+    if (el.lessonFormula) el.lessonFormula.innerHTML = this.lessonFormulaHtml(lesson, view);
+    var self = this;
+    if (el.lessonGroups) {
+      var gh = [];
+      for (var g = 0; g < lesson.groups.length; g++) {
+        var G = lesson.groups[g];
+        var st = view.stepIndex >= G.to ? 'done' : (view.stepIndex >= G.from ? 'active' : 'todo');
+        gh.push('<button type="button" class="grp ' + st + '" data-from="' + G.from + '"><span class="grp-t">' +
+          escHtml(G.title) + '</span><span class="grp-m">' + G.moves.length + ' \u6b65</span></button>');
+      }
+      el.lessonGroups.innerHTML = gh.join('');
+      var gbtns = el.lessonGroups.querySelectorAll ? el.lessonGroups.querySelectorAll('button[data-from]') : [];
+      for (var b = 0; b < gbtns.length; b++) {
+        gbtns[b].addEventListener('click', function (ev) {
+          ev.preventDefault();
+          self.jumpToStep(Number(this.getAttribute('data-from')));
+        });
+      }
+    }
+    if (el.lessonSteps) {
+      var sh = [];
+      if (grp) {
+        for (var k = 0; k < grp.stepIndexes.length; k++) {
+          var si = grp.stepIndexes[k];
+          var S = lesson.steps[si];
+          var stc = si < view.stepIndex ? 'done' : (si === view.stepIndex ? 'active' : 'todo');
+          sh.push('<button type="button" class="st ' + stc + '" data-step="' + si + '"><i>' + (k + 1) + '/' +
+            grp.stepIndexes.length + '</i> ' + escHtml(S ? S.move : '') + '</button>');
+        }
+      }
+      el.lessonSteps.innerHTML = sh.join('');
+      var sbtns = el.lessonSteps.querySelectorAll ? el.lessonSteps.querySelectorAll('button[data-step]') : [];
+      for (var q = 0; q < sbtns.length; q++) {
+        sbtns[q].addEventListener('click', function (ev) {
+          ev.preventDefault();
+          self.jumpToStep(Number(this.getAttribute('data-step')));
+        });
+      }
+    }
   };
 
   CubeApp.prototype.toast = function (msg) {
@@ -4725,6 +5566,16 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     if (e.key === 'Backspace') {
       this.undo();
+      e.preventDefault();
+      return;
+    }
+    if (k === 'arrowleft') {
+      this.autoStepBack();
+      e.preventDefault();
+      return;
+    }
+    if (k === 'arrowright') {
+      this.singleStep();
       e.preventDefault();
       return;
     }

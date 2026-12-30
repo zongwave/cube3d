@@ -4,11 +4,13 @@
   var SOLVER = root.CubeSolver;
   var CFOP = root.CubeSolverCFOP;
   var RENDER = root.CubeRenderer;
+  var LESSON = root.CubeLesson;
   /* NODE_ONLY_START */
   if (!CM) CM = require('./model.js').CubeModel;
   if (!SOLVER) SOLVER = require('./solver.js').CubeSolver;
   if (!CFOP) CFOP = require('./solver_cfop.js').CubeSolverCFOP;
   if (!RENDER) RENDER = require('./render.js').CubeRenderer;
+  if (!LESSON) LESSON = require('./lesson.js').CubeLesson;
   /* NODE_ONLY_END */
 
   function fmtTime(ms) {
@@ -54,12 +56,17 @@
     this.bestMoves = parseInt(readStore('cube3d.bestMoves', '0'), 10) || 0;
     this.solverMethod = readStore('cube3d.solverMethod', 'CFOP') === 'LBL' ? 'LBL' : 'CFOP';
     this.lastSolve = null;
+    this.lesson = null;
+    this._lessonSeq = 0;
+    this._lessonSig = '';
     this.el = {};
     var ids = ['status','timer','moveCount','bestTime','bestMoves','recentMoves','scrambleText',
       'stageNow','formulaNow','progressBar','progressText','stageBadge','hud','btnScramble','btnSolve',
       'btnUndo','btnRedo','btnReset','btnHelp','btnSound','btnPause','btnStep','btnSkip','btnCopyScramble',
       'hudToggle','speedSelect','helpModal','btnCloseHelp','toast',
-      'solverSelect','solveInfo','solveWarn'];
+      'solverSelect','solveInfo','solveWarn',
+      'lessonPanel','lessonHead','lessonProgress','lessonPhases','lessonTitle','lessonDesc',
+      'lessonTarget','lessonFormula','lessonGroups','lessonSteps','btnPrevStep'];
     for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
     this.bind();
     if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
@@ -93,6 +100,7 @@
     on('btnSound', function () { this.toggleSound(); });
     on('btnPause', function () { this.togglePause(); });
     on('btnStep', function () { this.singleStep(); });
+    on('btnPrevStep', function () { this.autoStepBack(); });
     on('btnSkip', function () { this.skipCurrentAnimation(); });
     on('btnCopyScramble', function () { this.copyScramble(); });
     on('hudToggle', function () { this.el.hud.classList.toggle('collapsed'); });
@@ -181,6 +189,10 @@
       this.undoStack.push(move);
       this.moveLog.push(move);
       this.solveMoveCount++;
+    } else if (options.source === 'auto-back') {
+      if (this.undoStack.length) this.undoStack.pop();
+      if (this.moveLog.length) this.moveLog.pop();
+      this.solveMoveCount = Math.max(0, this.solveMoveCount - 1);
     } else if (options.log !== false) {
       this.moveLog.push(move);
     }
@@ -203,6 +215,7 @@
       selectedFace:this.selectedFace,
       solved:this.cube.isSolved() && this.mode !== 'scramble',
       animation:this.animation ? { axis:this.animation.axis, layer:this.animation.layer, angle:this.animation.angle } : null,
+      highlight:this.lessonHighlight(),
       confetti:this.confetti,
       now:now
     });
@@ -407,6 +420,9 @@
     this.auto.steps = [];
     this.auto.index = 0;
     this.auto.single = false;
+    this.auto.target = null;
+    this.lesson = null;
+    this._lessonSig = '';
   };
 
   CubeApp.prototype.setSolverMethod = function (method, announce) {
@@ -501,10 +517,17 @@
     this.auto.single = false;
     this.auto.playing = true;
     this.auto.paused = false;
+    this.auto.target = null;
     if (this.el.speedSelect) this.auto.speed = parseFloat(this.el.speedSelect.value) || 1;
     this.mode = 'auto';
     this.selectedFace = null;
     this.confetti = [];
+    // Teaching layer: pure derivation from the solve result, never changes it.
+    this.lesson = null;
+    try { if (LESSON) this.lesson = LESSON.build(this.cube, res, { method: used }); } catch (e) { this.lesson = null; }
+    this._lessonSeq = (this._lessonSeq || 0) + 1;
+    this._lessonSig = '';
+    this.auto.lesson = this.lesson;
     this.lastSolve = {
       method: used, requested: want, moves: res.moves.length,
       stages: res.stages || [], fallbackReason: fallbackReason, error: null
@@ -535,6 +558,7 @@
     var step = this.auto.steps[this.auto.index];
     if (this.el.stageNow) this.el.stageNow.textContent = step.stage || '';
     if (this.el.formulaNow) this.el.formulaNow.textContent = (step.move ? step.move + ' · ' : '') + (step.formula || '');
+    this.updateLessonUI();
     this.updateHUD();
     var speed = this.auto.speed || 1;
     var self = this;
@@ -580,10 +604,89 @@
       this.stopAuto();
       if (!this.prepareAuto()) return;
     }
+    this.auto.target = null;
     this.auto.playing = true;
     this.auto.paused = true;
     this.mode = 'auto';
     this.playNextAuto(true);
+  };
+
+  // Step back one move (undo the last executed solver step).  Used by the
+  // teaching controls; leaves the demo paused so "继续" can resume.
+  CubeApp.prototype.autoStepBack = function () {
+    if (this.mode === 'scramble') return false;
+    if (this.animation) { this.toast('请等待当前转动结束'); return false; }
+    if (!this.auto.steps.length || this.auto.index <= 0) { this.toast('已在解法开头'); return false; }
+    this.auto.target = null;
+    this.auto.index--;
+    var step = this.auto.steps[this.auto.index];
+    this.auto.playing = false;
+    this.auto.paused = true;
+    this.auto.single = false;
+    this.mode = 'paused';
+    var self = this;
+    this.requestMove(CM.invertMove(step.move), {
+      source: 'auto-back', record: false, log: false,
+      duration: Math.max(16, Math.round(110 / (this.auto.speed || 1))),
+      onComplete: function () { self.updateProgress(); self.updateHUD(); }
+    });
+    this.updateProgress();
+    this.updateHUD();
+    return true;
+  };
+
+  // Jump the demo to the state right before step `target` (0..steps.length).
+  CubeApp.prototype.jumpToStep = function (target) {
+    if (this.mode === 'scramble') { this.toast('打乱中，请稍候'); return false; }
+    if (this.animation) { this.toast('请等待当前转动结束'); return false; }
+    var steps = this.auto.steps;
+    if (!steps.length || !this.lesson) return false;
+    target = Math.max(0, Math.min(steps.length, Number(target) | 0));
+    this.auto.playing = false;
+    this.auto.paused = true;
+    this.auto.single = false;
+    this.mode = 'paused';
+    this.auto.target = target;
+    if (this.auto.index !== target) this.stepJump();
+    else this.auto.target = null;
+    this.updateHUD();
+    return true;
+  };
+
+  CubeApp.prototype.stepJump = function () {
+    if (this.animation || this.auto.target == null) return;
+    var steps = this.auto.steps;
+    var target = this.auto.target;
+    if (this.auto.index === target) { this.auto.target = null; this.updateHUD(); return; }
+    var forward = this.auto.index < target;
+    var idx = forward ? this.auto.index : this.auto.index - 1;
+    if (idx < 0 || idx >= steps.length) { this.auto.target = null; this.updateHUD(); return; }
+    var move = forward ? steps[idx].move : CM.invertMove(steps[idx].move);
+    var self = this;
+    var speed = this.auto.speed || 1;
+    this.requestMove(move, {
+      source: forward ? 'auto' : 'auto-back', record: forward, log: forward,
+      duration: Math.max(16, Math.round(70 / speed)),
+      onComplete: function () {
+        if (forward) self.auto.index++; else self.auto.index--;
+        self.updateProgress();
+        self.updateHUD();
+        if (self.auto.target != null && self.auto.index !== self.auto.target && !self.animation) self.stepJump();
+        else if (self.auto.target != null && self.auto.index === self.auto.target) { self.auto.target = null; self.updateHUD(); }
+      }
+    });
+  };
+
+  CubeApp.prototype.lessonView = function () {
+    if (!this.lesson || !LESSON) return null;
+    return LESSON.viewAt(this.lesson, this.auto.index);
+  };
+
+  CubeApp.prototype.lessonHighlight = function () {
+    if (!this.lesson) return null;
+    if (this.mode !== 'auto' && this.mode !== 'paused') return null;
+    var view = this.lessonView();
+    return view && view.highlight ? view.highlight : null;
   };
 
   CubeApp.prototype.finishAuto = function () {
@@ -592,6 +695,7 @@
     this.auto.single = false;
     if (this.el.stageNow) this.el.stageNow.textContent = '自动演示完成';
     if (this.el.formulaNow) this.el.formulaNow.textContent = '';
+    this.updateLessonUI();
     this.checkSolved();
     if (!this.cube.isSolved()) this.toast('自动演示结束，但魔方未复原');
     this.updateHUD();
@@ -646,6 +750,8 @@
   CubeApp.prototype.manualMove = function (move) {
     if (this.mode === 'scramble') { this.toast('打乱中，请稍候'); return; }
     if (this.auto.playing || this.auto.paused) { this.toast('自动演示中，先暂停或完成演示'); return; }
+    // Manual turn after a finished demo leaves the lesson behind.
+    if (this.lesson) { this.lesson = null; this._lessonSig = ''; }
     if (this.animation && this.queue.length >= 1) return;
     if (this.cube.isSolved() && !this.timer.running) this.startTimer();
     this.mode = 'manual';
@@ -687,12 +793,120 @@
     if (this.el.btnSound) this.el.btnSound.textContent = this.soundOn ? '音效：开' : '音效：关';
     if (this.el.btnUndo) this.el.btnUndo.disabled = this.undoStack.length === 0;
     if (this.el.btnRedo) this.el.btnRedo.disabled = this.redoStack.length === 0;
+    if (this.el.btnPrevStep) {
+      this.el.btnPrevStep.disabled = !(this.auto.steps.length > 0 && this.auto.index > 0) || !!this.animation || this.mode === 'scramble';
+    }
     if (this.el.stageBadge) {
       var hasStage = !!(this.el.stageNow && this.el.stageNow.textContent);
       this.el.stageBadge.classList.toggle('hidden', !hasStage);
     }
     this.updateSolveInfo();
     this.updateProgress();
+    this.updateLessonUI();
+  };
+
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  CubeApp.prototype.lessonFormulaHtml = function (lesson, view) {
+    var grp = view.group;
+    if (!grp) return '';
+    var fm = grp.formulaMoves || [];
+    if (!fm.length) return escHtml(grp.formula || grp.moves.join(' '));
+    var step = view.step;
+    var inside = !!(step && step.groupIndex === grp.index);
+    var cur = inside ? step.tokenIndex : -1;
+    var out = [];
+    for (var i = 0; i < fm.length; i++) {
+      var cls = 'tok';
+      if (inside) {
+        if (i < cur) cls += ' done';
+        else if (i === cur) cls += ' cur';
+      } else if (view.stepIndex >= grp.to) cls += ' done';
+      out.push('<span class="' + cls + '">' + escHtml(fm[i]) + '</span>');
+    }
+    return out.join(' ');
+  };
+
+  // Teaching panel: phase chips, current group (title / description / target
+  // pieces / formula tokens), clickable group list and step list.  Pure DOM
+  // rendering over CubeLesson.viewAt(); does nothing when the panel is absent.
+  CubeApp.prototype.updateLessonUI = function () {
+    var el = this.el || {};
+    var panel = el.lessonPanel;
+    if (!panel) return;
+    var lesson = this.lesson;
+    var show = !!(lesson && lesson.groups && lesson.groups.length);
+    var sig = show ? [this._lessonSeq || 0, this.auto.index, this.mode].join('|') : 'none';
+    if (sig === this._lessonSig) return;
+    this._lessonSig = sig;
+    if (panel.classList) panel.classList.toggle('hidden', !show);
+    if (!show) return;
+    var view = this.lessonView();
+    if (!view) return;
+    if (el.lessonHead) el.lessonHead.textContent = (lesson.method === 'LBL' ? 'LBL' : 'CFOP') + ' \u6559\u5b66';
+    if (el.lessonProgress) el.lessonProgress.textContent = view.stepIndex + ' / ' + view.total;
+    if (el.lessonPhases) {
+      var ph = [];
+      for (var i = 0; i < view.phases.length; i++) {
+        var p = view.phases[i];
+        var cnt = p.present ? (p.doneSteps + '/' + p.steps) : '\u8df3\u8fc7';
+        ph.push('<span class="phase-chip ' + p.state + '" data-phase="' + p.phase + '"><b>' +
+          escHtml(p.label) + '</b><i>' + cnt + '</i></span>');
+      }
+      el.lessonPhases.innerHTML = ph.join('');
+    }
+    var grp = view.group;
+    if (el.lessonTitle) {
+      var title = grp ? grp.title : '';
+      if (grp && grp.caseName && title.indexOf(grp.caseName) < 0) title += ' · ' + grp.caseName;
+      el.lessonTitle.textContent = title;
+    }
+    if (el.lessonDesc) el.lessonDesc.textContent = grp ? (grp.desc || '') : '';
+    if (el.lessonTarget) {
+      el.lessonTarget.textContent = (grp && grp.targets && grp.targets.label) ? ('\u76ee\u6807\u5757\uff1a' + grp.targets.label) : '';
+    }
+    if (el.lessonFormula) el.lessonFormula.innerHTML = this.lessonFormulaHtml(lesson, view);
+    var self = this;
+    if (el.lessonGroups) {
+      var gh = [];
+      for (var g = 0; g < lesson.groups.length; g++) {
+        var G = lesson.groups[g];
+        var st = view.stepIndex >= G.to ? 'done' : (view.stepIndex >= G.from ? 'active' : 'todo');
+        gh.push('<button type="button" class="grp ' + st + '" data-from="' + G.from + '"><span class="grp-t">' +
+          escHtml(G.title) + '</span><span class="grp-m">' + G.moves.length + ' \u6b65</span></button>');
+      }
+      el.lessonGroups.innerHTML = gh.join('');
+      var gbtns = el.lessonGroups.querySelectorAll ? el.lessonGroups.querySelectorAll('button[data-from]') : [];
+      for (var b = 0; b < gbtns.length; b++) {
+        gbtns[b].addEventListener('click', function (ev) {
+          ev.preventDefault();
+          self.jumpToStep(Number(this.getAttribute('data-from')));
+        });
+      }
+    }
+    if (el.lessonSteps) {
+      var sh = [];
+      if (grp) {
+        for (var k = 0; k < grp.stepIndexes.length; k++) {
+          var si = grp.stepIndexes[k];
+          var S = lesson.steps[si];
+          var stc = si < view.stepIndex ? 'done' : (si === view.stepIndex ? 'active' : 'todo');
+          sh.push('<button type="button" class="st ' + stc + '" data-step="' + si + '"><i>' + (k + 1) + '/' +
+            grp.stepIndexes.length + '</i> ' + escHtml(S ? S.move : '') + '</button>');
+        }
+      }
+      el.lessonSteps.innerHTML = sh.join('');
+      var sbtns = el.lessonSteps.querySelectorAll ? el.lessonSteps.querySelectorAll('button[data-step]') : [];
+      for (var q = 0; q < sbtns.length; q++) {
+        sbtns[q].addEventListener('click', function (ev) {
+          ev.preventDefault();
+          self.jumpToStep(Number(this.getAttribute('data-step')));
+        });
+      }
+    }
   };
 
   CubeApp.prototype.toast = function (msg) {
@@ -819,6 +1033,16 @@
     }
     if (e.key === 'Backspace') {
       this.undo();
+      e.preventDefault();
+      return;
+    }
+    if (k === 'arrowleft') {
+      this.autoStepBack();
+      e.preventDefault();
+      return;
+    }
+    if (k === 'arrowright') {
+      this.singleStep();
       e.preventDefault();
       return;
     }

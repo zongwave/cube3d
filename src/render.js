@@ -151,6 +151,12 @@
     if (Math.abs(n[1]) > 0.5) return [[1,0,0],[0,0,1]];
     return [[1,0,0],[0,1,0]];
   }
+  // Sorted sticker colours = cubie identity (same key the lesson targets use).
+  function cubieColorKey(cu) {
+    var out = [];
+    for (var i = 0; i < cu.stickers.length; i++) out.push(cu.stickers[i].color);
+    return out.sort().join('');
+  }
   function stickerColor(cube, cu, rot, normal) {
     for (var i = 0; i < cu.stickers.length; i++) {
       var wn = CM.mulVec(rot, cu.stickers[i].local);
@@ -192,6 +198,7 @@
     if (!view.focal) view.focal = Math.min(w, h) * 1.15;
     this.pickFaces = [];
     this.buttons = [];
+    this.highlighted = [];
     this.lastView = view;
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -231,6 +238,18 @@
     var cubies = cube.getCubies();
     var animStates = animatedCubies(cube, anim);
 
+    // Lesson highlight: cubies are matched by identity (sticker colour set)
+    // so the glow follows the target piece while it is being animated; slots
+    // are matched by the discrete home position of the cubie.
+    var hl = opts.highlight || null;
+    var hlPieces = {}, hlSlots = {};
+    if (hl) {
+      var hc = hl.cubies || [];
+      for (var hi = 0; hi < hc.length; hi++) hlPieces[hc[hi]] = 1;
+      var hsp = hl.slots || [];
+      for (var hj = 0; hj < hsp.length; hj++) hlSlots[hsp[hj][0] + ',' + hsp[hj][1] + ',' + hsp[hj][2]] = 1;
+    }
+
     for (var ci = 0; ci < cubies.length; ci++) {
       var cu = cubies[ci];
       var pos = animStates[ci].pos;
@@ -259,6 +278,9 @@
           face:faceName,
           pos:cu.pos.slice(),
           normal:n.slice(),
+          ckey:cubieColorKey(cu),
+          hlPiece:!!hlPieces[cubieColorKey(cu)],
+          hlSlot:!!hlSlots[cu.pos[0] + ',' + cu.pos[1] + ',' + cu.pos[2]],
           // logo 只贴一块：白中心 = model 的 D 中心（pos 恒为 [0,-1,0]）
           logo: isLogoFacelet(faceName, cu.pos)
         });
@@ -300,6 +322,20 @@
       ctx.stroke();
       if (fa.logo) drawLogo(ctx, ip);     // 白中心上的 "zongwave" 标记（WCA 3l1：只在中心块）
       ctx.restore();
+      if (fa.hlPiece || fa.hlSlot) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(ip[0].x, ip[0].y);
+        for (var hq = 1; hq < 4; hq++) ctx.lineTo(ip[hq].x, ip[hq].y);
+        ctx.closePath();
+        ctx.shadowColor = fa.hlPiece ? '#ffd94a' : '#48c6ef';
+        ctx.shadowBlur = fa.hlPiece ? 18 : 10;
+        ctx.strokeStyle = fa.hlPiece ? 'rgba(255,225,98,0.95)' : 'rgba(96,203,255,0.82)';
+        ctx.lineWidth = fa.hlPiece ? 2.6 : 1.8;
+        ctx.stroke();
+        ctx.restore();
+        this.highlighted.push({ ckey: fa.ckey, pos: fa.pos, kind: fa.hlPiece ? 'piece' : 'slot' });
+      }
       this.pickFaces.push({
         pts:pts, depth:fa.depth, face:fa.face, pos:fa.pos, normal:fa.normal
       });
@@ -446,6 +482,7 @@
   CubeRenderer.animationForMove = animationForMove;
   CubeRenderer.animatedCubies = animatedCubies;
   CubeRenderer.axisRotation = axisRotation;
+  CubeRenderer.cubieColorKey = cubieColorKey;
   root.CubeRenderer = CubeRenderer;
   /* NODE_ONLY_START */
   if (typeof module !== 'undefined') module.exports = { CubeRenderer: CubeRenderer };

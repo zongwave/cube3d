@@ -210,18 +210,22 @@
     return null;
   }
 
-  function record(cube, moves, stage, formula, steps, caseName) {
+  function record(cube, moves, stage, formula, steps, caseName, slotName) {
     var norm = new Array(moves.length);
     for (var i = 0; i < moves.length; i++) {
       var mv = moveInfo(moves[i]);
       norm[i] = mv.name;
       fastApplyMove(cube, mv.name);
-      steps.push({
+      var st = {
         move: mv.name,
         stage: stage,
         formula: formula,
         case: caseName || ''
-      });
+      };
+      // Teaching hint: which F2L slot this step works on (additive metadata,
+      // does not affect the solve).  Mapped to the public frame on output.
+      if (slotName) st.slot = slotName;
+      steps.push(st);
     }
     return norm;
   }
@@ -325,12 +329,12 @@
           var caseNo = entry[2];
           var seq = pre.concat(alg);
           var trial = fastClone(cube);
-          record(trial, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', [], 'F2L-' + pad2(caseNo));
+          record(trial, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', [], 'F2L-' + pad2(caseNo), s.name);
           if (slotSolved(trial, s)) {
             var keep = true;
             for (var ki = 0; ki < solvedOrder.length; ki++) if (!slotSolved(trial, SLOTS[solvedOrder[ki]])) keep = false;
             if (!keep) return { ok: false, reason: 'F2L-' + (oi + 1) + ' \u7834\u574f\u4e86\u5df2\u5b8c\u6210\u7684\u69fd\u4f4d' };
-            record(cube, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', steps, 'F2L-' + pad2(caseNo));
+            record(cube, seq, stage, 'F2L-' + pad2(caseNo) + ' (' + seq.join(' ') + ')', steps, 'F2L-' + pad2(caseNo), s.name);
             done = true;
             break;
           }
@@ -344,7 +348,7 @@
           else return { ok: false, reason: 'F2L \u53d6\u51fa\u5faa\u73af (' + s.name + ')' };
         }
         guard[guardKey] = true;
-        record(cube, ej.eject, stage, 'F2L \u53d6\u51fa(' + ej.name + ') ' + ej.eject.join(' '), steps, 'F2L \u53d6\u51fa');
+        record(cube, ej.eject, stage, 'F2L \u53d6\u51fa(' + ej.name + ') ' + ej.eject.join(' '), steps, 'F2L \u53d6\u51fa', s.name);
       }
       if (!done) return { ok: false, reason: 'F2L-' + (oi + 1) + ' \u672a\u5b8c\u6210' };
       solvedOrder.push(si);
@@ -809,16 +813,20 @@
         if (pp.face === cp.face) {
           var amount = (pp.amount + cp.amount) % 4;
           if (amount === 0) { out.pop(); continue; }
-          out[out.length - 1] = {
+          var merged = {
             move: pp.face + (amount === 1 ? '' : (amount === 2 ? '2' : "'")),
             stage: prev.stage,
             formula: prev.formula,
             case: prev.case || ''
           };
+          if (prev.slot) merged.slot = prev.slot;
+          out[out.length - 1] = merged;
           continue;
         }
       }
-      out.push({ move: cp.name, stage: cur.stage, formula: cur.formula, case: cur.case || '' });
+      var next = { move: cp.name, stage: cur.stage, formula: cur.formula, case: cur.case || '' };
+      if (cur.slot) next.slot = cur.slot;
+      out.push(next);
     }
     return out;
   }
@@ -1039,15 +1047,19 @@
         return pre + CM.rotateMoveName(face + (suffix || ''), CM.ROT_Z_180);
       });
   }
+  // Engine frame -> public (white-top / green-front) F2L slot names.
+  var USER_SLOT = { FR: 'UFL', BR: 'UBL', BL: 'UBR', FL: 'URF' };
   function mapResultToUser(res, external) {
     if (!res.ok || res.solvedAlready) return res;
     var mapped = res.steps.map(function (st) {
-      return {
+      var out = {
         move: CM.rotateMoveName(st.move, CM.ROT_Z_180),
         stage: st.stage,
         formula: userFormula(st.formula),
         case: st.case || ''
       };
+      if (st.slot) out.slot = USER_SLOT[st.slot] || '';
+      return out;
     });
     var simple = simplifySteps(mapped);
     var moves = simple.map(function (st) { return st.move; });

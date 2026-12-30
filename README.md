@@ -42,6 +42,7 @@ cube3d/
 │  ├─ model.js         纯魔方状态机（26 cubie，Singmaster 走法，白上绿前）
 │  ├─ solver.js        LBL 阶段求解器（白十字 190,080 状态 BFS 表）
 │  ├─ solver_cfop.js   CFOP：Cross / F2L / 1-look OLL / 1-look PLL
+│  ├─ lesson.js        教学层：Cross/F2L/OLL/PLL 分组、目标块/槽位、公式 token、视图状态
 │  ├─ scramble.js      WCA Random State（两阶段 Kociemba）
 │  ├─ render.js        Canvas 2D 手写 3D 渲染（透视投影 / 画家算法 / 拾取）
 │  └─ app.js           UI、动画、计时、输入、音效、URL
@@ -50,7 +51,7 @@ cube3d/
 │  ├─ gen_ll_tables.js 末层表生成脚本（严格 F2L 保持校验，失败即 fail-fast）
 │  ├─ ll_verify.js     严格校验辅助（F2L 块身份/位置/朝向、朝向无关性）
 │  └─ cfop_bench.js    确定性多种子基准（HTM/STM/QTM、分阶段、Pareto）
-├─ tests/              node 自跑测试（45 项）
+├─ tests/              node 自跑测试（54 项）
 └─ .github/workflows/  CI（LL 表重建校验 + 测试 + index.html 一致性）
 ```
 
@@ -60,12 +61,29 @@ cube3d/
 - **CFOP**：
   - Cross 使用白十字 190,080 状态 BFS 最优表；
   - 枚举最优十字及最多多 4 步的候选，用“前两组 F2L 代价”筛选，最多完整评估 48 个候选，做 XCross 式的交叉/首组联合择优；
-  - F2L 预验证 41 个标准 case，穷举 24 种槽位顺序，并对每个十字候选评估全部不同末层状态（最多 24 个）；
+  - F2L 预验证 41 个标准 case，穷举 24 种槽位顺序，并对每个十字候选评估全部不同末层状态（最多 24 个）；F2L 步骤附带 `slot` 教学标记（`URF/UFL/UBL/UBR`，纯附加元数据，不影响求解结果）；
   - OLL/PLL 使用 1-look 表（标准 OLL/PLL 公式先转写为纯面转，再与 2-look 原子一起做 Dijkstra 生成），联合选择 AUF 与表项，使 AUF 可与前一转动合并；末层步骤带标准 OLL 1..57 / PLL Aa..Z 用例名（PLL skip 仅 AUF）；
   - 搜索热路径使用本地轻量状态操作（颜色键缓存、只复制 pos/rot、贴纸共享），同等耗时下搜索面扩大约一倍；该快速状态更新与权威 `CubeModel.applyMove` 有逐 cubie 差分测试（见「验证」）；
   - 搜索预算显式参数化：`minimal / fast / default / deep` 四档（`CubeSolverCFOP._setBudget()` / `_getBudget()`，字段 `crossExtra / crossCandLimit / planScoreSlack / maxPlans / f2lKeep / f2lWindow / llCandEvals`），默认 = `default`；可用 `tools/cfop_bench.js --pareto` 复测解长—耗时曲线；
   - 相邻同面转动会合并/消除，最终输出只含 `U D L R F B` 的 HTM 转动，无宽转 `RrUu`、无整体转动，因此 STM == HTM（基准脚本逐局断言）。
 - 两套求解器返回结构同构（`ok / moves / steps / stages`），CFOP 阶段失败时返回原因并自动回落 LBL。
+
+## 教学系统（CFOP 分阶段演示）
+
+「自动复原」同时是分阶段教学演示：`src/lesson.js` 把一次求解结果（不改动求解本身）转换成教学结构，右侧「CFOP 教学」面板与画布目标块高亮同步展示。
+
+- **四个阶段**：Cross → F2L（按 pair 分组 `F2L pair 1..4`）→ OLL → PLL；没有步骤的阶段（例如 PLL skip）显示为「跳过」。
+- **当前步骤说明**：当前组标题 + case（如 `OLL 27`、`PLL T`、`F2L-34`）与说明，例如 `F2L pair 1 · 白橙蓝角 + 橙蓝棱 → UBL 槽位`、`OLL 27：把最后一层（黄色面）朝向翻正（3 个顶层块朝向错误）`。
+- **目标块高亮**（画布上的金色/蓝色 glow，金色=要处理的块、蓝色=目标槽位）：
+  - Cross：尚未归位的白色棱块 + 顶层十字槽位；
+  - F2L pair：该组槽位的角块 + 棱块（槽位来自求解器给 F2L 步骤打的 `slot` 标记）+ 角/棱槽位；
+  - OLL：尚未翻正的最后一层块（含黄色 `D` 贴纸的 8 个块，按身份判定）；
+  - PLL：不在原位的最后一层块 + 其原位槽位；AUF-only 的 PLL skip 高亮最后一层并说明只需 AUF 对齐。
+  高亮按贴纸颜色身份匹配，所以动画过程中会跟随目标块移动；渲染不改变拾取几何（`pickFaces` 不变）。
+- **公式与逐步状态**：显示当前组公式并拆成 token（已执行绿色、当前步高亮）；「当前组步骤」列表逐条对应 `solve().steps`；画布用 `animationForMove()` / `animatedCubies()` 逐层动画展示每一步的状态变化。
+- **控制**：暂停/继续（`Space`）、单步（`单步` 或 `→`）、回退一步（`上一步` 或 `←`）；点击「阶段分组」或「当前组步骤」中的任一条目可直接跳到该步之前的状态（自动向前/向后播放，状态与求解器逐步序列严格一致）。
+- **LBL 兼容**：选择 LBL 解法时同样分阶段分组（第一层角 / 中棱 / 顶面 / 顶层排列）；窄屏（< 1080px）自动隐藏右侧面板，顶部阶段条仍显示阶段与公式。
+- **求解结果不变**：`src/solver_cfop.js` 只在 F2L 步骤上追加 `slot` 提示字段（教学用，经 `simplifySteps`/`mapResultToUser` 透传）；`moves / steps / stages / 1-look` 与之前一致——已用 `bench-out/cfop_10k.jsonl` 中 seed 20261222 的 250 局逐局比对 `moves`，250/250 完全相同。
 
 ## 步数实测
 
@@ -128,8 +146,8 @@ node tools/cfop_bench.js --profile --workers 1 --seed-base 20261222 --seed-count
 ## 验证
 
 ```bash
-node --test tests/                 # 全量 45 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
-CFOP_QUICK=1 node --test tests/    # 快速：同一套断言，回归缩为 4 seed × 25 局（约半分钟）
+node --test tests/                 # 全量 54 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
+CFOP_QUICK=1 node --test tests/    # 快速：同一套断言，回归缩为 4 seed × 25 局（约 1 分钟）
 node tools/gen_ll_tables.js        # 严格校验并重建 OLL/PLL 表（失败即 throw；产物应与仓库一致）
 python tools/build.py              # 重建单文件 index.html
 ```
@@ -137,6 +155,7 @@ python tools/build.py              # 重建单文件 index.html
 - **LL 表严格性**（`tools/ll_verify.js`、`tools/gen_ll_tables.js`、`tests/ll_tables.test.js`）：215 个 OLL、287 个 PLL 表项逐一在合法 F2L 状态下验证 12 个非 U 层块（4 F2L 角、4 F2L 棱、4 十字棱）与 6 个中心块的身份/位置/朝向不变；OLL 另对**全部 288 组合法顶层排列对**（4 角 × 4 棱各 24 种排列、要求 parity 相同：12×12 + 12×12 = 288）穷举验证朝向无关性（215 × 288 = 61,920 次检查，生成器与测试同口径，无抽样）；生成器对不合格表项、independence 失败或不完整表直接 `throw`（fail-fast），并二次校验即将写入求解器的算法；测试另在 **16 个随机合法状态 × 502 条算法 = 8,032 次全组合**（非轮转抽样）上验证非 U 层块不受影响，并用反例（单步面转、目标错误、破坏 F2L 的伪算法）确认严格检查确实会拒绝。
 - **fastApplyMove 差分**（`tests/cfop_fastmove.test.js`）：求解器内部快速状态更新与权威 `CubeModel.applyMove` 在 18 种面转（`U D L R F B` 及 `'` / `2`；模型本身不支持宽转/中层转） × 61 个随机合法状态上逐 cubie 比对身份/位置/朝向矩阵/贴纸；随机序列逐步差分，正向后逆向必须精确回到原状态。
 - **逐层动画一致性**（`tests/animation.test.js`）：18 种 move 逐一断言转动中只有目标层 9 个 cubie 做刚体旋转（其中 8 个非轴心 cubie 在 mid-angle 时 pos 或 rot 必须实际改变、轴心中心块位置不变而朝向转动）、非目标层逐分量不动；动画到目标角度时与 `CubeModel.applyMove` 离散状态一致；`CubeApp` 动画结束更新的是模型状态而非仅颜色；自动演示的 stage / formula / move 与每一步动画逐步同步。
+- **教学系统**（`tests/lesson.test.js`，9 项）：Cross→4×F2L→OLL→PLL 分组与 `moves` 逐条一致；目标块/槽位与真实状态一致（白棱、F2L 槽位角+棱、OLL 未翻正块、PLL 错位块，12 个随机状态）；公式 token 与步骤对应；`viewAt` 阶段/分组/高亮；PLL skip（无步骤 / AUF-only）描述；LBL 与边界情况；教学控制（播放 / 回退 / 跳转与求解器逐步状态严格一致）；教学面板 DOM 渲染与转义；渲染器高亮（目标块/槽位 glow、不改变拾取几何）。
 - **CFOP 契约**（`tests/cfop.test.js`）：1-look OLL/PLL 契约（`llPath === '1look'`，步骤带标准 OLL 1..57 / PLL Aa..Z 用例名）、10,000 局多种子 WCA Random State（`tools/cfop_bench.js`，每局独立回放打乱+解法校验复原、只含面转、STM==HTM，断言 100% 成功与 avg/p95/p99/max 上限）、四档搜索预算均给出合法 1-look 解、anti-cheat（`toState/fromState` 重建后再解）。
 - 其余：白上绿前、`zongwave` 中心标记不改变贴纸颜色身份、LBL / 渲染 / 打乱测试。
 - **CI**（`.github/workflows/ci.yml`）：push / PR 上运行 LL 表重建 + `git diff --exit-code`、`CFOP_QUICK=1 node --test tests/`、`python3 tools/build.py` + `git diff --exit-code`；`workflow_dispatch` 可勾选 `full` 跑全量 10,000 局回归。
