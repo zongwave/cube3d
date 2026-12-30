@@ -4922,7 +4922,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   // 'review' instead of being auto-accepted; this guards against a "wrong
   // but self-consistent" gain winning by a hair (the reviewer's warning about
   // candidate search optimising a high-confidence misclassification).
-  var CALIB_AMBIG_MARGIN = 0.03;
+  var CALIB_AMBIG_MARGIN = 0.04;
   // A face hypothesis whose best palette fit is this poor is not trusted as
   // an automatic face identity (e.g. a uniform purple/gray non-sticker
   // colour must stay "unreadable" rather than being gain-mapped to a face).
@@ -5654,6 +5654,20 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       }
     }
     var bgr = median(br), bgg = median(bg), bgb = median(bb);
+    // Adaptive foreground threshold from the border noise/lighting spread:
+    // a dark low-light frame has a much smaller foreground/background colour
+    // distance than a bright frame, so a fixed 56 would drop dark green/blue
+    // stickers and shrink the detected hull to part of the face.  The 95th
+    // percentile of border distances captures background gradient + sensor
+    // noise; the threshold stays bounded in [24, 56].
+    var borderDists = [];
+    for (var bi = 0; bi < br.length; bi++) {
+      var bdr = br[bi] - bgr, bdg = bg[bi] - bgg, bdb = bb[bi] - bgb;
+      borderDists.push(Math.sqrt(bdr * bdr + bdg * bdg + bdb * bdb));
+    }
+    borderDists.sort(function (a, b) { return a - b; });
+    var borderP95 = borderDists.length ? borderDists[Math.min(borderDists.length - 1, Math.floor(borderDists.length * 0.95))] : 0;
+    var fgThreshold = clamp(2.2 * borderP95 + 10, 24, 56);
     var pts = [];
     for (var gy = 0; gy < gh; gy++) {
       for (var gx = 0; gx < gw; gx++) {
@@ -5662,7 +5676,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         var r = rgba[oo], g = rgba[oo + 1], b = rgba[oo + 2];
         var dr = r - bgr, dg = g - bgg, db = b - bgb;
         var dist = Math.sqrt(dr * dr + dg * dg + db * db);
-        if (dist < 56 || Math.max(r, g, b) < 24) continue;
+        if (dist < fgThreshold || Math.max(r, g, b) < 24) continue;
         pts.push([gx, gy]);
       }
     }

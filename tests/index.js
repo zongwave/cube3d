@@ -14,5 +14,6 @@ require('./deploy.test.js');
 require('./camera.test.js');
 require('./camera_accuracy.test.js');
 require('./camera_blind.test.js');
+require('./camera_real_eval.test.js');
 require('./app_keys.test.js');
 require('./app_camera.test.js');

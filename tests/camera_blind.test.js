@@ -18,8 +18,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   runBlindBenchmark, SCENARIOS, HOLDOUT_SCENARIOS,
-  BLIND_SEED_BASE, HOLDOUT_SEED_BASE
+  BLIND_SEED_BASE, HOLDOUT_SEED_BASE, renderBlindFrame
 } = require('../tools/camera_blind_bench.js');
+const { CubeModel } = require('../src/model.js');
+const { CubeCamera } = require('../src/camera.js');
+const { RandomState } = require('../src/scramble.js');
 
 test('camera blind: 3-channel Lab/HSV calibration + highlight trimming recovers the fixed synthetic blind matrix', () => {
   assert.equal(BLIND_SEED_BASE, 20270101);
@@ -89,11 +92,12 @@ test('camera blind holdout: fresh synthetic scenario matrix has zero silent wron
   const general = res.profiles.general;
   assert.ok(legacy && general, 'legacy + general profiles present');
 
-  assert.ok(general.cellAccuracy >= 0.98, 'holdout per-cell accuracy ' + general.cellAccuracy);
-  assert.ok(general.faceDetectAccuracy >= 0.98, 'holdout face identity ' + general.faceDetectAccuracy);
-  assert.ok(general.full54Rate >= 0.90, 'holdout full54 ' + general.full54Rate);
+  assert.ok(general.cellAccuracy >= 0.995, 'holdout per-cell accuracy ' + general.cellAccuracy);
+  assert.equal(general.faceDetectAccuracy, 1, 'holdout face identity ' + general.faceDetectAccuracy);
+  assert.ok(general.full54Rate >= 0.95, 'holdout full54 ' + general.full54Rate);
   assert.ok(general.full54Rate > legacy.full54Rate, 'holdout general full54 > legacy');
-  assert.ok(general.legalRebuildRate >= 0.90, 'holdout legal rebuild ' + general.legalRebuildRate);
+  assert.ok(general.legalRebuildRate >= 0.95, 'holdout legal rebuild ' + general.legalRebuildRate);
+  assert.ok(general.truthEndToEndRate >= 0.95, 'holdout truth end-to-end ' + general.truthEndToEndRate);
   assert.equal(general.solveOkOnLegalRate, 1, 'solver solves every legal reconstructed holdout state');
   assert.equal(general.silentWrongFaces, 0, 'holdout: no silent wrong auto-ok face');
   assert.ok(general.silentWrongFaces < legacy.silentWrongFaces, 'holdout silent wrong < legacy');
@@ -107,9 +111,34 @@ test('camera blind holdout: fresh synthetic scenario matrix has zero silent wron
   // letting a self-consistent wrong gain through.
   assert.ok(res.byScenario['holdout-magenta'].general.cellAccuracy >= 0.98, 'magenta holdout cells');
   assert.ok(res.byScenario['holdout-magenta'].general.silentWrong === 0, 'magenta holdout safe');
-  assert.ok(res.byScenario['holdout-lowlight'].general.cellAccuracy >= 0.85, 'lowlight holdout cells');
+  // Very low light + low-end ISP used to shrink detectFaceRect to a partial
+  // portrait patch (dropping dark green/blue stickers).  The adaptive
+  // foreground threshold recovers face identity and every sticker.
+  assert.equal(res.byScenario['holdout-lowlight'].general.cellAccuracy, 1, 'lowlight holdout cells');
+  assert.equal(res.byScenario['holdout-lowlight'].general.faceDetectAccuracy, 1, 'lowlight holdout face identity');
+  assert.ok(res.byScenario['holdout-lowlight'].general.full54Rate >= 0.5, 'lowlight holdout full54');
   assert.ok(res.byScenario['holdout-lowlight'].general.silentWrong === 0, 'lowlight holdout safe');
   assert.ok(buildHolds(res), 'holdout result shape');
+
+  // Direct detector regression on the actual holdout-lowlight frames: the
+  // detected quad must be a near-square face, not a partial patch.
+  const sc = HOLDOUT_SCENARIOS.find((x) => x.name === 'holdout-lowlight');
+  const si = HOLDOUT_SCENARIOS.indexOf(sc);
+  const rng = RandomState.mulberry32(HOLDOUT_SEED_BASE);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  for (let fi = 0; fi < CubeCamera.FACE_ORDER.length; fi++) {
+    const f = CubeCamera.FACE_ORDER[fi];
+    const photo = CubeCamera.modelToPhotoGrid(f, fl[f], CubeCamera.GUIDE_UP[f]);
+    const frameSeed = 1 * 100003 + (si + 1) * 1009 + (fi + 1) * 17;
+    const fr = renderBlindFrame(photo, sc, f, frameSeed);
+    const det = CubeCamera.detectFaceRect(fr.rgba, fr.width, fr.height, {});
+    assert.equal(det.found, true, f + ': lowlight face detected');
+    assert.ok(det.aspect <= 1.25, f + ': detected aspect near square (' + det.aspect + ')');
+    assert.ok(Math.min(det.rect.w, det.rect.h) >= 60, f + ': detected rect covers the face (' + det.rect.w + 'x' + det.rect.h + ')');
+  }
 });
 
 function buildHolds(res) {
