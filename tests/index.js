@@ -10,6 +10,8 @@ require('./cfop_fastmove.test.js');
 require('./animation.test.js');
 require('./scramble.test.js');
 require('./render.test.js');
+require('./deploy.test.js');
 require('./camera.test.js');
+require('./camera_accuracy.test.js');
 require('./app_keys.test.js');
 require('./app_camera.test.js');

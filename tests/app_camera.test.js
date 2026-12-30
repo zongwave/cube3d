@@ -92,12 +92,57 @@ function makeStream() {
   return { track: track, getTracks() { return [track]; } };
 }
 function makeVideo() {
+  const handlers = {};
   return {
     srcObject: null, videoWidth: 320, videoHeight: 240, played: false, paused: false,
+    _handlers: handlers,
+    addEventListener(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); },
+    fire(ev) { for (const fn of (handlers[ev] || [])) fn({ type: ev }); },
     play() { this.played = true; return Promise.resolve(); },
     pause() { this.paused = true; }
   };
 }
+
+// Fake canvas 2D context that copies the video's synthetic frame (with
+// nearest-neighbour scaling) into getImageData().
+function makeFakeCanvasDocument() {
+  return {
+    createElement(tag) {
+      if (tag !== 'canvas') return { width: 0, height: 0 };
+      const canvas = {
+        width: 0, height: 0,
+        getContext(kind) {
+          if (kind !== '2d') return null;
+          const ctx = {
+            _img: null,
+            drawImage(src, dx, dy, dw, dh) {
+              const f = src && src._frame;
+              if (!f) throw new Error('no frame');
+              const out = new Uint8ClampedArray(dw * dh * 4);
+              for (let y = 0; y < dh; y++) {
+                const sy = Math.min(f.height - 1, Math.floor(((y + 0.5) * f.height) / dh));
+                for (let x = 0; x < dw; x++) {
+                  const sx = Math.min(f.width - 1, Math.floor(((x + 0.5) * f.width) / dw));
+                  const so = (sy * f.width + sx) * 4;
+                  const d = (y * dw + x) * 4;
+                  out[d] = f.rgba[so]; out[d + 1] = f.rgba[so + 1]; out[d + 2] = f.rgba[so + 2]; out[d + 3] = 255;
+                }
+              }
+              ctx._img = { data: out, width: dw, height: dh };
+            },
+            getImageData() {
+              if (src_throw) throw new Error('tainted canvas');
+              return { data: ctx._img ? ctx._img.data : new Uint8ClampedArray(4) };
+            }
+          };
+          return ctx;
+        }
+      };
+      return canvas;
+    }
+  };
+}
+let src_throw = false;
 
 test('camera UI: openCamera degrades cleanly without getUserMedia and handles permission / device errors', async () => {
   // 1) no navigator.mediaDevices (e.g. file:// or unsupported browser)
@@ -689,4 +734,182 @@ test('camera UI: upload list click delegation dispatches rotate / face / accept 
   app.addUploadItem('f3.png', null, fr.rgba, fr.width, fr.height);
   app.onUploadListClick({ target: app.el.cameraUploadList, preventDefault() {} });
   assert.equal(app.camera.uploads.length, 1);
+});
+
+test('camera UI: captureFace() grabs a video frame, scales it and scans it into the face slot', () => {
+  const rng = RandomState.mulberry32(31337);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  const flat = (face) => fl[face][0].concat(fl[face][1], fl[face][2]);
+
+  const runCapture = (reqW, reqH, setup) => {
+    const app = makeApp();
+    app.openCamera();
+    app.selectCameraFace('F');
+    const photo = CubeCamera.modelToPhotoGrid('F', fl.F, CubeCamera.GUIDE_UP.F);
+    const fr = CubeCamera.syntheticFrame(photo, { width: reqW, height: reqH, seed: 17, noise: 3 });
+    const video = Object.assign(makeVideo(), { videoWidth: reqW, videoHeight: reqH, _frame: { rgba: fr.rgba, width: fr.width, height: fr.height } });
+    app.el.cameraVideo = video;
+    app.camera.stream = makeStream();
+    if (setup) setup(app, video);
+    const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { value: makeFakeCanvasDocument(), configurable: true, writable: true });
+    try {
+      return { app, video, result: app.captureFace(), fr };
+    } finally {
+      if (savedDoc) Object.defineProperty(globalThis, 'document', savedDoc);
+      else delete globalThis.document;
+      src_throw = false;
+    }
+  };
+
+  // 240x180 video: canvas is 1:1 (max side <= 360)
+  {
+    const { app, result } = runCapture(240, 180);
+    assert.equal(result, true, app.camera.status);
+    const e = app.camera.faces.F;
+    assert.ok(e, 'F face scanned from the captured frame');
+    assert.equal(e.ok, true, e.warnings.join('|'));
+    assert.equal(e.source, 'camera');
+    assert.deepEqual(e.colors, flat('F'), 'model-order facelets equal the cube truth');
+    assert.equal(app.camera.activeFace, 'B', 'auto-advances to the next uncaptured face');
+    assert.equal(app.camera.status.indexOf('F 面已采集'), 0, app.camera.status);
+  }
+  // 1280x720 video: canvas is downscaled to 360x203 and still scans cleanly
+  {
+    const { app, result } = runCapture(1280, 720);
+    assert.equal(result, true, app.camera.status);
+    assert.equal(app.camera.faces.F.ok, true, app.camera.faces.F.warnings.join('|'));
+    assert.deepEqual(app.camera.faces.F.colors, flat('F'));
+  }
+  // video not ready -> explicit message, nothing scanned
+  {
+    const app = makeApp();
+    app.openCamera();
+    app.el.cameraVideo = Object.assign(makeVideo(), { videoWidth: 0, videoHeight: 0 });
+    app.camera.stream = makeStream();
+    assert.equal(app.captureFace(), false);
+    assert.ok(/尚未就绪/.test(app.camera.status), app.camera.status);
+    assert.equal(app.camera.faces.U, null);
+  }
+  // tainted canvas (getImageData throws) -> handled with a clear message
+  {
+    const { app, result } = runCapture(240, 180, () => { src_throw = true; });
+    assert.equal(result, false);
+    assert.ok(/无法读取视频像素/.test(app.camera.status), app.camera.status);
+    assert.equal(app.camera.faces.F, null);
+  }
+});
+
+test('camera UI: resolution changes re-align the guide box; camera switching stops the old stream and handles failures', async () => {
+  // 1) loadedmetadata resolution change updates the guide box (bound once)
+  {
+    const app = makeApp();
+    const video = Object.assign(mockEl(), makeVideo(), { videoWidth: 640, videoHeight: 480 });
+    app.el.cameraVideo = video;
+    const md = { getUserMedia: () => Promise.resolve(makeStream()) };
+    await withNavigator({ mediaDevices: md }, async () => { app.openCamera(); await flush(); });
+    const box = app.el.cameraGuideBox;
+    const w43 = parseFloat(box.style.width), h43 = parseFloat(box.style.height);
+    assert.ok(Math.abs(w43 - 46.5) < 0.2 && Math.abs(h43 - 62) < 0.2,
+      '4:3 stream -> 62% of the stage height square: ' + w43 + ' x ' + h43);
+    assert.equal((video._handlers.loadedmetadata || []).length, 1, 'one metadata listener bound');
+    // stream resolution changes to 1280x720 -> metadata event re-aligns the box
+    video.videoWidth = 1280; video.videoHeight = 720;
+    video.fire('loadedmetadata');
+    const w169 = parseFloat(box.style.width);
+    assert.ok(Math.abs(w169 - 34.88) < 0.2, '16:9 stream -> 34.88% wide square: ' + w169);
+    assert.ok(Math.abs(parseFloat(box.style.height) - 46.5) < 0.3, '16:9 stream -> 46.5% tall square');
+    // portrait 720x1280
+    video.videoWidth = 720; video.videoHeight = 1280;
+    video.fire('loadedmetadata');
+    assert.ok(parseFloat(box.style.width) < parseFloat(box.style.height), 'portrait box stays square in pixels');
+    app.closeCamera();
+  }
+  // 2) facing switch: environment -> user, status names the camera and notes
+  //    that the preview is not mirrored; old stream tracks are stopped first.
+  {
+    const app = makeApp();
+    const video = Object.assign(mockEl(), makeVideo());
+    app.el.cameraVideo = video;
+    const calls = [];
+    const streams = [];
+    const md = {
+      getUserMedia(c) {
+        const s = makeStream();
+        calls.push({ facing: c.video && c.video.facingMode ? c.video.facingMode.ideal : null, stream: s, prevStopped: streams.length ? streams[streams.length - 1].track.stopped : null });
+        streams.push(s);
+        return Promise.resolve(s);
+      }
+    };
+    await withNavigator({ mediaDevices: md }, async () => {
+      app.openCamera();
+      await flush();
+      assert.ok(/后置/.test(app.camera.status), 'rear camera status: ' + app.camera.status);
+      app.switchCamera();
+      await flush();
+      assert.ok(/前置/.test(app.camera.status), 'front camera status: ' + app.camera.status);
+      assert.ok(/未镜像/.test(app.camera.status), 'front preview is not mirrored: ' + app.camera.status);
+    });
+    assert.deepEqual(calls.map((c) => c.facing), ['environment', 'user'], 'facingMode requested per switch');
+    assert.equal(calls[1].prevStopped, true, 'previous stream stopped before requesting the new one');
+    assert.equal(app.camera.stream, streams[1]);
+    assert.equal(app.camera.facing, 'user');
+    app.closeCamera();
+    assert.equal(streams[1].track.stopped, true, 'close stops the active stream');
+    assert.equal(video.srcObject, null);
+  }
+  // 3) switching when the new camera fails: no leaked stream, shot disabled,
+  //    explicit error message (old stream already stopped).
+  {
+    const app = makeApp();
+    const video = Object.assign(mockEl(), makeVideo());
+    app.el.cameraVideo = video;
+    let first = null, n = 0;
+    const md = {
+      getUserMedia() {
+        n++;
+        if (n === 1) { first = makeStream(); return Promise.resolve(first); }
+        return Promise.reject({ name: 'NotReadableError' });
+      }
+    };
+    await withNavigator({ mediaDevices: md }, async () => {
+      app.openCamera();
+      await flush();
+      assert.equal(app.el.btnCameraShot.disabled, false);
+      app.switchCamera();
+      await flush();
+      assert.equal(app.camera.stream, null, 'no stale stream after a failed switch');
+      assert.equal(app.el.btnCameraShot.disabled, true, 'shot disabled without a stream');
+      assert.ok(/占用/.test(app.camera.status), app.camera.status);
+      assert.equal(first.track.stopped, true, 'old stream was stopped');
+      assert.equal(video.srcObject, null);
+    });
+  }
+  // 4) re-opening the camera does not leak the previous stream; closing does
+  //    not touch the cube state.
+  {
+    const app = makeApp();
+    app.cube.applySequence(RandomState.scramble({ rng: RandomState.mulberry32(5) }).moves);
+    const before = JSON.stringify(app.cube.getFacelets());
+    const video = Object.assign(mockEl(), makeVideo());
+    app.el.cameraVideo = video;
+    const streams = [];
+    const md = { getUserMedia() { const s = makeStream(); streams.push(s); return Promise.resolve(s); } };
+    await withNavigator({ mediaDevices: md }, async () => {
+      app.openCamera();
+      await flush();
+      app.openCamera(); // called again while open with an active stream
+      await flush();
+    });
+    assert.equal(streams.length, 2);
+    assert.equal(streams[0].track.stopped, true, 'first stream stopped when re-opening');
+    assert.equal(app.camera.stream, streams[1]);
+    app.closeCamera();
+    assert.equal(streams[1].track.stopped, true);
+    assert.equal(app.camera.stream, null);
+    assert.equal(JSON.stringify(app.cube.getFacelets()), before, 'closing the camera never mutates the cube');
+  }
 });

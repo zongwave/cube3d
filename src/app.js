@@ -1124,9 +1124,20 @@
     if (this.el.cameraModal) this.el.cameraModal.classList.remove('hidden');
     if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
     this.renderCameraUI();
+    // getUserMedia requires a secure context (HTTPS or localhost).  Prefer
+    // window.isSecureContext; on older browsers that lack it fall back to the
+    // protocol/host check.
     var secure = true;
     try {
-      if (typeof window !== 'undefined' && window.isSecureContext === false) secure = false;
+      if (typeof window !== 'undefined') {
+        if (window.isSecureContext === false) secure = false;
+        else if (window.isSecureContext === undefined && window.location) {
+          var proto = String(window.location.protocol || '');
+          var host = String(window.location.hostname || '');
+          var isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+          if (proto === 'http:' && !isLocal) secure = false;
+        }
+      }
     } catch (e) { secure = true; }
     if (!this.cameraSupported()) {
       this.cameraSetStatus('当前环境无法使用摄像头（需要 HTTPS/localhost 且浏览器支持 getUserMedia，通过 file:// 直接打开时通常不可用）。可改用「上传 6 张照片」或「内置模拟样例」。');
@@ -1162,14 +1173,18 @@
       if (v) {
         try {
           v.srcObject = stream;
-          if (v.addEventListener) v.addEventListener('loadedmetadata', function () { self.updateCameraGuideBox(); });
+          if (v.addEventListener && !v._cube3dGuideBound) {
+            v._cube3dGuideBound = true;
+            v.addEventListener('loadedmetadata', function () { self.updateCameraGuideBox(); });
+          }
           var p = v.play && v.play();
           if (p && p.catch) p.catch(function () {});
         } catch (e1) {}
         self.updateCameraGuideBox();
       }
       if (self.el.btnCameraShot) self.el.btnCameraShot.disabled = false;
-      self.cameraSetStatus('摄像头已开启：请按引导依次展示 6 个面并点击「拍摄当前面」。可点「切换摄像头」切换前后镜头。');
+      self.cameraSetStatus('摄像头已开启（' + (cam.facing === 'user' ? '前置，预览未镜像（按引导摆正魔方即可）' : '后置') +
+        '）：请按引导依次展示 6 个面并点击「拍摄当前面」。可点「切换摄像头」切换前后镜头。');
       self.renderCameraUI();
     }
     function onError(err, tried) {
@@ -2065,6 +2080,13 @@
     } catch (e) {
       this.toast('URL 中的走法序列无效');
       this.cube = new CM();
+      this.scrambleSeq = [];
+      this.moveLog = [];
+      this.solveMoveCount = 0;
+      this.mode = 'solved';
+      this.timer.running = false;
+      this.timer.elapsed = 0;
+      this.updateHUD();
       return;
     }
     if (this.cube.isSolved()) {
@@ -2080,7 +2102,15 @@
     var base = window.location.href.split('?')[0];
     var url = base + '?scramble=' + encodeURIComponent(this.scrambleSeq.join(' '));
     var self = this;
-    function fallback() { window.prompt('复制打乱分享链接：', url); }
+    function fallback() {
+      try {
+        if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
+          window.prompt('复制打乱分享链接：', url);
+          return;
+        }
+      } catch (e) {}
+      self.toast('分享链接：' + url);
+    }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(url).then(function () { self.toast('分享链接已复制'); }, fallback);

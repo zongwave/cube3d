@@ -143,8 +143,12 @@
     var whiteBalance = null;
     // Only a genuinely low-saturation, not-too-dark centre is used as a white
     // patch; a coloured centre (even when the wrong face was shown) must not
-    // be whitened.
-    var whiteLike = hsv.s <= 0.50 && hsv.v > 0.25;
+    // be whitened.  A white sticker under a strong warm/cool cast can reach
+    // s ~ 0.50-0.60 (e.g. [1.4, 1.0, 0.65] -> s ~ 0.54), while the six
+    // saturated sticker colours sit at s >= ~0.80 in practice; 0.62 keeps
+    // coloured centres out and still recovers the white balance under strong
+    // casts.
+    var whiteLike = hsv.s <= 0.62 && hsv.v > 0.25;
     if (whiteLike) {
       var target = 245;
       gain = [
@@ -975,10 +979,34 @@
     };
   }
 
+  // Separable box blur on an RGB float buffer (synthetic defocus).
+  function boxBlurRgb(buf, w, h, r) {
+    if (!r || r < 1) return;
+    var tmp = new Float32Array(buf.length);
+    for (var pass = 0; pass < 2; pass++) {
+      var src = pass === 0 ? buf : tmp, dst = pass === 0 ? tmp : buf;
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          var sr = 0, sg = 0, sb = 0, n = 0;
+          for (var d = -r; d <= r; d++) {
+            var xx = pass === 0 ? clamp(x + d, 0, w - 1) : x;
+            var yy = pass === 0 ? y : clamp(y + d, 0, h - 1);
+            var o = (yy * w + xx) * 3;
+            sr += src[o]; sg += src[o + 1]; sb += src[o + 2]; n++;
+          }
+          var oo = (y * w + x) * 3;
+          dst[oo] = sr / n; dst[oo + 1] = sg / n; dst[oo + 2] = sb / n;
+        }
+      }
+    }
+  }
+
   // Offline synthetic frame renderer for the built-in demo sample (no
   // camera available) and tests: draws 9 colour tokens into a centred 3x3
   // face with a plastic border, a horizontal light gradient, optional colour
-  // cast and additive noise.  Returns { rgba, width, height, quad, rect }.
+  // cast, specular gloss, box blur and additive noise.  opts.palette maps
+  // colour tokens to custom [r,g,b] values (different sticker prints /
+  // materials).  Returns { rgba, width, height, quad, rect }.
   var SYNTH_RGB = { U: [245, 245, 245], D: [250, 215, 0], F: [0, 165, 80], B: [0, 80, 190], L: [255, 120, 0], R: [205, 25, 35] };
   function syntheticFrame(tokens, opts) {
     opts = opts || {};
@@ -1000,7 +1028,8 @@
     for (var r = 0; r < 3; r++) {
       for (var c = 0; c < 3; c++) {
         var tok = tokens[r * 3 + c];
-        var rgb = Array.isArray(tok) ? tok : (SYNTH_RGB[tok] || [128, 128, 128]);
+        var rgb = Array.isArray(tok) ? tok
+          : ((opts.palette && opts.palette[tok]) || SYNTH_RGB[tok] || [128, 128, 128]);
         var cx0 = Math.round(x0 + c * cell) + gap, cx1 = Math.round(x0 + (c + 1) * cell) - gap;
         var cy0 = Math.round(y0 + r * cell) + gap, cy1 = Math.round(y0 + (r + 1) * cell) - gap;
         for (y = cy0; y < cy1; y++) {
@@ -1015,18 +1044,36 @@
     }
     var l0 = opts.light0 == null ? 0.8 : opts.light0, l1 = opts.light1 == null ? 1.06 : opts.light1;
     var cast = opts.cast || [1, 1, 1];
-    var seed = (opts.seed || 1) >>> 0;
-    var noise = opts.noise || 0;
-    function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed / 0x7fffffff) * 2 - 1; }
     for (y = 0; y < h; y++) {
       for (x = 0; x < w; x++) {
         var o3 = (y * w + x) * 3;
         var l = l0 + (l1 - l0) * (x / w);
-        var n = noise ? rnd() * noise : 0;
-        buf[o3] = clamp(buf[o3] * l * cast[0] + n, 0, 255);
-        buf[o3 + 1] = clamp(buf[o3 + 1] * l * cast[1] + n, 0, 255);
-        buf[o3 + 2] = clamp(buf[o3 + 2] * l * cast[2] + n, 0, 255);
+        buf[o3] = clamp(buf[o3] * l * cast[0], 0, 255);
+        buf[o3 + 1] = clamp(buf[o3 + 1] * l * cast[1], 0, 255);
+        buf[o3 + 2] = clamp(buf[o3 + 2] * l * cast[2], 0, 255);
       }
+    }
+    if (opts.gloss) {
+      var gl = opts.gloss;
+      var gsig = Math.max(1, gl.r * 0.5);
+      var gy0 = Math.max(0, gl.y - gl.r), gy1 = Math.min(h, gl.y + gl.r);
+      var gx0 = Math.max(0, gl.x - gl.r), gx1 = Math.min(w, gl.x + gl.r);
+      for (y = gy0; y < gy1; y++) {
+        for (x = gx0; x < gx1; x++) {
+          var d2 = (x - gl.x) * (x - gl.x) + (y - gl.y) * (y - gl.y);
+          var add = gl.k * Math.exp(-d2 / (2 * gsig * gsig));
+          var og = (y * w + x) * 3;
+          buf[og] = Math.min(255, buf[og] + add);
+          buf[og + 1] = Math.min(255, buf[og + 1] + add);
+          buf[og + 2] = Math.min(255, buf[og + 2] + add);
+        }
+      }
+    }
+    if (opts.blur) boxBlurRgb(buf, w, h, opts.blur);
+    if (opts.noise) {
+      var seed = (opts.seed || 1) >>> 0;
+      function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed / 0x7fffffff) * 2 - 1; }
+      for (var ni = 0; ni < w * h * 3; ni++) buf[ni] = clamp(buf[ni] + rnd() * opts.noise, 0, 255);
     }
     var rgba = new Uint8ClampedArray(w * h * 4);
     for (i = 0; i < w * h; i++) {

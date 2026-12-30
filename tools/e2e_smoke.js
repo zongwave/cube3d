@@ -1,0 +1,289 @@
+﻿'use strict';
+// Optional headless-browser smoke test for the single-file build (Issue #4 P4).
+//
+// Serves the repository at http://127.0.0.1:<port>/cube3d/ (the same sub-path
+// layout as GitHub Pages) and drives the built index.html in a local
+// Chrome / Edge / Chromium through the DevTools protocol (no npm packages).
+//
+//   node tools/e2e_smoke.js
+//   CHROME_PATH=/path/to/chrome node tools/e2e_smoke.js
+//
+// It verifies, in a real browser engine:
+//   * the page loads from a /cube3d/ sub-path with no network requests other
+//     than the single HTML file and no console errors / exceptions;
+//   * the 3D canvas renders; the camera modal opens without a camera device
+//     and shows the explicit fallback hint + upload / demo entry points;
+//   * the built-in synthetic demo scans six faces, assembles the cube and the
+//     CFOP teaching demo solves it end to end;
+//   * ?scramble= / invalid ?scramble= URL parameters work and a reload recovers;
+//   * with Chrome's fake media device: getUserMedia opens a real MediaStream,
+//     the video gets frames, capture / switch camera / close work and the
+//     stream is released on close.
+//
+// Exit code 0 = all checks passed, 1 = failure, 2 = no Chromium browser found
+// (skipped).  This is NOT a substitute for a real-device camera test.
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+
+const ROOT = path.resolve(__dirname, '..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function findBrowser() {
+  const env = process.env.CHROME_PATH;
+  const candidates = [];
+  if (env) candidates.push(env);
+  if (process.platform === 'win32') {
+    candidates.push(
+      path.join(process.env['ProgramFiles'] || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env['LOCALAPPDATA'] || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(process.env['ProgramFiles'] || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium');
+  } else {
+    candidates.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium',
+      '/usr/bin/chromium-browser', '/snap/bin/chromium', '/usr/bin/microsoft-edge');
+  }
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function startServer() {
+  const requests = [];
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg' };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    requests.push(url.pathname);
+    let rel = url.pathname;
+    if (rel === '/cube3d' || rel === '/cube3d/') rel = '/cube3d/index.html';
+    if (rel === '/') rel = '/cube3d/index.html';
+    if (!rel.startsWith('/cube3d/')) { res.writeHead(404); res.end('not found'); return; }
+    const file = path.join(ROOT, decodeURIComponent(rel.slice('/cube3d/'.length)));
+    if (!file.startsWith(ROOT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not found');
+      return;
+    }
+    res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
+    res.end(fs.readFileSync(file));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, requests }));
+  });
+}
+
+async function launchBrowser(browserPath, extraArgs) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cube3d-e2e-'));
+  const args = [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-extensions', '--disable-background-networking', '--disable-sync',
+    '--mute-audio', '--window-size=1280,800',
+    '--user-data-dir=' + profile, '--remote-debugging-port=0'
+  ].concat(extraArgs || []).concat(['about:blank']);
+  const child = spawn(browserPath, args, { stdio: 'ignore' });
+  let port = 0;
+  for (let i = 0; i < 100; i++) {
+    await sleep(150);
+    const f = path.join(profile, 'DevToolsActivePort');
+    if (fs.existsSync(f)) {
+      port = Number(fs.readFileSync(f, 'utf8').split(/\r?\n/)[0]);
+      if (port) break;
+    }
+    if (child.exitCode != null) break;
+  }
+  if (!port) {
+    try { child.kill(); } catch (e) {}
+    throw new Error('failed to start browser / DevTools port');
+  }
+  const list = await getJson('http://127.0.0.1:' + port + '/json/list');
+  const page = list.find((t) => t.type === 'page');
+  if (!page) throw new Error('no page target');
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  let nextId = 0;
+  const pending = new Map();
+  const errors = [];
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); return; }
+    if (msg.method === 'Runtime.exceptionThrown') {
+      errors.push('exception: ' + (msg.params.exceptionDetails.exception && msg.params.exceptionDetails.exception.description || msg.params.exceptionDetails.text));
+    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+      errors.push('console.error: ' + msg.params.args.map((a) => a.value || a.description || '').join(' '));
+    }
+  };
+  const send = (method, params) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout: ' + method)); }, 30000);
+    pending.set(id, (m) => { clearTimeout(timer); if (m.error) reject(new Error(method + ': ' + JSON.stringify(m.error))); else resolve(m.result); });
+    ws.send(JSON.stringify({ id, method, params: params || {} }));
+  });
+  await send('Runtime.enable');
+  await send('Page.enable');
+  async function evaluate(expression) {
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error('eval failed: ' + (r.exceptionDetails.exception && r.exceptionDetails.exception.description || r.exceptionDetails.text));
+    return r.result.value;
+  }
+  async function navigate(url) {
+    await send('Page.navigate', { url: url });
+    for (let i = 0; i < 150; i++) {
+      await sleep(100);
+      try {
+        const state = await evaluate('document.readyState + "|" + (typeof window.cubeApp !== "undefined" && !!window.cubeApp)');
+        if (state === 'complete|true') return;
+      } catch (e) { /* navigation in progress */ }
+    }
+    throw new Error('page did not finish loading: ' + url);
+  }
+  async function waitFor(expression, timeoutMs, label) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+      if (await evaluate(expression)) return true;
+      await sleep(100);
+    }
+    throw new Error('timeout waiting for ' + (label || expression));
+  }
+  async function close() {
+    try { ws.close(); } catch (e) {}
+    try { child.kill(); } catch (e) {}
+    await sleep(300);
+    try { fs.rmSync(profile, { recursive: true, force: true }); } catch (e) {}
+  }
+  return { evaluate, navigate, waitFor, errors, close };
+}
+
+function getJson(url) {
+  return new Promise((resolve, reject) => {
+    http.get(url, (res) => {
+      let d = '';
+      res.on('data', (c) => { d += c; });
+      res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(e); } });
+    }).on('error', reject);
+  });
+}
+
+async function main() {
+  if (typeof WebSocket === 'undefined' || typeof fetch === 'undefined') {
+    console.log('SKIP: Node >= 22 (global WebSocket/fetch) is required');
+    process.exit(2);
+  }
+  const browser = findBrowser();
+  if (!browser) {
+    console.log('SKIP: no Chrome / Edge / Chromium found (set CHROME_PATH)');
+    process.exit(2);
+  }
+  console.log('browser:', browser);
+  const { server, port, requests } = await startServer();
+  const base = 'http://127.0.0.1:' + port + '/cube3d/';
+  const results = [];
+  function check(name, ok, detail) {
+    results.push({ name, ok: !!ok, detail: detail || '' });
+    console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' - ' + detail : ''));
+  }
+
+  // ---------------- Session A: no camera device, sub-path deployment --------
+  {
+    const b = await launchBrowser(browser, []);
+    try {
+      await b.navigate(base);
+      check('loads from /cube3d/ sub-path', (await b.evaluate('location.pathname')) === '/cube3d/', await b.evaluate('location.pathname'));
+      check('single-file app booted (cubeApp)', await b.evaluate('!!window.cubeApp && !!window.CubeCamera && !!window.CubeSolverCFOP'));
+      check('canvas sized and visible', await b.evaluate('(() => { const c = document.getElementById("cubeCanvas"); return c && c.width > 100 && c.height > 100; })()'));
+      check('starts solved', await b.evaluate('cubeApp.cube.isSolved() === true'));
+
+      // Camera modal without a camera device -> explicit fallback, modal open
+      await b.evaluate('document.getElementById("btnCamera").click()');
+      await sleep(1200);
+      const camState = await b.evaluate(`(() => {
+        const m = document.getElementById('cameraModal');
+        return { open: !m.classList.contains('hidden'), status: document.getElementById('cameraStatus').textContent,
+          uploadBtn: !!document.getElementById('btnCameraUpload'), demoBtn: !!document.getElementById('btnCameraDemo'),
+          shotDisabled: document.getElementById('btnCameraShot').disabled };
+      })()`);
+      check('camera modal opens without a device and keeps fallbacks', camState.open && camState.uploadBtn && camState.demoBtn && camState.shotDisabled, camState.status);
+      check('no-camera message mentions fallback', /上传|模拟样例|未检测到摄像头|无法打开摄像头|HTTPS/.test(camState.status), camState.status.slice(0, 80));
+
+      // Built-in synthetic demo -> six faces -> assemble -> solve
+      await b.evaluate('document.getElementById("btnCameraDemo").click()');
+      const demo = await b.evaluate(`(() => { const f = cubeApp.camera.faces; return Object.keys(f).map(k => k + ':' + (f[k] && f[k].ok)).join(','); })()`);
+      check('built-in demo scans six faces ok', demo.split(',').every((x) => x.endsWith(':true')), demo);
+      await b.evaluate('document.getElementById("btnCameraAssemble").click()');
+      const afterAssemble = await b.evaluate(`({ mode: cubeApp.mode, solved: cubeApp.cube.isSolved(), modalHidden: document.getElementById('cameraModal').classList.contains('hidden'), camOpen: cubeApp.camera.open })`);
+      check('assembled scan state loaded into the 3D cube', afterAssemble.mode === 'manual' && !afterAssemble.solved && afterAssemble.modalHidden && !afterAssemble.camOpen, JSON.stringify(afterAssemble));
+
+      await b.evaluate(`(() => { const s = document.getElementById('speedSelect'); s.value = '4'; s.dispatchEvent(new Event('change')); document.getElementById('btnSolve').click(); })()`);
+      await b.waitFor('cubeApp.cube.isSolved() && !cubeApp.auto.playing && !cubeApp.animation', 30000, 'auto solve');
+      const solved = await b.evaluate(`({ solved: cubeApp.cube.isSolved(), status: document.getElementById('status').textContent, mode: cubeApp.mode, lesson: !!cubeApp.lesson })`);
+      check('auto solve from scanned state reaches solved', solved.solved && /已复原/.test(solved.status), JSON.stringify(solved));
+
+      // URL parameter under the sub-path + reload recovery + invalid input
+      await b.navigate(base + '?scramble=' + encodeURIComponent("R U F' U2"));
+      const urlScr = await b.evaluate(`({ seq: cubeApp.scrambleSeq.join(' '), solved: cubeApp.cube.isSolved(), path: location.pathname })`);
+      check('?scramble= works under /cube3d/', urlScr.seq === "R U F' U2" && !urlScr.solved && urlScr.path === '/cube3d/', JSON.stringify(urlScr));
+      await b.navigate(base + '?scramble=BAD%20MOVE');
+      const bad = await b.evaluate(`({ solved: cubeApp.cube.isSolved(), toast: document.getElementById('toast').textContent })`);
+      check('invalid ?scramble= recovers to a solved cube', bad.solved && /无效/.test(bad.toast), JSON.stringify(bad));
+      await b.navigate(base);
+      check('refresh / clean navigation recovers', await b.evaluate('cubeApp.cube.isSolved() === true && cubeApp.mode === "solved"'));
+      check('no console errors / exceptions (session A)', b.errors.length === 0, b.errors.slice(0, 3).join(' | '));
+    } finally {
+      await b.close();
+    }
+    const external = requests.filter((p) => !p.startsWith('/cube3d/'));
+    check('only same-origin /cube3d/ requests (single file)', external.length === 0, 'requests: ' + requests.join(', ') + (external.length ? ' external: ' + external.join(', ') : ''));
+    check('no 404s / favicon request', !requests.some((p) => p === '/favicon.ico'), 'requests: ' + requests.length);
+  }
+
+  // ---------------- Session B: Chrome fake camera device --------------------
+  {
+    const b = await launchBrowser(browser, ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']);
+    try {
+      await b.navigate(base);
+      await b.evaluate('document.getElementById("btnCamera").click()');
+      await b.waitFor('!!(cubeApp.camera.stream && cubeApp.camera.stream.getVideoTracks().length)', 8000, 'getUserMedia stream');
+      await b.waitFor('document.getElementById("cameraVideo").videoWidth > 0', 8000, 'video frames');
+      const opened = await b.evaluate(`(() => { const v = document.getElementById('cameraVideo'); return {
+        facing: cubeApp.camera.facing, vw: v.videoWidth, vh: v.videoHeight, live: v.srcObject && v.srcObject.getVideoTracks()[0].readyState,
+        shotDisabled: document.getElementById('btnCameraShot').disabled, status: document.getElementById('cameraStatus').textContent,
+        boxW: document.getElementById('cameraGuideBox').style.width }; })()`);
+      check('getUserMedia opens a live stream + video frames', opened.live === 'live' && opened.vw > 0 && opened.vh > 0, JSON.stringify({ vw: opened.vw, vh: opened.vh, live: opened.live }));
+      check('rear camera default + guide box aligned', opened.facing === 'environment' && /后置/.test(opened.status) && parseFloat(opened.boxW) > 0, opened.status.slice(0, 70) + ' boxW=' + opened.boxW);
+      // capture from the fake video (pattern is not a cube -> must not crash; a face entry / warning is produced)
+      await b.evaluate('document.getElementById("btnCameraShot").click()');
+      await sleep(400);
+      const cap = await b.evaluate(`(() => { const e = cubeApp.camera.faces[cubeApp.camera.activeFace === 'U' ? 'U' : 'U']; return { stored: !!cubeApp.camera.faces.U, status: document.getElementById('cameraStatus').textContent, ok: !!(cubeApp.camera.faces.U && cubeApp.camera.faces.U.ok) }; })()`);
+      check('captureFace on a real video frame stores a scan result (fake pattern is refused)', cap.stored, cap.status.slice(0, 90));
+      // switch to the front camera
+      await b.evaluate('document.getElementById("btnCameraSwitch").click()');
+      await b.waitFor('cubeApp.camera.facing === "user" && !!(cubeApp.camera.stream && cubeApp.camera.stream.getVideoTracks().length)', 8000, 'switch camera');
+      await sleep(300);
+      const sw = await b.evaluate(`({ facing: cubeApp.camera.facing, status: document.getElementById('cameraStatus').textContent, live: cubeApp.camera.stream.getVideoTracks()[0].readyState })`);
+      check('switchCamera -> front camera stream', sw.facing === 'user' && sw.live === 'live' && /前置/.test(sw.status), sw.status.slice(0, 80));
+      const streamBefore = await b.evaluate('cubeApp.camera.stream.getVideoTracks()[0].readyState');
+      await b.evaluate('document.getElementById("btnCameraClose").click()');
+      await sleep(300);
+      const closed = await b.evaluate(`({ stream: cubeApp.camera.stream, srcObject: document.getElementById('cameraVideo').srcObject, hidden: document.getElementById('cameraModal').classList.contains('hidden') })`);
+      check('closeCamera releases the stream and closes the modal', closed.stream === null && closed.srcObject === null && closed.hidden, JSON.stringify({ stream: closed.stream, hidden: closed.hidden }));
+      check('no console errors / exceptions (session B)', b.errors.length === 0, b.errors.slice(0, 3).join(' | '));
+    } finally {
+      await b.close();
+    }
+  }
+
+  server.close();
+  const failed = results.filter((r) => !r.ok);
+  console.log('\n' + (failed.length ? 'FAILED ' + failed.length + ' / ' + results.length : 'ALL PASS ' + results.length + ' checks'));
+  process.exit(failed.length ? 1 : 0);
+}
+
+main().catch((e) => { console.error('E2E ERROR:', e && e.stack || e); process.exit(1); });

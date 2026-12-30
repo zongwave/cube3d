@@ -826,3 +826,62 @@ test('camera: rotateRgba rotates frames clockwise and restores after 4 turns', (
     assert.deepEqual(photoToModelGrid(face, bres.photoColors, GUIDE_UP[face]).flat(), fl[face]);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 8) Auto-detection under rotation / mild perspective / resolution changes
+// ---------------------------------------------------------------------------
+test('camera: rotation, mild perspective and resolution variants still scan to the truth', () => {
+  const { scanFrame, modelToPhotoGrid, photoToModelGrid, GUIDE_UP, quadFromRect, defaultGuideRect } = CubeCamera;
+  const { cube } = scrambleCube(5151, 4);
+  const fl = flatFacelets(cube);
+  const face = 'R';
+  const photo = modelToPhotoGrid(face, fl[face], GUIDE_UP[face]);
+  const check = (res, label) => {
+    assert.equal(res.ok, true, label + ': ' + JSON.stringify(res.warnings));
+    assert.equal(res.status, 'ok', label + ' status');
+    assert.deepEqual(photoToModelGrid(face, res.photoColors, GUIDE_UP[face]).flat(), fl[face], label + ' facelets');
+  };
+  // small tilts (±12°, ±20°): auto-detected quads keep the guided orientation
+  for (const deg of [12, -12, 20, -20]) {
+    const quad = rotQuad(120, 90, 52, deg);
+    const fr = makeFrame({ tokens: photo, quad });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'auto', upFace: GUIDE_UP[face] });
+    assert.equal(res.detected, true, 'rot ' + deg + ': face detected');
+    assert.equal(res.face, face, 'rot ' + deg + ': face from centre');
+    check(res, 'rot ' + deg);
+  }
+  // larger tilts (30°, -30°, 45°): the face is still detected and every
+  // sticker is right, but an auto-detected rotated rectangle has an inherent
+  // 90° orientation ambiguity (its axes are canonicalised to horizontal), so
+  // the sampled grid is a 90° rotation of the truth - never a colour error.
+  // The user-facing flows avoid this: the camera guide is axis-aligned and
+  // the upload preview offers a 90° rotate button.
+  for (const deg of [30, -30, 45]) {
+    const quad = rotQuad(120, 90, 52, deg);
+    const fr = makeFrame({ tokens: photo, quad });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face: 'auto', upFace: GUIDE_UP[face] });
+    assert.equal(res.detected, true, 'rot ' + deg + ': face detected');
+    assert.equal(res.face, face, 'rot ' + deg + ': face from centre');
+    assert.equal(res.ok, true, 'rot ' + deg + ' ok: ' + JSON.stringify(res.warnings));
+    const variants = [0, 1, 2, 3].map((k) => CubeCamera.rotateGrid(photo, k).join(''));
+    assert.ok(variants.includes(res.photoColors.join('')), 'rot ' + deg + ': sampled grid is a 90° rotation of the truth');
+  }
+  // mild perspective (trapezoid) with the quad given (e.g. manual corners)
+  {
+    const quad = [[70, 38], [170, 32], [182, 148], [58, 142]];
+    const fr = makeFrame({ tokens: photo, quad });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, { face, quad });
+    check(res, 'trapezoid');
+  }
+  // resolution changes: half-size and double-size frames (same face size ratio)
+  for (const [w, h] of [[120, 90], [480, 360]]) {
+    const size = Math.round(Math.min(w, h) * 0.62);
+    const x0 = Math.round((w - size) / 2), y0 = Math.round((h - size) / 2);
+    const quad = [[x0, y0], [x0 + size, y0], [x0 + size, y0 + size], [x0, y0 + size]];
+    const fr = makeFrame({ width: w, height: h, tokens: photo, quad });
+    // guided rect scan (the UI path) and auto scan
+    check(scanFrame(fr.rgba, fr.width, fr.height, { face, rect: { x: x0, y: y0, w: size, h: size } }), w + 'x' + h + ' rect');
+    const auto = scanFrame(fr.rgba, fr.width, fr.height, { face: 'auto', upFace: GUIDE_UP[face], fallbackRect: defaultGuideRect(w, h) });
+    check(auto, w + 'x' + h + ' auto');
+  }
+});

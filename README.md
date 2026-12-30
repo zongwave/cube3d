@@ -53,8 +53,9 @@ cube3d/
 │  ├─ build.py         仅标准库，拼装单文件 index.html
 │  ├─ gen_ll_tables.js 末层表生成脚本（严格 F2L 保持校验，失败即 fail-fast）
 │  ├─ ll_verify.js     严格校验辅助（F2L 块身份/位置/朝向、朝向无关性）
-│  └─ cfop_bench.js    确定性多种子基准（HTM/STM/QTM、分阶段、Pareto）
-├─ tests/              node 自跑测试（83 项）
+│  ├─ cfop_bench.js    确定性多种子基准（HTM/STM/QTM、分阶段、Pareto）
+│  └─ e2e_smoke.js     可选：无头 Chrome/Edge 冒烟（/cube3d/ 子路径 + 假摄像头设备，CDP，无 npm 依赖）
+├─ tests/              node 自跑测试（92 项）
 └─ .github/workflows/  CI（LL 表重建校验 + 测试 + index.html 一致性）
 ```
 
@@ -117,7 +118,25 @@ cube3d/
   - 「内置模拟样例」用固定打乱离线渲染六面合成帧（带光照梯度与噪声）后走完整识别管线，用于无摄像头时体验完整流程（是离线合成图像，不是真实摄像头画面）；
   - 「切换摄像头」在 `environment`（首选后置）/ `user` 间切换；「重拍当前面」清除当前面；「确认本面无误」把当前面标为人工确认（仅限九格齐全、中心匹配且不模糊的面）；「清空」清除六面。
 - **键盘**：打开摄像头面板时 `Space`/方向键不会触发后台演示，`Esc` 关闭面板；`Space` 在自动演示中暂停/继续，在单步模式（`单步` / `→`、`←` 上一步、跳转后）执行下一步。
-- **验证边界**：本仓库开发机与 CI **没有真实摄像头**，`tests/camera.test.js`（11 项）与 `tests/app_camera.test.js`（10 项）全部使用**离线合成帧**（纯 JS RGBA 渲染：亮度 ×0.45–1.25、暖/冷偏色、颜色噪声、高光反光、轻微/严重模糊、手指遮挡、旋转 ±12°/±20°、偏移/缩小/无魔方帧）与假 `navigator.mediaDevices`（权限拒绝/无设备/占用/超限重试/成功流/切换镜头/关闭停止 track）。真实摄像头下的对焦、白平衡、反光与遮挡体验，以及不同手机/浏览器（iOS Safari / Android Chrome）的 `getUserMedia` 行为**尚未真机验收**，需真机复核。
+- **验证边界**：本仓库开发机与 CI **没有真实摄像头**，`tests/camera.test.js`（12 项）、`tests/app_camera.test.js`（12 项）与 `tests/camera_accuracy.test.js`（1 项基准）全部使用**离线合成帧**（纯 JS RGBA 渲染：亮度 ×0.45–1.25、暖/冷偏色、颜色噪声、高光反光、轻微/严重模糊、手指遮挡、旋转 ±12°/±20°、偏移/缩小/无魔方帧）与假 `navigator.mediaDevices`（权限拒绝/无设备/占用/超限重试/成功流/切换镜头/关闭停止 track）。真实摄像头下的对焦、白平衡、反光与遮挡体验，以及不同手机/浏览器（iOS Safari / Android Chrome）的 `getUserMedia` 行为**尚未真机验收**，需真机复核。
+
+## 部署与兼容性（GitHub Pages，Issue #4 P4）
+
+- **在线地址**：https://zongwave.github.io/cube3d/ —— GitHub Pages 配置为源分支 `main` / 根目录（legacy build，HTTPS 强制）；`index.html` 是唯一需要的文件，push 后自动重新部署。
+- **无服务器依赖 / 单文件**：所有 JS/CSS 内联在 `index.html`（约 412 KB，gzip 约 108 KB）；no `<script src>` / `<link href>`（仅 `<link rel="icon" href="data:,">` 避免 `/favicon.ico` 404）、no `fetch`/`XHR`/`WebSocket`/`Service Worker`/动态 `import`、无绝对 URL、无根绝对路径 → 可直接放在任意静态托管的任意子路径下。
+- **子路径 `/cube3d/`**：页面不依赖根路径；`?scramble= / ?moves= / ?method= / ?nosound=` 用 `URLSearchParams` 解析；「复制分享链接」用 `location.href.split('?')[0]` 保留子路径（`https://zongwave.github.io/cube3d/?scramble=...`）；无 history/hash 路由，刷新即按 URL 参数重建状态。
+- **刷新 / 错误恢复**：URL 中打乱/走法非法 → 回滚为复原态 + toast「URL 中的走法序列无效」并清空 `scrambleSeq/moveLog/timer`；未知 `method` 保持默认 CFOP；`localStorage` 被禁用时读写均有 try/catch；剪贴板不可用时 `window.prompt` 兜底，连 `prompt` 都不可用时退化为 toast 显示链接。
+- **HTTPS / localhost 约束**：`getUserMedia` 只在安全上下文使用（`window.isSecureContext`，旧浏览器退化为「`http:` 且非 localhost/127.0.0.1」判定）；不满足时不调用 `getUserMedia`，面板保持打开并提示改用「上传 6 张照片」/「内置模拟样例」。`file://` 直接打开可玩 3D 魔方，但摄像头不可用（同样走降级）。GitHub Pages 的 HTTPS 地址可直接用摄像头。
+- **移动端 / iOS 兼容细节**：`<video autoplay playsinline muted>` 满足 iOS 内联自动播放；前置摄像头预览**不镜像**（保证引导朝向与实物一致），状态栏注明「前置，预览未镜像」；引导框按视频实际宽高比（16:9 / 4:3 / 竖屏）与采样区域（较短边 62% 居中正方形）对齐，`loadedmetadata` 分辨率变化时重算。
+- **内存 / 摄像头释放**：`stopCameraStream()` 停止全部 track 并清空 `video.srcObject`；`closeCamera()` / 切换摄像头 / 重复打开都会先停止旧流（不泄漏）；组装成功与「清空」会清空 `faces / uploads / lesson`，上传预览使用 data URL（不产生需回收的 object URL）。
+- **无头浏览器冒烟（可选，本地证据）**：`node tools/e2e_smoke.js` 用本机 Chrome/Edge/Chromium（CDP，无 npm 依赖；找不到浏览器时以 exit 2 跳过）把仓库以 `http://127.0.0.1:<port>/cube3d/` 子路径托管并驱动真实页面：单文件加载且只有同源 `/cube3d/` 请求、无控制台错误/异常、无摄像头时降级提示、内置样例→六面识别→校验载入→CFOP 自动复原、`?scramble=`/非法参数恢复、刷新恢复；再用 Chrome 假摄像头设备（`--use-fake-device-for-media-stream`）验证真实 `getUserMedia` 流（1280×720、video 帧就绪、后置默认、引导框 34.88%、`captureFace` 存下识别结果（假画面被拒）、切换前置、关闭释放 track）。最近一次本机运行：**21/21 项 PASS**（Windows + Chrome 158 headless）。这仍**不是真机摄像头验收**。
+
+## 颜色分类与合成准确率（Issue #4 P2）
+
+- **白平衡阈值调整**：`calibrateCenter()` 把「白色中心块」的判定从 `s ≤ 0.50` 放宽到 `s ≤ 0.62`（六种饱和贴纸中心实际 `s ≥ ~0.8`，不会误判）。原因：强暖偏色 `[1.40, 1.0, 0.65]` 下白块中心饱和度约 0.50–0.54，旧阈值会把它当彩色中心 → 不做白平衡 → 后续面在强暖光下出现 8 个「自动通过但贴纸错误」的面；调整后该变异 30/30 面全部正确，并作为 strict 用例锁进基准。
+- **合成基准**（`tests/camera_accuracy.test.js`，确定性）：6 个 WCA Random State × 18 种变异 = **108 局 / 648 面 / 5,832 格**。变异覆盖：clean、暗光 ×0.42–0.58、亮光 ×1.05–1.25、暖/冷/绿偏色、噪声 ±10/±16、轻微模糊 r=2、暗光+偏色+噪声、印刷通道 jitter ±7%、饱和度 0.85 / 0.70、磨损混合、强暖 [1.40,1.0,0.65]、强冷 [0.70,1.0,1.35]、强反光（中心 k=130 / 单元 k=110）。
+- **结果**：逐格准确率 **99.83%**（5819/5832）；完整 54 格全对率 **96.3%**（104/108 局）；自动通过（六面全 `ok` 且 54 格全对）**96.3%**；被自动通过但含错格的面 **0**；三态分布 ok 643 / review 0 / fail 5 —— 5 个失败全部来自强反光（`gloss-strong`）导致 1–4 格无法识别（`第 x 行第 y 列无法识别`，`status=fail`），属于预期内的显式拒绝（重拍或改色），不是静默误识别。
+- **仍待真实样本**：以上都是合成渲染，真实贴纸材质/品牌、真实光照与镜头模糊、透视形变下的 54 格全对率与橙/红、蓝/绿边界仍需真机照片统计后再评估是否调阈值或引入 Lab / 自适应色彩模型（YOLO/OpenCV.js 留作 P5，不提前引入）。
 
 ## 步数实测
 
@@ -180,10 +199,11 @@ node tools/cfop_bench.js --profile --workers 1 --seed-base 20261222 --seed-count
 ## 验证
 
 ```bash
-node --test tests/                 # 全量 83 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
+node --test tests/                 # 全量 92 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
 CFOP_QUICK=1 node --test tests/    # 快速：同一套断言，回归缩为 4 seed × 25 局（约 1 分钟）
 node tools/gen_ll_tables.js        # 严格校验并重建 OLL/PLL 表（失败即 throw；产物应与仓库一致）
 python tools/build.py              # 重建单文件 index.html
+node tools/e2e_smoke.js            # 可选：本机 Chrome/Edge 无头冒烟（/cube3d/ 子路径 + 假摄像头，约 10 秒）
 ```
 
 - **LL 表严格性**（`tools/ll_verify.js`、`tools/gen_ll_tables.js`、`tests/ll_tables.test.js`）：215 个 OLL、287 个 PLL 表项逐一在合法 F2L 状态下验证 12 个非 U 层块（4 F2L 角、4 F2L 棱、4 十字棱）与 6 个中心块的身份/位置/朝向不变；OLL 另对**全部 288 组合法顶层排列对**（4 角 × 4 棱各 24 种排列、要求 parity 相同：12×12 + 12×12 = 288）穷举验证朝向无关性（215 × 288 = 61,920 次检查，生成器与测试同口径，无抽样）；生成器对不合格表项、independence 失败或不完整表直接 `throw`（fail-fast），并二次校验即将写入求解器的算法；测试另在 **16 个随机合法状态 × 502 条算法 = 8,032 次全组合**（非轮转抽样）上验证非 U 层块不受影响，并用反例（单步面转、目标错误、破坏 F2L 的伪算法）确认严格检查确实会拒绝。
@@ -191,7 +211,9 @@ python tools/build.py              # 重建单文件 index.html
 - **逐层动画一致性**（`tests/animation.test.js`）：18 种 move 逐一断言转动中只有目标层 9 个 cubie 做刚体旋转（其中 8 个非轴心 cubie 在 mid-angle 时 pos 或 rot 必须实际改变、轴心中心块位置不变而朝向转动）、非目标层逐分量不动；动画到目标角度时与 `CubeModel.applyMove` 离散状态一致；`CubeApp` 动画结束更新的是模型状态而非仅颜色；自动演示的 stage / formula / move 与每一步动画逐步同步。
 - **教学系统**（`tests/lesson.test.js`，12 项）：Cross→4×F2L→OLL→PLL 分组在 raw 阶段边界上重放并复原；**精确边界断言**（12 个随机状态：Cross 组末白棱归位、F2L 组首未解/组末已解且不破坏已解槽位、OLL 组末全部朝向正确、PLL 组末全部归位，无容忍窗口）；raw ↔ simplified 映射逐条可追溯（每个 raw 步恰好覆盖一次、来源阶段/组/token、合并/抵消语义等价、跨组步骤 `jointSteps`）；确定性边界样例（Cross→F2L 逆转抵消、F2L→OLL 同面合并、OLL→PLL 合并 + 抵消、PLL skip、AUF-only PLL skip + 多段 F2L 公式 run、XCross 槽位跳过）；公式 token 与步骤 1:1 且严格递增；`viewAt` 阶段/分组/高亮；LBL 与边界情况；教学控制（播放 / 回退 / 跳转 / 跨边界往返与求解器逐步状态严格一致）；教学面板 DOM 渲染与转义；渲染器高亮（目标块/槽位 glow、不改变拾取几何）。
 - **CFOP 契约**（`tests/cfop.test.js`）：1-look OLL/PLL 契约（`llPath === '1look'`，步骤带标准 OLL 1..57 / PLL Aa..Z 用例名）、10,000 局多种子 WCA Random State（`tools/cfop_bench.js`，每局独立回放打乱+解法校验复原、只含面转、STM==HTM，断言 100% 成功与 avg/p95/p99/max 上限）、四档搜索预算均给出合法 1-look 解、anti-cheat（`toState/fromState` 重建后再解）；基准每局另校验 `rawSteps/stepMap` 边界契约（raw 步只含面转、覆盖正好一次、raw 序列独立复原）。
-- **摄像头录入**（`tests/camera.test.js` 11 项 + `tests/app_camera.test.js` 10 项）：HSV/参考色/白平衡增益；中心标定（亮度 ×0.45–1.25、轻度/强偏色 + 全局白平衡、中心不符、彩色中心不做白平衡、混合格降置信）；3×3 采样与朝向映射（6 面 + 12 个随机打乱往返）；`scanFrame` 六面 × clean/dim/bright/warm/cool/noisy/gloss/dim+cast+noise/mild blur 全部无误识别，严重模糊与手指遮挡被拒绝并给出中文告警（遮挡格置空、手动改色可复原真值）；自动检测（居中/偏移/旋转/缩小/无魔方帧）；六面拼装 → `CubeModel` → CFOP 1-look 求解 + 教学层；合法性门槛反例（缺面/未识别、颜色数量、中心不符、角扭转、棱翻转、两角交换奇偶、重复/非法块）；合成帧渲染器与 `rotateRgba`（2×2 像素级顺时针映射 + 非方帧宽高交换 + 4 次复原 + 旋转后扫描网格按顺时针旋转、转回后与真值一致、中心块不变可自动识别面）；**三态置信度门槛回归**（构造「九格均有颜色、其中一格洗白 U 置信度 0.38 < 0.45」：`status=review`、`ok=false`、`needsConfirm=true`、`lowConfidence` 按模型顺序报告且 U 面镜像到 `[2]`、不自动通过；略高置信度 0.51 → `ok`；未分类格/严重模糊/中心不符 → `fail`）；UI 层（无 `getUserMedia` 降级、权限/设备错误文案、超限重试、成功流/切换/关闭停止 track、内置模拟样例 → 3D → CFOP 求解、非法扫描被拒且不改动魔方、手动改色与朝向同步、`applyCapturedFrame` 自动推进与中心不符告警、上传降级提示、低置信度面不自动推进/红框高亮按朝向映射定位/未确认面拦截组装/「确认本面无误」放行/手动改色即确认/模糊与未识别面不可强行确认、上传照片中心块识面/旋转预览与采样同步/改选面不一致告警/无法识面需手动指定/采用前不写入面/全部采用与丢弃/待确认列表点击事件委托/重置清空待确认列表）。**以上全部为合成帧 / 假 API 验证；真实摄像头识别表现与完整 54 格全对率需真机样本统计，待真机复核。**
+- **摄像头录入**（`tests/camera.test.js` 12 项 + `tests/app_camera.test.js` 12 项 + `tests/camera_accuracy.test.js` 1 项）：HSV/参考色/白平衡增益；中心标定（亮度 ×0.45–1.25、轻度/强偏色 + 全局白平衡、中心不符、彩色中心不做白平衡、混合格降置信）；3×3 采样与朝向映射（6 面 + 12 个随机打乱往返）；`scanFrame` 六面 × clean/dim/bright/warm/cool/noisy/gloss/dim+cast+noise/mild blur 全部无误识别，严重模糊与手指遮挡被拒绝并给出中文告警（遮挡格置空、手动改色可复原真值）；自动检测（居中/偏移/旋转/缩小/无魔方帧）；六面拼装 → `CubeModel` → CFOP 1-look 求解 + 教学层；合法性门槛反例（缺面/未识别、颜色数量、中心不符、角扭转、棱翻转、两角交换奇偶、重复/非法块）；合成帧渲染器与 `rotateRgba`（2×2 像素级顺时针映射 + 非方帧宽高交换 + 4 次复原 + 旋转后扫描网格按顺时针旋转、转回后与真值一致、中心块不变可自动识别面）；**三态置信度门槛回归**（构造「九格均有颜色、其中一格洗白 U 置信度 0.38 < 0.45」：`status=review`、`ok=false`、`needsConfirm=true`、`lowConfidence` 按模型顺序报告且 U 面镜像到 `[2]`、不自动通过；略高置信度 0.51 → `ok`；未分类格/严重模糊/中心不符 → `fail`）；UI 层（无 `getUserMedia` 降级、权限/设备错误文案、超限重试、成功流/切换/关闭停止 track、内置模拟样例 → 3D → CFOP 求解、非法扫描被拒且不改动魔方、手动改色与朝向同步、`applyCapturedFrame` 自动推进与中心不符告警、上传降级提示、低置信度面不自动推进/红框高亮按朝向映射定位/未确认面拦截组装/「确认本面无误」放行/手动改色即确认/模糊与未识别面不可强行确认、上传照片中心块识面/旋转预览与采样同步/改选面不一致告警/无法识面需手动指定/采用前不写入面/全部采用与丢弃/待确认列表点击事件委托/重置清空待确认列表、`captureFace()` 视频帧→canvas 缩放（240×180 与 1280×720）→扫描入槽、视频未就绪/画布受限提示、`loadedmetadata` 分辨率变化后引导框重算、前后摄像头切换状态与旧流释放、切换失败无泄漏、重复打开不泄漏旧流且关闭不改动魔方）。**以上全部为合成帧 / 假 API 验证；真实摄像头识别表现与完整 54 格全对率需真机样本统计，待真机复核。**
+- **P2 合成准确率基准**（`tests/camera_accuracy.test.js`）：6 个 WCA Random State × 18 种合成变异（亮度/冷暖/绿偏色、噪声 ±10/±16、轻微模糊、反光高光、贴纸印刷 jitter ±7%、饱和度 0.85/0.70、磨损混合、强暖偏色 [1.40,1.0,0.65]、强冷偏色 [0.70,1.0,1.35]）= 108 局 / 648 面 / 5,832 格：**逐格准确率 99.83%、完整 54 格全对率 96.3%、自动通过 54 格率 96.3%、被自动通过但含错格的面 = 0**；唯一失败为强反光（gloss k=130）导致 5 个面有 1–4 格无法识别 → 明确 `fail`/`review` 拒绝，绝不自动放行。同时锁定白平衡改进（见「颜色分类与合成准确率」）与逐变异 100% 断言。
+- **部署与兼容**（`tests/deploy.test.js`，5 项）：`index.html` 单文件自包含（无外部 script/link/媒体、无 fetch/XHR/WebSocket/Service Worker/动态 import、无绝对 URL 与根绝对路径、无 `require(`、`module.exports` 仅限带 `typeof module` 守卫的 shim）；`<video autoplay playsinline muted>` 且不镜像；模块加载顺序 model→scramble→solver→cfop→lesson→camera→render→app；app.js 引用的全部 DOM id 在页面中恰好存在一次、无重复 id；`/cube3d/` 子路径下的 `?scramble= / ?moves= / ?method= / ?nosound=`、分享链接（保留子路径）、非法参数回滚复原态并 toast、剪贴板缺失时 prompt 兜底；`localStorage` 抛错时不崩溃；非 HTTPS/localhost（含旧浏览器无 `isSecureContext` 的 `http:` 远程主机）不调用 `getUserMedia` 并给出 HTTPS/上传/模拟样例提示；体积预算（raw ≤ 480 KB、gzip ≤ 130 KB，当前约 412 KB / 108 KB）。
 - **键盘分派**（`tests/app_keys.test.js`，5 项）：`Space` 在连续自动演示中走 `togglePause`、在单步模式（单步/上一步/跳转后 `stepping=true`）走 `singleStep`、步骤结束或未载入时回落 `togglePause`；`→`/`←` 单步/回退；帮助/摄像头弹窗打开时忽略 `Space`（`Esc` 关闭）；真实 `singleStep`/`togglePause` 对 `stepping` 的置位/清除与整局复原。
 - 其余：白上绿前、`zongwave` 中心标记不改变贴纸颜色身份、LBL / 渲染 / 打乱测试。
 - **CI**（`.github/workflows/ci.yml`）：push / PR 上运行 LL 表重建 + `git diff --exit-code`、`CFOP_QUICK=1 node --test tests/`、`python3 tools/build.py` + `git diff --exit-code`；`workflow_dispatch` 可勾选 `full` 跑全量 10,000 局回归。

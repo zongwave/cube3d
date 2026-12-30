@@ -336,6 +336,7 @@ HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cube3D · 浏览器 3D 魔方</title>
+<link rel="icon" href="data:,">
 <style>
 /*__CSS__*/
 </style>
