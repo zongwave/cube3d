@@ -802,8 +802,29 @@
   // ---------------------------------------------------------------------
   // Result shaping
   // ---------------------------------------------------------------------
-  function simplifySteps(steps) {
+  // Adjacent same-face turns are merged / cancelled.  This is the single
+  // implementation behind simplifySteps(); the traced variant additionally
+  // records, for every simplified step, which raw solver steps were folded
+  // into it (and which raw steps cancelled out completely).  This mapping is
+  // the explicit raw <-> simplified boundary contract consumed by the
+  // teaching layer (Issue #3): it never changes the simplified move list.
+  function simplifyStepsWithMap(steps) {
     var out = [];
+    var src = [];        // src[k] = raw step indexes folded into out[k], in order
+    var cancelled = [];  // raw step groups that cancel to the identity
+    function stagesOf(indexes) {
+      var seen = [], list = [];
+      for (var i = 0; i < indexes.length; i++) {
+        var st = steps[indexes[i]].stage || '';
+        if (seen.indexOf(st) < 0) { seen.push(st); list.push(st); }
+      }
+      return list;
+    }
+    function movesOf(indexes) {
+      var list = [];
+      for (var i = 0; i < indexes.length; i++) list.push(moveInfo(steps[indexes[i]].move).name);
+      return list;
+    }
     for (var i = 0; i < steps.length; i++) {
       var cur = steps[i];
       var cp = moveInfo(cur.move);
@@ -812,7 +833,17 @@
         var pp = moveInfo(prev.move);
         if (pp.face === cp.face) {
           var amount = (pp.amount + cp.amount) % 4;
-          if (amount === 0) { out.pop(); continue; }
+          if (amount === 0) {
+            var ci = src[src.length - 1].concat([i]);
+            var cst = stagesOf(ci);
+            cancelled.push({
+              rawIndexes: ci, rawMoves: movesOf(ci), stages: cst,
+              crossStage: cst.length > 1
+            });
+            out.pop();
+            src.pop();
+            continue;
+          }
           var merged = {
             move: pp.face + (amount === 1 ? '' : (amount === 2 ? '2' : "'")),
             stage: prev.stage,
@@ -821,14 +852,34 @@
           };
           if (prev.slot) merged.slot = prev.slot;
           out[out.length - 1] = merged;
+          src[src.length - 1].push(i);
           continue;
         }
       }
       var next = { move: cp.name, stage: cur.stage, formula: cur.formula, case: cur.case || '' };
       if (cur.slot) next.slot = cur.slot;
       out.push(next);
+      src.push([i]);
     }
-    return out;
+    var map = [];
+    for (var k = 0; k < out.length; k++) {
+      var ri = src[k];
+      var sts = stagesOf(ri);
+      map.push({
+        move: out[k].move,
+        rawIndexes: ri.slice(),
+        rawMoves: movesOf(ri),
+        stages: sts,
+        crossStage: sts.length > 1,
+        merged: ri.length > 1,
+        kind: ri.length > 1 ? 'merge' : 'single'
+      });
+    }
+    return { steps: out, map: map, cancelled: cancelled };
+  }
+
+  function simplifySteps(steps) {
+    return simplifyStepsWithMap(steps).steps;
   }
 
   function groupStages(steps) {
@@ -847,7 +898,11 @@
   }
 
   function fail(reason) {
-    return { ok: false, moves: [], steps: [], stages: [], reason: reason };
+    return {
+      ok: false, moves: [], steps: [], stages: [],
+      rawSteps: [], rawStages: [], stepMap: [], cancelled: [],
+      reason: reason
+    };
   }
 
   function prepareInput(cubeState) {
@@ -993,7 +1048,11 @@
     if (!cube) return fail('\u65e0\u6cd5\u8bc6\u522b\u7684\u9b54\u65b9\u72b6\u6001\u8f93\u5165');
     try {
     if (cube.isSolved()) {
-      return { ok: true, moves: [], steps: [], stages: [], solvedAlready: true };
+      return {
+        ok: true, moves: [], steps: [], stages: [],
+        rawSteps: [], rawStages: [], stepMap: [], cancelled: [],
+        solvedAlready: true
+      };
     }
     var original = cube.clone();
     var steps = [];
@@ -1027,6 +1086,8 @@
       moves: simple.map(function (s) { return s.move; }),
       steps: simple,
       stages: groupStages(simple),
+      rawSteps: steps,
+      rawStages: groupStages(steps),
       solvedAlready: false,
       method: METHOD,
       llPath: pick.ll || '',
@@ -1049,24 +1110,29 @@
   }
   // Engine frame -> public (white-top / green-front) F2L slot names.
   var USER_SLOT = { FR: 'UFL', BR: 'UBL', BL: 'UBR', FL: 'URF' };
+  function mapStepToUser(st) {
+    var out = {
+      move: CM.rotateMoveName(st.move, CM.ROT_Z_180),
+      stage: st.stage,
+      formula: userFormula(st.formula),
+      case: st.case || ''
+    };
+    if (st.slot) out.slot = USER_SLOT[st.slot] || '';
+    return out;
+  }
+  function sameStepMeta(a, b) {
+    return a.move === b.move && a.stage === b.stage && a.formula === b.formula &&
+      (a.case || '') === (b.case || '') && (a.slot || '') === (b.slot || '');
+  }
   function mapResultToUser(res, external) {
     if (!res.ok || res.solvedAlready) return res;
-    var mapped = res.steps.map(function (st) {
-      var out = {
-        move: CM.rotateMoveName(st.move, CM.ROT_Z_180),
-        stage: st.stage,
-        formula: userFormula(st.formula),
-        case: st.case || ''
-      };
-      if (st.slot) out.slot = USER_SLOT[st.slot] || '';
-      return out;
-    });
+    var mapped = res.steps.map(mapStepToUser);
     var simple = simplifySteps(mapped);
     var moves = simple.map(function (st) { return st.move; });
     var check = external.clone();
     check.applySequence(moves);
-    if (!check.isSolved()) return fail('朝向映射后的解法未复原');
-    return {
+    if (!check.isSolved()) return fail('\u671d\u5411\u6620\u5c04\u540e\u7684\u89e3\u6cd5\u672a\u590d\u539f');
+    var out = {
       ok: true,
       moves: moves,
       steps: simple,
@@ -1077,6 +1143,27 @@
       llMoves: (typeof res.llMoves === 'number') ? res.llMoves : null,
       timings: res.timings
     };
+    // Boundary contract (Issue #3): expose the pre-simplification steps and
+    // the explicit raw -> simplified mapping.  Simplification commutes with
+    // the orientation mapping (same-face turns stay same-face, amounts are
+    // preserved), so tracing the user-frame raw steps must reproduce `simple`
+    // exactly; both sequences must also solve the external cube.  Anything
+    // else leaves rawSteps absent and consumers fall back to `steps`.
+    var raw = res.rawSteps ? res.rawSteps.map(mapStepToUser) : null;
+    if (raw && raw.length) {
+      var rawCheck = external.clone();
+      rawCheck.applySequence(raw.map(function (st) { return st.move; }));
+      var traced = simplifyStepsWithMap(raw);
+      var same = traced.steps.length === simple.length;
+      for (var i = 0; same && i < simple.length; i++) if (!sameStepMeta(traced.steps[i], simple[i])) same = false;
+      if (rawCheck.isSolved() && same) {
+        out.rawSteps = raw;
+        out.rawStages = groupStages(raw);
+        out.stepMap = traced.map;
+        out.cancelled = traced.cancelled;
+      }
+    }
+    return out;
   }
 
   function solve(cubeState) {
@@ -1085,7 +1172,11 @@
     catch (e) { return fail('状态载入失败：' + (e && e.message ? e.message : e)); }
     if (!external) return fail('无法识别的魔方状态输入');
     if (external.isSolved()) {
-      return { ok:true, moves:[], steps:[], stages:[], solvedAlready:true };
+      return {
+        ok:true, moves:[], steps:[], stages:[],
+        rawSteps:[], rawStages:[], stepMap:[], cancelled:[],
+        solvedAlready:true
+      };
     }
     var internal = external.reorient(CM.ROT_Z_180);
     var res = solveCanonical(internal);
@@ -1103,6 +1194,7 @@
     METHOD: METHOD,
     _llMeta: LL_META,
     _llTables: LL1,
+    _simplifyStepsWithMap: simplifyStepsWithMap,
     _fast: {
       applyMove: fastApplyMove,
       applySeq: fastApplySeq,

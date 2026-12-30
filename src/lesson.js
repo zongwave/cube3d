@@ -146,6 +146,16 @@
     for (var i = 0; i < parts.length; i++) if (MOVE_RE.test(parts[i])) out.push(parts[i]);
     return out;
   }
+  // Move tokens of one formula invocation.  When the formula has a "·"
+  // separator the algorithm is the part after it (the header may contain a
+  // case name such as "PLL F" that looks like a face move); otherwise the
+  // whole formula is scanned.
+  function algTokens(formula) {
+    var text = String(formula || '');
+    var sep = text.indexOf('·');
+    if (sep >= 0) text = text.slice(sep + 1);
+    return parseFormulaMoves(text);
+  }
   function onlyLastLayerTurns(moves) {
     if (!moves.length) return false;
     for (var i = 0; i < moves.length; i++) if (moves[i].charAt(0) !== 'D') return false;
@@ -155,18 +165,30 @@
     return /skip/i.test(String(caseName || '')) || onlyLastLayerTurns(moves);
   }
 
+  function uniquePush(list, value) {
+    if (list.indexOf(value) < 0) list.push(value);
+  }
+
   function build(cubeState, solveResult, options) {
     options = options || {};
     var cube = toCube(cubeState);
     if (!cube || !solveResult || solveResult.ok === false) return null;
-    var srcSteps = solveResult.steps || [];
+    var simplifiedSteps = solveResult.steps || [];
+    var rawSteps = (solveResult.rawSteps && solveResult.rawSteps.length) ? solveResult.rawSteps : null;
+    var srcSteps = rawSteps || simplifiedSteps;
     if (!srcSteps.length) return null;
+    var sourceKind = rawSteps ? 'raw' : 'simplified';
     var method = options.method || solveResult.method || 'CFOP';
     var i, g, m, s, mv, parsed;
 
-    // 1) Group consecutive steps into teaching groups.  F2L groups keep one
-    // group per stage (F2L-1..4); OLL/PLL sub-stages (edges / corners) are
-    // merged into a single one-look group because the algorithm is one look.
+    // 1) Group consecutive steps into teaching groups.
+    //    With the solver's raw steps (CFOP, Issue #3 boundary contract) every
+    //    group is an exact stage slice: the solver only appends a step once it
+    //    has verified the stage, so each group end state strictly satisfies
+    //    the group's completion condition (cross done / slot solved / LL
+    //    oriented / LL placed).  F2L keeps one group per stage (F2L-1..4);
+    //    OLL/PLL sub-stages (edges / corners) are merged into a single
+    //    one-look group because the algorithm is one look.
     var rawGroups = [];
     var cur = null;
     for (i = 0; i < srcSteps.length; i++) {
@@ -186,9 +208,14 @@
       cur.moves.push(mv);
       cur.stepIndexes.push(i);
     }
+    var normMoves = [];
+    for (i = 0; i < srcSteps.length; i++) {
+      parsed = CM.parseMove(srcSteps[i].move);
+      normMoves.push(parsed ? parsed.name : srcSteps[i].move);
+    }
 
-    // 2) Replay the solution on a private clone: every group gets the cube
-    // state before / after its moves so targets can be derived from reality.
+    // 2) Replay the lesson sequence on a private clone: every group gets the
+    //    exact cube state before / after its own moves.
     var work = cube.clone();
     var states = [];
     for (g = 0; g < rawGroups.length; g++) {
@@ -200,13 +227,21 @@
     var lesson = {
       method: method,
       totalSteps: srcSteps.length,
+      source: sourceKind,
+      sequence: srcSteps,
+      moves: normMoves,
+      simplifiedMoves: simplifiedSteps.map(function (x) { return x.move; }),
       phases: [],
       groups: [],
-      steps: []
+      steps: [],
+      mapping: null,
+      jointSteps: [],
+      cancelled: [],
+      xcross: [],
+      skipped: []
     };
 
-    // 3) Group shells first (no descriptions yet; F2L slot attribution needs
-    // all groups because simplifySteps can merge a move across a boundary).
+    // 3) Group shells.
     for (g = 0; g < rawGroups.length; g++) {
       var rg = rawGroups[g];
       var first = srcSteps[rg.stepIndexes[0]];
@@ -222,21 +257,246 @@
         caseName: first.case || '',
         formula: first.formula || '',
         formulaMoves: [],
+        formulaRuns: [],
+        formulaExact: false,
+        completion: null,
         title: rg.lastStage || '步骤',
         desc: '',
         targets: null,
-        slot: null
+        slot: null,
+        mergedWithNext: null,
+        mergeNote: ''
       });
     }
 
-    // 4) CFOP F2L: attribute the slot each pair works on.
-    //   4a) The solver tags every F2L step with its target slot (already in
-    //       the public frame, e.g. 'UFL'); use the majority tag of the group.
-    //   4b) Fallback for foreign results without tags: attribute by cube
-    //       state.  simplifySteps can merge a move across a group boundary,
-    //       so the first slot completed goes to the earliest waiting group and
-    //       leftover groups take the remaining slot that is not solved yet at
-    //       their start (XCross slots solved earlier are never re-assigned).
+    // 4) Formula runs + token positions + per-step views.
+    //    Consecutive steps sharing one formula string form a run (an F2L pair
+    //    can have an eject run followed by its insertion run).  Inside a run
+    //    the moves and formula tokens must correspond one-to-one: for the
+    //    solver's raw steps every token matches its move exactly (tokenExact).
+    //    A label-only formula (Cross) uses its moves as tokens; foreign
+    //    results without an exact match fall back to greedy matching.
+    for (g = 0; g < lesson.groups.length; g++) {
+      var grp2 = lesson.groups[g];
+      var runs = [];
+      var nSteps = grp2.stepIndexes.length;
+      var k0 = 0;
+      while (k0 < nSteps) {
+        var si0 = grp2.stepIndexes[k0];
+        var s0 = srcSteps[si0];
+        var f0 = s0.formula || '';
+        var toks0 = algTokens(f0);
+        var runLen = 0;
+        var exact0 = false;
+        if (toks0.length && k0 + toks0.length <= nSteps) {
+          // One full formula invocation: its tokens must equal the moves at k0.
+          exact0 = true;
+          for (var q = 0; q < toks0.length; q++) if (toks0[q] !== grp2.moves[k0 + q]) { exact0 = false; break; }
+          if (exact0) runLen = toks0.length;
+        }
+        if (!runLen) {
+          // Label-only formula (e.g. Cross): consecutive steps sharing it form
+          // one run and their moves are the tokens; otherwise keep the
+          // consecutive same-formula steps as an inexact (greedy) run.
+          runLen = 1;
+          while (k0 + runLen < nSteps && (srcSteps[grp2.stepIndexes[k0 + runLen]].formula || '') === f0) runLen++;
+          exact0 = !toks0.length;
+        }
+        var run = { index: runs.length, formula: f0, caseName: s0.case || '', stepIndexes: [], moves: [], startInGroup: k0, tokenOffset: 0 };
+        for (var rk = 0; rk < runLen; rk++) {
+          run.stepIndexes.push(grp2.stepIndexes[k0 + rk]);
+          run.moves.push(grp2.moves[k0 + rk]);
+        }
+        var runToks = exact0 ? run.moves.slice() : toks0;
+        run.formulaMoves = runToks;
+        run.exact = exact0;
+        runs.push(run);
+        k0 += runLen;
+      }
+      var flat = [];
+      var allExact = true;
+      for (var r = 0; r < runs.length; r++) {
+        var rn = runs[r];
+        var toks = rn.formulaMoves;
+        var exact = rn.exact;
+        if (!exact) allExact = false;
+        rn.tokenBase = flat.length;
+        var cursor = 0;
+        for (var k1 = 0; k1 < rn.moves.length; k1++) {
+          var tok = -1;
+          var tokExact = false;
+          if (exact) {
+            tok = rn.tokenBase + k1;
+            tokExact = true;
+          } else {
+            var local = -1;
+            for (var t = cursor; t < toks.length; t++) {
+              if (toks[t] === rn.moves[k1]) { local = t; cursor = t + 1; break; }
+            }
+            if (local < 0 && cursor < toks.length) { local = cursor; cursor++; }
+            if (local >= 0) tok = rn.tokenBase + local;
+          }
+          var si1 = rn.stepIndexes[k1];
+          var sv = srcSteps[si1];
+          lesson.steps[si1] = {
+            index: si1,
+            move: rn.moves[k1],
+            stage: sv.stage || '',
+            formula: sv.formula || '',
+            caseName: sv.case || '',
+            slot: sv.slot || '',
+            groupIndex: g,
+            phase: grp2.phase,
+            phaseLabel: grp2.phaseLabel,
+            stepInGroup: rn.startInGroup + k1,
+            groupSteps: grp2.stepIndexes.length,
+            runIndex: r,
+            stepInRun: k1,
+            tokenIndex: tok,
+            tokenExact: tokExact,
+            simplifiedIndex: null,
+            simplifiedMove: null,
+            simplifiedOp: null
+          };
+        }
+        for (var t2 = 0; t2 < toks.length; t2++) flat.push(toks[t2]);
+      }
+      grp2.formulaRuns = runs;
+      grp2.formulaMoves = flat;
+      grp2.formulaExact = allExact;
+      grp2.formula = runs.length === 1 ? runs[0].formula
+        : runs.map(function (x) { return x.formula; }).join(' ; ');
+    }
+
+    // 5) Explicit raw <-> simplified mapping (Issue #3).  Every raw step is
+    //    either folded into exactly one simplified step or part of a cancelled
+    //    (net identity) group.  A simplified step whose raw sources span more
+    //    than one teaching group is marked crossGroup and listed in
+    //    lesson.jointSteps instead of being silently attributed to one group.
+    if (sourceKind === 'raw' && solveResult.stepMap && solveResult.stepMap.length === simplifiedSteps.length) {
+      var rawGroupOf = [];
+      for (g = 0; g < lesson.groups.length; g++) {
+        for (i = lesson.groups[g].from; i < lesson.groups[g].to; i++) rawGroupOf[i] = g;
+      }
+      function sourcesOf(indexes) {
+        var list = [];
+        for (var q = 0; q < indexes.length; q++) {
+          var ri = indexes[q];
+          var sv2 = lesson.steps[ri];
+          list.push({
+            rawIndex: ri,
+            move: normMoves[ri],
+            stage: srcSteps[ri].stage || '',
+            groupIndex: rawGroupOf[ri],
+            formula: srcSteps[ri].formula || '',
+            caseName: srcSteps[ri].case || '',
+            tokenIndex: sv2 ? sv2.tokenIndex : -1,
+            tokenExact: !!(sv2 && sv2.tokenExact)
+          });
+        }
+        return list;
+      }
+      var coverage = new Array(srcSteps.length);
+      for (i = 0; i < coverage.length; i++) coverage[i] = 0;
+      var mapSteps = [];
+      for (var k = 0; k < solveResult.stepMap.length; k++) {
+        var mm = solveResult.stepMap[k];
+        var grps = [];
+        for (i = 0; i < mm.rawIndexes.length; i++) {
+          var ri2 = mm.rawIndexes[i];
+          uniquePush(grps, rawGroupOf[ri2]);
+          if (coverage[ri2] !== undefined) coverage[ri2]++;
+          var svs = lesson.steps[ri2];
+          if (svs) {
+            svs.simplifiedIndex = k;
+            svs.simplifiedMove = mm.move;
+            svs.simplifiedOp = mm.merged ? 'merge' : 'single';
+          }
+        }
+        mapSteps.push({
+          index: k,
+          move: mm.move,
+          kind: mm.kind || (mm.merged ? 'merge' : 'single'),
+          merged: !!mm.merged,
+          rawIndexes: mm.rawIndexes.slice(),
+          groups: grps,
+          crossGroup: grps.length > 1,
+          stages: (mm.stages || []).slice(),
+          crossStage: !!mm.crossStage,
+          sources: sourcesOf(mm.rawIndexes)
+        });
+      }
+      var mapCancelled = [];
+      var rawCancelled = solveResult.cancelled || [];
+      for (var ci = 0; ci < rawCancelled.length; ci++) {
+        var cc = rawCancelled[ci];
+        var cgrps = [];
+        for (i = 0; i < cc.rawIndexes.length; i++) {
+          var ri3 = cc.rawIndexes[i];
+          uniquePush(cgrps, rawGroupOf[ri3]);
+          if (coverage[ri3] !== undefined) coverage[ri3]++;
+          var cvs = lesson.steps[ri3];
+          if (cvs) {
+            cvs.simplifiedIndex = null;
+            cvs.simplifiedMove = null;
+            cvs.simplifiedOp = 'cancelled';
+          }
+        }
+        mapCancelled.push({
+          index: ci,
+          kind: 'cancel',
+          move: null,
+          rawIndexes: cc.rawIndexes.slice(),
+          groups: cgrps,
+          crossGroup: cgrps.length > 1,
+          stages: (cc.stages || []).slice(),
+          crossStage: !!cc.crossStage,
+          sources: sourcesOf(cc.rawIndexes)
+        });
+      }
+      var covered = true;
+      for (i = 0; i < coverage.length; i++) if (coverage[i] !== 1) covered = false;
+      lesson.mapping = {
+        valid: covered,
+        rawCount: srcSteps.length,
+        simplifiedCount: simplifiedSteps.length,
+        steps: mapSteps,
+        cancelled: mapCancelled
+      };
+      lesson.cancelled = mapCancelled;
+      for (var mj = 0; mj < mapSteps.length; mj++) if (mapSteps[mj].crossGroup) lesson.jointSteps.push(mapSteps[mj]);
+      for (var cj = 0; cj < mapCancelled.length; cj++) if (mapCancelled[cj].crossGroup) lesson.jointSteps.push(mapCancelled[cj]);
+      // Boundary notes: the group's last raw move shares a simplified step
+      // (or a cancellation) with the next group's first raw move.
+      for (g = 0; g + 1 < lesson.groups.length; g++) {
+        var Gb = lesson.groups[g];
+        var lastRaw = Gb.to - 1;
+        var nextRaw = Gb.to;
+        var hit = null;
+        for (var qm = 0; qm < mapSteps.length && !hit; qm++) {
+          if (mapSteps[qm].rawIndexes.indexOf(lastRaw) >= 0 && mapSteps[qm].rawIndexes.indexOf(nextRaw) >= 0) hit = mapSteps[qm];
+        }
+        for (var qc = 0; qc < mapCancelled.length && !hit; qc++) {
+          if (mapCancelled[qc].rawIndexes.indexOf(lastRaw) >= 0 && mapCancelled[qc].rawIndexes.indexOf(nextRaw) >= 0) hit = mapCancelled[qc];
+        }
+        if (hit) {
+          Gb.mergedWithNext = {
+            kind: hit.kind,
+            simplifiedIndex: hit.move ? hit.index : null,
+            move: hit.move,
+            rawMoves: hit.sources.map(function (x) { return x.move; })
+          };
+          Gb.mergeNote = hit.kind === 'cancel'
+            ? '（简化解法中与下一组抵消）'
+            : '（简化解法中与下一组合并为 ' + hit.move + '）';
+        }
+      }
+    }
+
+    // 6) CFOP F2L: attribute the slot each pair works on.
+    //    The solver tags every F2L step with its target slot (already in the
+    //    public frame, e.g. 'UFL'); use the majority tag of the group.  The
+    //    state-based fallback is only for foreign results without tags.
     if (method === 'CFOP') {
       var attributed = {};
       for (g = 0; g < lesson.groups.length; g++) {
@@ -289,13 +549,15 @@
       }
     }
 
-    // 5) Teaching metadata (title / description / target pieces + slots).
+    // 7) Teaching metadata (title / description / target pieces + slots) and
+    //    the explicit completion condition of every group.
     var f2lCount = 0;
     for (g = 0; g < lesson.groups.length; g++) {
       var grp = lesson.groups[g];
       var stt = states[g];
       var caseName = grp.caseName;
       if (grp.phase === 'cross') {
+        grp.completion = { kind: 'cross', pieces: CROSS_EDGES.map(function (e) { return colorsKey(e.colors); }) };
         var miss = [];
         for (i = 0; i < CROSS_EDGES.length; i++) {
           var ce = CROSS_EDGES[i];
@@ -312,6 +574,7 @@
         };
       } else if (grp.phase === 'f2l') {
         f2lCount++;
+        grp.completion = { kind: 'slot', slot: grp.slot || null };
         if (method === 'CFOP') {
           var nm = /F2L-(\d+)/.exec(grp.stageNames[grp.stageNames.length - 1] || '');
           var pairNo = nm ? Number(nm[1]) : f2lCount;
@@ -367,6 +630,7 @@
           }
         }
       } else if (grp.phase === 'oll') {
+        grp.completion = { kind: 'oll' };
         grp.title = 'OLL 顶层朝向';
         if (isSkipCase(caseName, grp.moves)) {
           grp.desc = (caseName || 'OLL') + '：顶层朝向已正确，只需调整最后一层（AUF）';
@@ -383,6 +647,7 @@
           };
         }
       } else if (grp.phase === 'pll') {
+        grp.completion = { kind: 'pll' };
         grp.title = 'PLL 顶层排列';
         if (isSkipCase(caseName, grp.moves)) {
           grp.desc = (caseName || 'PLL') + '：顶层已排好，只需调整最后一层（AUF）对齐';
@@ -399,45 +664,54 @@
           };
         }
       } else {
+        grp.completion = { kind: 'other' };
         grp.title = grp.stageNames[0] || '步骤';
         grp.desc = grp.title;
       }
+      if (grp.mergeNote) grp.desc += grp.mergeNote;
     }
 
-    // 6) Per-step view data + formula token positions.
-    for (g = 0; g < lesson.groups.length; g++) {
-      var grp2 = lesson.groups[g];
-      var fm = parseFormulaMoves(grp2.formula);
-      if (!fm.length) fm = grp2.moves.slice();
-      grp2.formulaMoves = fm;
-      var cursor = 0;
-      for (var k = 0; k < grp2.stepIndexes.length; k++) {
-        var si = grp2.stepIndexes[k];
-        var src = srcSteps[si];
-        var tok = -1;
-        for (var t = cursor; t < fm.length; t++) {
-          if (fm[t] === grp2.moves[k]) { tok = t; cursor = t + 1; break; }
+    // 7b) Empty / skipped stages (XCross, slots solved at start, skipped
+    //     phases) are reported explicitly instead of fabricating empty groups.
+    if (method === 'CFOP') {
+      var crossEnd = cube;
+      for (g = 0; g < lesson.groups.length; g++) if (lesson.groups[g].phase === 'cross') crossEnd = states[g].endCube;
+      var attributedSlots = {};
+      var f2lStagesSeen = {};
+      for (g = 0; g < lesson.groups.length; g++) {
+        var Gf = lesson.groups[g];
+        if (Gf.phase !== 'f2l') continue;
+        if (Gf.slot) attributedSlots[Gf.slot] = true;
+        for (i = 0; i < Gf.stageNames.length; i++) f2lStagesSeen[Gf.stageNames[i]] = true;
+      }
+      var missingSlots = [];
+      for (i = 0; i < SLOTS.length; i++) {
+        var sl = SLOTS[i];
+        if (attributedSlots[sl.name]) continue;
+        if (slotSolved(crossEnd, sl)) {
+          if (slotSolved(cube, sl)) {
+            lesson.skipped.push({ phase: 'f2l', stage: null, slot: sl.name, reason: 'solved-at-start' });
+          } else {
+            lesson.xcross.push(sl.name);
+            missingSlots.push({ slot: sl.name, reason: 'xcross' });
+          }
         }
-        if (tok < 0 && cursor < fm.length) tok = cursor; // merged move: point at the next token
-        lesson.steps[si] = {
-          index: si,
-          move: grp2.moves[k],
-          stage: src.stage || '',
-          formula: src.formula || '',
-          caseName: src.case || '',
-          slot: src.slot || '',
-          groupIndex: g,
-          phase: grp2.phase,
-          phaseLabel: grp2.phaseLabel,
-          stepInGroup: k,
-          groupSteps: grp2.stepIndexes.length,
-          tokenIndex: tok
-        };
+      }
+      for (var fk = 1; fk <= 4; fk++) {
+        var stn = 'F2L-' + fk;
+        if (f2lStagesSeen[stn]) continue;
+        var ms = missingSlots.length ? missingSlots.shift() : null;
+        lesson.skipped.push({
+          phase: 'f2l',
+          stage: stn,
+          slot: ms ? ms.slot : null,
+          reason: ms ? ms.reason : 'empty'
+        });
       }
     }
 
-    // 7) Phase chips (Cross / F2L / OLL / PLL; missing phases are reported as
-    // "skip" instead of being hidden, e.g. a PLL skip).
+    // 8) Phase chips (Cross / F2L / OLL / PLL; missing phases are reported as
+    //    "skip" instead of being hidden, e.g. a PLL skip).
     var agg = {};
     for (g = 0; g < lesson.groups.length; g++) {
       var GP = lesson.groups[g];
@@ -450,6 +724,9 @@
       if (!a) return { phase: ph, label: PHASE_LABEL[ph], from: 0, to: 0, steps: 0, groups: 0, present: false };
       return { phase: ph, label: PHASE_LABEL[ph], from: a.from, to: a.to, steps: a.to - a.from, groups: a.groups, present: true };
     });
+    for (i = 0; i < lesson.phases.length; i++) {
+      if (!lesson.phases[i].present) lesson.skipped.push({ phase: lesson.phases[i].phase, stage: null, slot: null, reason: 'skip' });
+    }
 
     return lesson;
   }

@@ -456,7 +456,9 @@
     if (g.F2L) parts.push('F2L ' + g.F2L);
     if (g.OLL) parts.push('OLL ' + g.OLL);
     if (g.PLL) parts.push('PLL ' + g.PLL);
-    return label + ' · ' + info.moves + ' 步 · ' + (parts.join(' / ') || '—');
+    var shown = (typeof info.demoMoves === 'number' && info.demoMoves > 0) ? info.demoMoves : info.moves;
+    var lenText = shown + ' 步' + (info.moves && shown !== info.moves ? '（精简 ' + info.moves + ' 步）' : '');
+    return label + ' · ' + lenText + ' · ' + (parts.join(' / ') || '—');
   };
 
   CubeApp.prototype.updateSolveInfo = function () {
@@ -512,7 +514,6 @@
       this.updateHUD();
       return false;
     }
-    this.auto.steps = res.steps;
     this.auto.index = 0;
     this.auto.single = false;
     this.auto.playing = true;
@@ -528,9 +529,18 @@
     this._lessonSeq = (this._lessonSeq || 0) + 1;
     this._lessonSig = '';
     this.auto.lesson = this.lesson;
+    // Issue #3 boundary contract: the lesson groups are built on the solver's
+    // raw steps so every group starts and ends exactly at its stage boundary
+    // (Cross done, F2L slot solved, OLL oriented, PLL placed).  The demo plays
+    // that raw sequence; the simplified solution stays in res.moves / res.steps.
+    var teachSeq = (this.lesson && this.lesson.sequence && this.lesson.sequence.length)
+      ? this.lesson.sequence : res.steps;
+    this.auto.steps = teachSeq;
+    var demoStages = (res.rawStages && teachSeq === res.rawSteps) ? res.rawStages : (res.stages || []);
     this.lastSolve = {
       method: used, requested: want, moves: res.moves.length,
-      stages: res.stages || [], fallbackReason: fallbackReason, error: null
+      demoMoves: teachSeq.length,
+      stages: demoStages, fallbackReason: fallbackReason, error: null
     };
     if (!this.timer.running) this.startTimer();
     this.updateProgress();

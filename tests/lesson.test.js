@@ -64,10 +64,23 @@ function findLessonWithRealPll() {
   throw new Error('no scramble with a non-skip PLL found');
 }
 
-test('lesson: CFOP solve groups Cross -> 4 F2L pairs -> OLL -> PLL without touching the solve', () => {
-  const { res, lesson } = findLessonWithRealPll();
+function prefixStates(cube, lesson) {
+  const states = [cube.clone()];
+  for (let i = 0; i < lesson.sequence.length; i++) {
+    const c = states[i].clone();
+    c.applyMove(lesson.sequence[i].move);
+    states.push(c);
+  }
+  return states;
+}
+function cubeAt(cube, lesson, k) { return prefixStates(cube, lesson)[k]; }
+
+test('lesson: CFOP solve groups Cross -> 4 F2L pairs -> OLL -> PLL on the raw stage boundaries', () => {
+  const { cube, res, lesson } = findLessonWithRealPll();
   assert.equal(lesson.method, 'CFOP');
-  assert.equal(lesson.totalSteps, res.steps.length);
+  assert.equal(lesson.source, 'raw');
+  assert.equal(lesson.totalSteps, res.rawSteps.length);
+  assert.equal(lesson.totalSteps, lesson.moves.length);
   const phases = lesson.groups.map((g) => g.phase);
   assert.equal(phases[0], 'cross');
   assert.deepEqual(phases.slice(1, 5), ['f2l', 'f2l', 'f2l', 'f2l']);
@@ -78,24 +91,39 @@ test('lesson: CFOP solve groups Cross -> 4 F2L pairs -> OLL -> PLL without touch
   for (let k = 1; k <= 4; k++) assert.equal(lesson.groups[k].title, 'F2L pair ' + k);
   assert.equal(lesson.groups[5].title, 'OLL 顶层朝向');
   assert.equal(lesson.groups[6].title, 'PLL 顶层排列');
-  // groups partition [0, steps.length) and reproduce res.moves exactly
+  // groups partition [0, rawSteps.length) and replay the raw solver steps
   assert.equal(lesson.groups[0].from, 0);
   for (let i = 1; i < lesson.groups.length; i++) {
     assert.equal(lesson.groups[i].from, lesson.groups[i - 1].to);
   }
-  assert.equal(lesson.groups[lesson.groups.length - 1].to, res.steps.length);
+  assert.equal(lesson.groups[lesson.groups.length - 1].to, res.rawSteps.length);
   const flat = [].concat(...lesson.groups.map((g) => g.moves));
-  assert.deepEqual(flat, res.moves, 'lesson groups must reproduce the solver moves');
+  assert.deepEqual(flat, res.rawSteps.map((s) => s.move), 'lesson groups must replay the raw solver steps');
+  assert.equal(lesson.steps.length, res.rawSteps.length);
+  for (let i = 0; i < res.rawSteps.length; i++) {
+    assert.equal(lesson.steps[i].move, res.rawSteps[i].move);
+    assert.equal(lesson.steps[i].stage, res.rawSteps[i].stage);
+    assert.equal(lesson.steps[i].formula, res.rawSteps[i].formula);
+  }
   for (const g of lesson.groups) {
     assert.equal(g.moves.length, g.stepIndexes.length);
     assert.equal(g.to - g.from, g.moves.length);
+    assert.ok(g.completion && g.completion.kind, g.title + ' must declare its completion condition');
   }
+  // the raw teaching sequence and the official (simplified) solution both solve
+  const rawRun = cube.clone();
+  rawRun.applySequence(flat);
+  assert.equal(rawRun.isSolved(), true, 'raw teaching sequence must solve the cube');
+  assert.deepEqual(lesson.simplifiedMoves, res.moves);
+  const simpleRun = cube.clone();
+  simpleRun.applySequence(res.moves);
+  assert.equal(simpleRun.isSolved(), true, 'simplified solver moves must still solve the cube');
   // phases summary
   const ph = {};
   for (const p of lesson.phases) ph[p.phase] = p;
   assert.deepEqual(Object.keys(ph), ['cross', 'f2l', 'oll', 'pll']);
   for (const p of lesson.phases) assert.equal(p.present, true, p.phase + ' must be present');
-  assert.equal(ph.cross.steps + ph.f2l.steps + ph.oll.steps + ph.pll.steps, res.steps.length);
+  assert.equal(ph.cross.steps + ph.f2l.steps + ph.oll.steps + ph.pll.steps, res.rawSteps.length);
   // F2L pairs: slot attribution is a permutation of the 4 slots and the text
   // names the corner + edge + slot (e.g. "白红绿角 + 红绿棱 → URF 槽位").
   const slotNames = lesson.groups.filter((g) => g.phase === 'f2l').map((g) => g.slot);
@@ -106,6 +134,7 @@ test('lesson: CFOP solve groups Cross -> 4 F2L pairs -> OLL -> PLL without touch
     assert.ok(g.targets.cubies.some((k) => k.length === 3), 'corner key');
     assert.ok(g.targets.cubies.some((k) => k.length === 2), 'edge key');
     assert.equal(g.targets.slots.length, 2);
+    assert.deepEqual(g.completion, { kind: 'slot', slot: g.slot });
   }
   // OLL / PLL targets are last-layer (D yellow) pieces
   for (const g of lesson.groups.filter((x) => x.phase === 'oll' || x.phase === 'pll')) {
@@ -115,11 +144,7 @@ test('lesson: CFOP solve groups Cross -> 4 F2L pairs -> OLL -> PLL without touch
   }
 });
 
-test('lesson: targets describe the real cube (cross / F2L pairs / OLL / PLL)', () => {
-  // Note: the solver's simplifySteps may merge one move across a stage
-  // boundary, so a group's end state can be one move early/late for the
-  // state it names; the checks below therefore accept the slot/cross being
-  // completed inside the group or the immediately following group.
+test('lesson: every group ends exactly at its stage boundary (no tolerance window)', () => {
   let checked = 0;
   for (let nth = 0; nth < 12; nth++) {
     const { cube } = scrambleCube(20261230, nth);
@@ -127,21 +152,19 @@ test('lesson: targets describe the real cube (cross / F2L pairs / OLL / PLL)', (
     assert.equal(res.ok, true);
     const lesson = CubeLesson.build(cube, res);
     assert.ok(lesson && lesson.groups.length);
-    // prefix states of the actual demo sequence
-    const states = [cube.clone()];
-    for (let i = 0; i < res.moves.length; i++) {
-      const c = states[i].clone();
-      c.applyMove(res.moves[i]);
-      states.push(c);
-    }
-    const total = res.moves.length;
+    assert.equal(lesson.source, 'raw');
+    assert.equal(lesson.totalSteps, res.rawSteps.length);
+    assert.equal(lesson.mapping.valid, true, 'raw <-> simplified mapping must cover every raw step exactly once');
+    const states = prefixStates(cube, lesson);
+    const total = lesson.totalSteps;
+    assert.equal(states[total].isSolved(), true, 'teaching replay must end solved');
 
-    // Cross: targets are exactly the white edges that are not placed yet at
-    // the start, with their U-layer home slots; the cross is in place by the
-    // end of the first F2L group.
+    // Cross: targets are exactly the white edges not placed at the start; the
+    // cross is complete at the end of the Cross group itself.
     const cross = lesson.groups[0];
     assert.equal(cross.phase, 'cross');
     assert.equal(cross.from, 0);
+    assert.equal(cross.completion.kind, 'cross');
     const unplacedWhite = CROSS_COLORS.filter((cols) => {
       const cu = states[0].findCubieByColors(cols);
       return cu && !isPlaced(cu);
@@ -152,67 +175,289 @@ test('lesson: targets describe the real cube (cross / F2L pairs / OLL / PLL)', (
       assert.equal(sl[1], 1, 'cross slots live on the U layer');
       assert.equal(sl.filter((v) => v !== 0).length, 2, 'cross slot = U-layer edge position');
     }
-    const firstF2l = lesson.groups.find((g) => g.phase === 'f2l');
     for (const cols of CROSS_COLORS) {
-      const cu = states[firstF2l.to].findCubieByColors(cols);
-      assert.ok(cu && isPlaced(cu), 'cross edge ' + cols.join('') + ' missing after first F2L group');
+      const cu = states[cross.to].findCubieByColors(cols);
+      assert.ok(cu && isPlaced(cu), 'cross edge ' + cols.join('') + ' must be placed exactly at the cross group end');
     }
 
-    // F2L pairs: the slot the solver tagged is the slot whose corner + edge
-    // are still unsolved at the group start and become placed inside the
-    // group (or the following group when a boundary move was merged).
+    // F2L: each group starts with its slot unsolved and ends with its slot
+    // solved; every previously solved slot is still solved at that boundary.
     const f2lGroups = lesson.groups.filter((g) => g.phase === 'f2l');
     assert.ok(f2lGroups.length >= 3);
     const slotsSeen = [];
-    f2lGroups.forEach((g, gi) => {
+    for (const g of f2lGroups) {
       assert.ok(g.slot, g.title + ' must carry a slot');
       assert.ok(SLOTS.some((s) => s.name === g.slot), 'unknown slot ' + g.slot);
       slotsSeen.push(g.slot);
       const slot = SLOTS.find((s) => s.name === g.slot);
+      assert.deepEqual(g.completion, { kind: 'slot', slot: g.slot });
       assert.equal(g.targets.cubies[0], slot.cornerColors.slice().sort().join(''));
       assert.equal(g.targets.cubies[1], slot.edgeColors.slice().sort().join(''));
       assert.ok(g.desc.indexOf(slot.name) >= 0, g.desc + ' must name slot ' + slot.name);
-      // targets = the tagged slot on every step of the group
-      for (const si of g.stepIndexes) assert.equal(res.steps[si].slot, g.slot);
-      assert.equal(isSlotSolved(states[g.from], slot), false, g.title + ': slot ' + g.slot + ' already solved at start');
-      let k = -1;
-      for (let i = g.from; i <= total; i++) if (isSlotSolved(states[i], slot)) { k = i; break; }
-      const nextTo = gi + 1 < f2lGroups.length ? f2lGroups[gi + 1].to
-        : lesson.groups[lesson.groups.indexOf(g) + 1].to;
-      assert.ok(k >= g.from && k <= nextTo, g.title + ': slot ' + g.slot + ' completes at ' + k + ' (group ends ' + g.to + ', next ends ' + nextTo + ')');
-    });
+      for (const si of g.stepIndexes) assert.equal(res.rawSteps[si].slot, g.slot);
+      assert.equal(isSlotSolved(states[g.from], slot), false, g.title + ': slot ' + g.slot + ' must be unsolved at group start');
+      assert.equal(isSlotSolved(states[g.to], slot), true, g.title + ': slot ' + g.slot + ' must be solved exactly at group end');
+      for (const prev of f2lGroups) {
+        if (prev === g || prev.to > g.to) continue;
+        const ps = SLOTS.find((s) => s.name === prev.slot);
+        assert.ok(isSlotSolved(states[g.to], ps), g.title + ': previously solved slot ' + prev.slot + ' must stay solved');
+      }
+    }
     assert.equal(new Set(slotsSeen).size, slotsSeen.length, 'each F2L pair works on a distinct slot');
+    // Slots solved right after the cross are XCross slots: no F2L group, and
+    // reported explicitly in lesson.xcross / lesson.skipped.
+    for (const xs of lesson.xcross) {
+      assert.ok(!slotsSeen.includes(xs), 'XCross slot ' + xs + ' must not get an F2L group');
+      const sl = SLOTS.find((s) => s.name === xs);
+      assert.ok(isSlotSolved(states[cross.to], sl), 'XCross slot ' + xs + ' must be solved at the cross end');
+      assert.equal(isSlotSolved(states[0], sl), false, 'XCross slot ' + xs + ' must be unsolved at the start');
+      assert.ok(lesson.skipped.some((x) => x.phase === 'f2l' && x.slot === xs && x.reason === 'xcross'));
+    }
 
-    // OLL: targets are the last-layer (yellow) pieces by identity that are
-    // not oriented at the OLL start; orientation is done by the OLL end.
+    // OLL: exists only when the last layer is not oriented; targets are the
+    // misoriented last-layer (yellow) pieces by identity; orientation is done
+    // exactly at the OLL group end.
     const oll = lesson.groups.find((g) => g.phase === 'oll');
-    assert.ok(oll, 'OLL group missing');
-    const llAtOllStart = llByIdentity(states[oll.from]);
-    assert.equal(llAtOllStart.length, 8);
-    const misoriented = llAtOllStart.filter((cu) => !isOrientedOnD(states[oll.from], cu));
-    const wantKeys = (misoriented.length ? misoriented : llAtOllStart).map((cu) => cu.stickers.map((s) => s.color).sort().join('')).sort();
-    assert.deepEqual(oll.targets.cubies.slice().sort(), wantKeys);
-    for (const k of oll.targets.cubies) assert.ok(k.indexOf('D') >= 0, 'OLL target ' + k + ' must be a last-layer piece');
-    for (const cu of llByIdentity(states[oll.to])) {
-      assert.ok(isOrientedOnD(states[oll.to], cu), 'OLL did not orient last-layer piece ' + cu.stickers.map((s) => s.color).join(''));
+    if (oll) {
+      assert.equal(oll.completion.kind, 'oll');
+      const llAtOllStart = llByIdentity(states[oll.from]);
+      assert.equal(llAtOllStart.length, 8);
+      const misoriented = llAtOllStart.filter((cu) => !isOrientedOnD(states[oll.from], cu));
+      assert.ok(misoriented.length > 0, 'an OLL group must start with misoriented last-layer pieces');
+      const wantKeys = (misoriented.length ? misoriented : llAtOllStart).map((cu) => cu.stickers.map((s) => s.color).sort().join('')).sort();
+      assert.deepEqual(oll.targets.cubies.slice().sort(), wantKeys);
+      for (const k of oll.targets.cubies) assert.ok(k.indexOf('D') >= 0, 'OLL target ' + k + ' must be a last-layer piece');
+      for (const cu of llByIdentity(states[oll.to])) {
+        assert.ok(isOrientedOnD(states[oll.to], cu), 'OLL must orient every last-layer piece exactly at the OLL group end');
+      }
     }
 
     // PLL: targets are the misplaced last-layer pieces by identity at the PLL
-    // start; the last layer is fully placed at the end of the PLL group.
+    // start; the last layer is fully placed exactly at the PLL group end.
     const pll = lesson.groups.find((g) => g.phase === 'pll');
     if (pll) {
+      assert.equal(pll.completion.kind, 'pll');
       const llAtPllStart = llByIdentity(states[pll.from]);
       const misplaced = llAtPllStart.filter((cu) => !isPlaced(cu));
       const wantPll = (misplaced.length ? misplaced : llAtPllStart).map((cu) => cu.stickers.map((s) => s.color).sort().join('')).sort();
       assert.deepEqual(pll.targets.cubies.slice().sort(), wantPll);
       for (const cu of llByIdentity(states[pll.to])) {
-        assert.ok(isPlaced(cu), 'PLL did not place last-layer piece ' + cu.stickers.map((s) => s.color).join(''));
+        assert.ok(isPlaced(cu), 'PLL must place every last-layer piece exactly at the PLL group end');
       }
+    } else {
+      assert.ok(lesson.skipped.some((x) => x.phase === 'pll' && x.reason === 'skip'),
+        'a missing PLL group must be reported as skipped');
     }
     assert.equal(states[total].isSolved(), true, 'lesson replay must end solved');
     checked++;
   }
   assert.equal(checked, 12);
+});
+
+test('lesson: raw <-> simplified boundary mapping is explicit and traceable', () => {
+  let checked = 0, sawJoint = 0, sawCancel = 0, sawMerge = 0;
+  for (let nth = 0; nth < 12; nth++) {
+    const { cube } = scrambleCube(20261230, nth);
+    const res = CubeSolverCFOP.solve(cube.toState());
+    const lesson = CubeLesson.build(cube, res);
+    const m = lesson.mapping;
+    assert.ok(m && m.valid, 'mapping must exist and cover every raw step');
+    assert.equal(m.rawCount, res.rawSteps.length);
+    assert.equal(m.simplifiedCount, res.moves.length);
+    assert.equal(m.steps.length, res.steps.length);
+    // every raw step is covered exactly once (folded into a simplified step or cancelled)
+    const cover = new Array(res.rawSteps.length).fill(0);
+    for (const x of m.steps) for (const ri of x.rawIndexes) cover[ri]++;
+    for (const x of m.cancelled) for (const ri of x.rawIndexes) cover[ri]++;
+    assert.deepEqual(cover, new Array(res.rawSteps.length).fill(1));
+    const states = prefixStates(cube, lesson);
+    for (let k = 0; k < m.steps.length; k++) {
+      const x = m.steps[k];
+      assert.equal(x.move, res.moves[k], 'simplified move order must match res.moves');
+      assert.equal(x.index, k);
+      assert.ok(x.rawIndexes.length >= 1);
+      assert.equal(x.sources.length, x.rawIndexes.length);
+      assert.equal(x.merged, x.rawIndexes.length > 1);
+      for (const src of x.sources) {
+        assert.equal(src.move, res.rawSteps[src.rawIndex].move);
+        assert.equal(src.stage, res.rawSteps[src.rawIndex].stage);
+        assert.ok(src.groupIndex >= 0 && src.groupIndex < lesson.groups.length);
+        assert.ok(src.tokenIndex >= 0 && src.tokenExact, 'source must carry its formula token');
+        assert.equal(lesson.groups[src.groupIndex].formulaMoves[src.tokenIndex], src.move);
+        assert.equal(lesson.steps[src.rawIndex].simplifiedIndex, k);
+      }
+      const grpSet = [...new Set(x.sources.map((s) => s.groupIndex))];
+      assert.equal(x.crossGroup, grpSet.length > 1);
+      // the raw source moves compose to the same transformation as the simplified move
+      const from = states[x.rawIndexes[0]];
+      const probe = from.clone();
+      for (const ri of x.rawIndexes) probe.applyMove(res.rawSteps[ri].move);
+      const ref = from.clone();
+      ref.applyMove(x.move);
+      assert.equal(JSON.stringify(probe.getFacelets()), JSON.stringify(ref.getFacelets()),
+        'raw sources ' + x.rawIndexes + ' must compose to ' + x.move);
+      const rawStages = [...new Set(x.rawIndexes.map((ri) => res.rawSteps[ri].stage))];
+      assert.deepEqual(x.stages.slice().sort(), rawStages.slice().sort());
+      if (x.merged) sawMerge++;
+      if (x.crossGroup) sawJoint++;
+    }
+    for (const c of m.cancelled) {
+      assert.equal(c.kind, 'cancel');
+      assert.equal(c.move, null);
+      assert.ok(c.rawIndexes.length >= 2);
+      const from = states[c.rawIndexes[0]];
+      const probe = from.clone();
+      for (const ri of c.rawIndexes) probe.applyMove(res.rawSteps[ri].move);
+      assert.equal(JSON.stringify(probe.getFacelets()), JSON.stringify(from.getFacelets()),
+        'cancelled raw steps ' + c.rawIndexes + ' must be the identity');
+      for (const ri of c.rawIndexes) assert.equal(lesson.steps[ri].simplifiedOp, 'cancelled');
+      sawCancel++;
+    }
+    // jointSteps = exactly the cross-group mapping entries (merged or cancelled)
+    const wantJoint = m.steps.filter((x) => x.crossGroup).length + m.cancelled.filter((x) => x.crossGroup).length;
+    assert.equal(lesson.jointSteps.length, wantJoint);
+    checked++;
+  }
+  assert.equal(checked, 12);
+  assert.ok(sawMerge > 0, 'sample must exercise a merge');
+  assert.ok(sawCancel > 0, 'sample must exercise a cancellation');
+  assert.ok(sawJoint > 0, 'sample must exercise a cross-group joint step');
+});
+
+test('lesson: deterministic boundary regressions (cross-boundary merge/cancel, XCross, PLL skip, AUF)', () => {
+  function solveScramble(str) {
+    const cube = new CubeModel();
+    cube.applySequence(str);
+    const res = CubeSolverCFOP.solve(cube.toState());
+    assert.equal(res.ok, true, 'solve failed for ' + str);
+    const lesson = CubeLesson.build(cube, res);
+    assert.equal(lesson.source, 'raw');
+    assert.equal(lesson.mapping.valid, true);
+    // exact one-to-one formula tokens in every group of every sample
+    for (const g of lesson.groups) {
+      assert.equal(g.formulaExact, true, g.title + ' formula tokens must be exact');
+      assert.equal(g.formulaMoves.length, g.moves.length);
+      for (let k = g.from; k < g.to; k++) {
+        const st = lesson.steps[k];
+        assert.equal(st.tokenExact, true);
+        assert.equal(g.formulaMoves[st.tokenIndex], st.move);
+        assert.equal(st.stepInGroup, k - g.from);
+      }
+    }
+    return { cube, res, lesson };
+  }
+
+  // 1) Cross -> F2L-1 inverse cancellation: the cross group's last raw move
+  //    (R') and the first raw move of F2L-1 (R) cancel in the simplified
+  //    solution; the teaching sequence keeps both so the Cross boundary is exact.
+  {
+    const { cube, res, lesson } = solveScramble("B2 D2 F2 L2 U R2 U' B2 U' R2 B2 R2 F R' B2 L2 U' R' B R2 U L B'");
+    const cross = lesson.groups[0], f2l1 = lesson.groups[1];
+    assert.equal(cross.phase, 'cross');
+    assert.equal(f2l1.phase, 'f2l');
+    const c = lesson.cancelled.find((x) => x.rawIndexes.includes(cross.to - 1) && x.rawIndexes.includes(cross.to));
+    assert.ok(c, 'expected a cancelled pair across the Cross / F2L boundary');
+    assert.equal(c.kind, 'cancel');
+    assert.equal(c.crossGroup, true);
+    assert.deepEqual(c.sources.map((s) => s.move), ["R'", 'R']);
+    assert.deepEqual(c.stages, ['十字(白)', 'F2L-1']);
+    assert.deepEqual(c.groups, [0, 1]);
+    assert.ok(lesson.jointSteps.includes(c), 'cross-group cancellation must be a joint step');
+    assert.equal(cross.mergedWithNext.kind, 'cancel');
+    assert.deepEqual(cross.mergedWithNext.rawMoves, ["R'", 'R']);
+    assert.match(cross.desc, /抵消/);
+    assert.equal(res.rawSteps.length, res.moves.length + 2, 'the cancelled pair shortens the simplified solution by 2');
+    // the Cross group still completes the cross exactly at its own end
+    const st = cubeAt(cube, lesson, cross.to);
+    for (const cols of CROSS_COLORS) {
+      const cu = st.findCubieByColors(cols);
+      assert.ok(cu && isPlaced(cu), 'cross must be complete at the Cross group end');
+    }
+  }
+
+  // 2) F2L-4 -> OLL same-face merge (R' R' -> R2): the two raw moves are in
+  //    different groups; the simplified step is flagged crossGroup / joint.
+  {
+    const { lesson } = solveScramble("L2 B2 R2 D F2 D U R2 D L2 B2 F2 L2 U R' D' F' L F U L B' R2 B");
+    const f2l4 = lesson.groups.filter((g) => g.phase === 'f2l').pop();
+    const oll = lesson.groups.find((g) => g.phase === 'oll');
+    const m = lesson.mapping.steps.find((x) => x.move === 'R2' && x.crossGroup &&
+      x.rawIndexes.includes(f2l4.to - 1) && x.rawIndexes.includes(f2l4.to));
+    assert.ok(m, 'expected a merged joint step across the F2L-4 / OLL boundary');
+    assert.equal(m.kind, 'merge');
+    assert.equal(m.merged, true);
+    assert.equal(m.crossStage, true);
+    assert.deepEqual(m.sources.map((s) => s.move), ["R'", "R'"]);
+    assert.deepEqual(m.groups, [f2l4.index, oll.index]);
+    assert.ok(lesson.jointSteps.includes(m));
+    assert.equal(f2l4.mergedWithNext.kind, 'merge');
+    assert.equal(f2l4.mergedWithNext.move, 'R2');
+    assert.deepEqual(f2l4.mergedWithNext.rawMoves, ["R'", "R'"]);
+    assert.match(f2l4.desc, /合并为 R2/);
+  }
+
+  // 3) OLL -> PLL boundary carries both a merge (D2 D' -> D) and a cancellation
+  //    (B' B) between the same two groups; nested raw indexes are traced.
+  {
+    const { lesson } = solveScramble("R2 F2 U' B2 U B2 R2 U2 R2 D' L2 D2 F2 D2 F R B2 L2 F2 D' U2 F' L'");
+    const oll = lesson.groups.find((g) => g.phase === 'oll');
+    const pll = lesson.groups.find((g) => g.phase === 'pll');
+    const merged = lesson.mapping.steps.find((x) => x.crossGroup && x.groups.includes(oll.index) && x.groups.includes(pll.index));
+    assert.ok(merged, 'expected a cross-group merge at the OLL / PLL boundary');
+    assert.equal(merged.move, 'D');
+    assert.equal(merged.kind, 'merge');
+    assert.deepEqual(merged.sources.map((s) => s.move), ['D2', "D'"]);
+    const cancelled = lesson.cancelled.find((x) => x.crossGroup && x.groups.includes(oll.index) && x.groups.includes(pll.index));
+    assert.ok(cancelled, 'expected a cross-group cancellation at the OLL / PLL boundary');
+    assert.deepEqual(cancelled.sources.map((s) => s.move), ["B'", 'B']);
+    assert.ok(lesson.jointSteps.includes(merged) && lesson.jointSteps.includes(cancelled));
+  }
+
+  // 4) PLL skip: no PLL group at all; the last group end is already solved and
+  //    the phase is reported as skipped.
+  {
+    const { cube, lesson } = solveScramble("R2 U' F2 U' F2 L2 R2 U L2 B2 R2 B2 U' L2 R B D' B2 L U' F' D' L' R");
+    assert.equal(lesson.groups.some((g) => g.phase === 'pll'), false, 'no PLL group when PLL is skipped');
+    assert.equal(lesson.phases.find((p) => p.phase === 'pll').present, false);
+    assert.ok(lesson.skipped.some((x) => x.phase === 'pll' && x.reason === 'skip'));
+    const last = lesson.groups[lesson.groups.length - 1];
+    assert.equal(last.phase, 'oll');
+    assert.equal(cubeAt(cube, lesson, last.to).isSolved(), true, 'cube is solved right after the OLL group');
+  }
+
+  // 5) PLL skip with AUF only (one D turn) + a multi-run F2L group (eject run
+  //    followed by the insertion run): each run has exact 1:1 tokens.
+  {
+    const { lesson } = solveScramble("D' F2 D F2 D2 R2 D' L2 U' F2 U R2 B2 U2 B U2 R F U B2 R2 B L2");
+    const pll = lesson.groups.find((g) => g.phase === 'pll');
+    assert.ok(pll, 'this scramble ends with an AUF-only PLL group');
+    assert.match(pll.caseName, /skip/i);
+    assert.ok(pll.moves.every((m) => m.charAt(0) === 'D'));
+    assert.match(pll.desc, /AUF/);
+    const multi = lesson.groups.find((g) => g.phase === 'f2l' && g.formulaRuns.length === 2);
+    assert.ok(multi, 'expected an F2L group with an eject run + insertion run');
+    assert.equal(multi.formulaRuns[0].exact, true);
+    assert.equal(multi.formulaRuns[1].exact, true);
+    assert.equal(multi.formulaRuns[0].moves.length + multi.formulaRuns[1].moves.length, multi.moves.length);
+    assert.match(multi.formulaRuns[0].formula, /取出/);
+    assert.equal(multi.formulaRuns[0].formulaMoves.length, multi.formulaRuns[0].moves.length);
+    assert.equal(multi.formulaRuns[1].formulaMoves.length, multi.formulaRuns[1].moves.length);
+  }
+
+  // 6) XCross: the UBL slot is already solved right after the cross, so there
+  //    is no F2L-1 group; pair numbers follow the stages (F2L pair 2..4) and
+  //    the pre-solved slot is reported explicitly instead of mis-attributed.
+  {
+    const { cube, lesson } = solveScramble("B2 R2 D' L2 U' L2 F2 D2 B2 D' L2 U' B2 R F U' R U2 L R' B' D' L2");
+    assert.deepEqual(lesson.xcross, ['UBL']);
+    const f2l = lesson.groups.filter((g) => g.phase === 'f2l');
+    assert.equal(f2l.length, 3);
+    assert.deepEqual(f2l.map((g) => g.title), ['F2L pair 2', 'F2L pair 3', 'F2L pair 4']);
+    assert.ok(!f2l.some((g) => g.slot === 'UBL'), 'the XCross slot must not be attributed to a group');
+    assert.ok(lesson.skipped.some((x) => x.phase === 'f2l' && x.stage === 'F2L-1' && x.slot === 'UBL' && x.reason === 'xcross'));
+    const cross = lesson.groups[0];
+    assert.equal(isSlotSolved(cubeAt(cube, lesson, cross.to), SLOTS.find((s) => s.name === 'UBL')), true);
+  }
 });
 
 function isSlotSolved(cube, slot) {
@@ -241,6 +486,8 @@ test('lesson: formula tokens follow the steps and piece names are readable', () 
   const lesson = CubeLesson.build(cube, res);
   for (const g of lesson.groups) {
     assert.ok(g.formulaMoves.length > 0, g.title + ' must expose formula tokens');
+    assert.equal(g.formulaExact, true, g.title + ' formula tokens must match its moves exactly');
+    assert.equal(g.formulaMoves.length, g.moves.length, g.title + ': one formula token per move');
     let prev = -1;
     for (let k = 0; k < g.stepIndexes.length; k++) {
       const st = lesson.steps[g.stepIndexes[k]];
@@ -251,8 +498,17 @@ test('lesson: formula tokens follow the steps and piece names are readable', () 
       assert.equal(st.move, g.moves[k]);
       assert.ok(st.tokenIndex >= 0 && st.tokenIndex < g.formulaMoves.length,
         g.title + ' step ' + k + ' token index out of range: ' + st.tokenIndex);
-      assert.ok(st.tokenIndex >= prev, 'token index must not move backwards');
+      assert.equal(st.tokenExact, true);
+      assert.equal(g.formulaMoves[st.tokenIndex], st.move, g.title + ' token ' + st.tokenIndex + ' must be the move');
+      assert.ok(st.tokenIndex > prev, 'token index must strictly increase inside a group');
       prev = st.tokenIndex;
+    }
+    // formula runs partition the group, each run is exact
+    const runSteps = [].concat(...g.formulaRuns.map((r) => r.stepIndexes));
+    assert.deepEqual(runSteps, g.stepIndexes);
+    for (const r of g.formulaRuns) {
+      assert.equal(r.exact, true, g.title + ' run must be exact: ' + r.formula);
+      assert.equal(r.formulaMoves.length, r.moves.length);
     }
   }
   // cross formula falls back to the move list so it can be highlighted too
@@ -265,8 +521,8 @@ test('lesson: formula tokens follow the steps and piece names are readable', () 
 });
 
 test('lesson: viewAt walks phases, groups and highlight', () => {
-  const { res, lesson } = findLessonWithRealPll();
-  const total = res.steps.length;
+  const { lesson } = findLessonWithRealPll();
+  const total = lesson.totalSteps;
   const v0 = CubeLesson.viewAt(lesson, 0);
   assert.equal(v0.stepIndex, 0);
   assert.equal(v0.total, total);
@@ -378,12 +634,16 @@ function makeTeachingApp(seed, nth) {
   const res = CubeSolverCFOP.solve(cube.toState());
   assert.equal(res.ok, true);
   assert.equal(res.llPath, '1look');
+  const lesson = CubeLesson.build(cube, res);
+  assert.ok(lesson && lesson.sequence && lesson.sequence.length);
   const app = Object.create(CubeApp.prototype);
   app.cube = cube.clone();
   app.initialFacelets = JSON.stringify(cube.getFacelets());
   app.mode = 'auto';
-  app.auto = { steps: res.steps, index: 0, playing: true, paused: false, speed: 1, single: false, target: null };
-  app.lesson = CubeLesson.build(cube, res);
+  // mirrors CubeApp.prepareAuto(): the demo plays the lesson's exact stage
+  // sequence (raw steps), not the simplified res.steps
+  app.auto = { steps: lesson.sequence, index: 0, playing: true, paused: false, speed: 1, single: false, target: null };
+  app.lesson = lesson;
   app.auto.lesson = app.lesson;
   app.undoStack = [];
   app.redoStack = [];
@@ -403,18 +663,18 @@ function makeTeachingApp(seed, nth) {
     app.afterMove(move, options || {});
     if (options && typeof options.onComplete === 'function') options.onComplete();
   };
-  // expected facelets after k executed steps
+  // expected facelets after k executed steps (of the teaching sequence)
   app.expectAt = (k) => {
     const c = cube.clone();
-    for (let i = 0; i < k; i++) c.applyMove(res.steps[i].move);
+    for (let i = 0; i < k; i++) c.applyMove(app.auto.steps[i].move);
     return JSON.stringify(c.getFacelets());
   };
   return { app, res, lesson: app.lesson };
 }
 
 test('teaching app: play forward, step back and jump keep the cube in lock-step', () => {
-  const { app, res } = makeTeachingApp(20261229, 0);
-  const n = res.steps.length;
+  const { app } = makeTeachingApp(20261229, 0);
+  const n = app.auto.steps.length;
   app.playNextAuto(false);
   assert.equal(app.finished, true);
   assert.equal(app.auto.index, n);
@@ -519,6 +779,66 @@ test('teaching app: updateLessonUI renders phase chips, groups, steps and formul
   assert.equal(app.lessonFormulaHtml({ group: { formulaMoves: ['<b>x</b>'], moves: [], formula: '', index: 0 }, step: null, stepIndex: 0 },
     { group: { formulaMoves: ['<b>x</b>'], moves: [], formula: '', index: 0 }, step: null, stepIndex: 0 }),
     '<span class="tok">&lt;b&gt;x&lt;/b&gt;</span>');
+});
+
+test('teaching app: jumps, step-back and replay stay exact across group boundaries', () => {
+  // 20261222 nth 2 merges F2L-4 into OLL, nth 4 cancels across Cross/F2L-1,
+  // 20261229 nth 1 has an AUF-only PLL skip with a boundary merge.
+  for (const [seed, nth] of [[20261222, 2], [20261222, 4], [20261229, 1]]) {
+    const { app, res, lesson } = makeTeachingApp(seed, nth);
+    const n = app.auto.steps.length;
+    assert.equal(lesson.totalSteps, n);
+    assert.equal(lesson.source, 'raw');
+    assert.ok(lesson.mapping.valid);
+    assert.ok(lesson.groups.some((g) => g.mergedWithNext), 'sample must exercise a boundary merge/cancel');
+    // continuous jumps to every group boundary, a mid-group step, both ends
+    const targets = [0];
+    for (const g of lesson.groups) {
+      targets.push(g.from, g.to);
+      if (g.to - g.from > 1) targets.push(g.from + 1);
+    }
+    targets.push(n, 0, n);
+    for (const t of targets) {
+      assert.equal(app.jumpToStep(t), true, 'jump to ' + t);
+      assert.equal(app.auto.index, t);
+      assert.equal(JSON.stringify(app.cube.getFacelets()), app.expectAt(t), 'state after jump to ' + t);
+      const view = CubeLesson.viewAt(lesson, t);
+      assert.equal(app.lessonView().stepIndex, t);
+      assert.deepEqual(app.lessonHighlight(), view.highlight, 'highlight after jump to ' + t);
+      if (t < n) {
+        assert.equal(app.lessonView().step.move, res.rawSteps[t].move);
+        assert.equal(view.group, lesson.groups.find((g) => t >= g.from && t < g.to));
+      } else {
+        assert.equal(app.lessonHighlight(), null);
+      }
+    }
+    // cross-boundary step back, then forward with singleStep
+    const third = lesson.groups[2];
+    const boundary = third.from;
+    assert.equal(app.jumpToStep(boundary + 1), true);
+    assert.equal(app.autoStepBack(), true);
+    assert.equal(app.auto.index, boundary);
+    assert.equal(JSON.stringify(app.cube.getFacelets()), app.expectAt(boundary));
+    assert.equal(app.autoStepBack(), true);
+    assert.equal(app.auto.index, boundary - 1);
+    assert.equal(JSON.stringify(app.cube.getFacelets()), app.expectAt(boundary - 1));
+    app.singleStep();
+    assert.equal(app.auto.index, boundary);
+    assert.equal(JSON.stringify(app.cube.getFacelets()), app.expectAt(boundary));
+    app.singleStep();
+    assert.equal(app.auto.index, boundary + 1);
+    assert.equal(JSON.stringify(app.cube.getFacelets()), app.expectAt(boundary + 1));
+    // token cursor and group membership follow the step exactly
+    for (const g of lesson.groups) {
+      for (let k = g.from; k < g.to; k++) {
+        const view = CubeLesson.viewAt(lesson, k);
+        assert.equal(view.group, g);
+        assert.equal(view.step.groupIndex, g.index);
+        assert.equal(view.step.tokenExact, true);
+        assert.equal(g.formulaMoves[view.step.tokenIndex], view.step.move);
+      }
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------

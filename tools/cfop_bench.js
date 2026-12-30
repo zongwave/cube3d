@@ -73,6 +73,44 @@ function evaluateRound(seed, index, scramble, res, ms) {
   check.applySequence(scramble);
   check.applySequence(res.moves);
   if (!check.isSolved()) rec.errors.push('solution does not solve the scramble');
+  // Issue #3 teaching boundary contract: every solve must expose the raw
+  // (pre-simplification) steps plus the explicit raw -> simplified mapping.
+  // Every raw step is covered exactly once (folded into a simplified step or
+  // cancelled); the raw sequence must contain legal face turns and solve the
+  // scramble on its own (it is the sequence the teaching demo replays).
+  if (!res.rawSteps || !res.rawSteps.length || !res.stepMap || res.stepMap.length !== res.moves.length) {
+    rec.errors.push('rawSteps/stepMap missing');
+  } else {
+    var cover = new Array(res.rawSteps.length);
+    for (var c0 = 0; c0 < cover.length; c0++) cover[c0] = 0;
+    for (var r0 = 0; r0 < res.rawSteps.length; r0++) {
+      if (!MOVE_RE.test(res.rawSteps[r0].move)) rec.errors.push('illegal raw move: ' + res.rawSteps[r0].move);
+    }
+    for (var mk = 0; mk < res.stepMap.length; mk++) {
+      var me = res.stepMap[mk];
+      if (me.move !== res.moves[mk]) rec.errors.push('stepMap move mismatch at ' + mk);
+      for (var mi = 0; mi < me.rawIndexes.length; mi++) {
+        var ri = me.rawIndexes[mi];
+        if (ri < 0 || ri >= cover.length) rec.errors.push('stepMap raw index out of range');
+        else cover[ri]++;
+      }
+    }
+    var cans = res.cancelled || [];
+    for (var cj = 0; cj < cans.length; cj++) {
+      for (var ci2 = 0; ci2 < cans[cj].rawIndexes.length; ci2++) {
+        var rc = cans[cj].rawIndexes[ci2];
+        if (rc < 0 || rc >= cover.length) rec.errors.push('cancelled raw index out of range');
+        else cover[rc]++;
+      }
+    }
+    for (var cv = 0; cv < cover.length; cv++) {
+      if (cover[cv] !== 1) { rec.errors.push('raw step ' + cv + ' not covered exactly once'); break; }
+    }
+    var rawCheck = new CubeModel();
+    rawCheck.applySequence(scramble);
+    rawCheck.applySequence(res.rawSteps.map(function (st) { return st.move; }));
+    if (!rawCheck.isSolved()) rec.errors.push('raw steps do not solve the scramble');
+  }
   var m = moveMetrics(res.moves);
   rec.htm = m.htm; rec.stm = m.stm; rec.qtm = m.qtm;
   if (rec.stm !== rec.htm) rec.errors.push('STM != HTM for face-turn-only solution');
