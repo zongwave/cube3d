@@ -26,11 +26,13 @@
 | 点击小面 | 高亮该小面所属外层，并出现两个弧形箭头 |
 | 点击弧形箭头 | 顺时针 / 逆时针转动该外层 |
 | `S` | WCA Random State 打乱（20–25 步左右，记录序列，可复制分享链接） |
-| `Space` | 暂停 / 继续自动演示 |
+| `Space` | 自动演示中：暂停 / 继续；单步模式（单步 / 上一步 / 跳转后）：执行下一步 |
+| `→` | 单步：进入教学演示并执行下一步 |
+| `←` | 上一步：回退一步（停在单步/暂停模式） |
 | `Backspace` | 撤销 |
 | `H` | 打开 / 关闭帮助 |
 
-按钮还提供：打乱、自动复原、暂停/继续、单步、0.25×–4× 调速、进度条、撤销/重做、重置、音效开关、跳过打乱动画。
+按钮还提供：打乱、自动复原、暂停/继续、上一步、单步、0.25×–4× 调速、进度条、撤销/重做、重置、音效开关、跳过打乱动画、摄像头录入（见下文）。
 
 ## 项目结构
 
@@ -43,6 +45,7 @@ cube3d/
 │  ├─ solver.js        LBL 阶段求解器（白十字 190,080 状态 BFS 表）
 │  ├─ solver_cfop.js   CFOP：Cross / F2L / 1-look OLL / 1-look PLL
 │  ├─ lesson.js        教学层：Cross/F2L/OLL/PLL 分组、目标块/槽位、公式 token、视图状态
+│  ├─ camera.js        摄像头录入：颜色分类/中心白平衡、3×3 采样、面检测、朝向映射、合法性校验、合成帧
 │  ├─ scramble.js      WCA Random State（两阶段 Kociemba）
 │  ├─ render.js        Canvas 2D 手写 3D 渲染（透视投影 / 画家算法 / 拾取）
 │  └─ app.js           UI、动画、计时、输入、音效、URL
@@ -51,7 +54,7 @@ cube3d/
 │  ├─ gen_ll_tables.js 末层表生成脚本（严格 F2L 保持校验，失败即 fail-fast）
 │  ├─ ll_verify.js     严格校验辅助（F2L 块身份/位置/朝向、朝向无关性）
 │  └─ cfop_bench.js    确定性多种子基准（HTM/STM/QTM、分阶段、Pareto）
-├─ tests/              node 自跑测试（57 项）
+├─ tests/              node 自跑测试（78 项）
 └─ .github/workflows/  CI（LL 表重建校验 + 测试 + index.html 一致性）
 ```
 
@@ -91,6 +94,25 @@ cube3d/
 - **控制**：暂停/继续（`Space`）、单步（`单步` 或 `→`）、回退一步（`上一步` 或 `←`）；点击「阶段分组」或「当前组步骤」中的任一条目可直接跳到该步之前的状态。所有跳转 / 回退 / 单步都基于同一 raw 序列：任意跳转后 cube 状态等于从初始态回放到目标索引，并与 `CubeLesson.viewAt()` 的分组/高亮/token 游标一致（跨阶段边界同样成立）。
 - **LBL 兼容**：选择 LBL 解法时同样分阶段分组（第一层角 / 中棱 / 顶面 / 顶层排列）；窄屏（< 1080px）自动隐藏右侧面板，顶部阶段条仍显示阶段与公式；没有 `rawSteps` 的外来结果回退到 `steps` + 贪心 token 匹配。
 - **求解结果不变**：`src/solver_cfop.js` 只在结果上追加 `rawSteps / rawStages / stepMap / cancelled`（教学与边界追溯用）与 F2L 步骤的 `slot` 提示字段；`moves / steps / stages / 1-look` 与之前一致——已用 `bench-out/cfop_10k.jsonl` 中 seed 20261222 的 250 局逐局比对 `moves`，250/250 完全相同。
+
+## 摄像头录入魔方（Issue #4）
+
+纯前端、无外部库：顶栏「摄像头录入」打开录入面板，用 `getUserMedia` 实时预览并拍摄魔方六面，识别为 3×3 贴纸后校验合法性写入 3D 魔方，随后可直接「自动复原」。
+
+- **六面引导与朝向**（沿用 WCA 白上绿前 `U 白 / D 黄 / F 绿 / B 蓝 / L 橙 / R 红`）：按 `U → D → F → B → L → R` 顺序采集；U/D 面让绿色（F）朝上，F/B/L/R 面让白色（U）朝上。拍摄网格到模型 `getFacelets()` 的映射（`CubeCamera.photoToModelIndex`）：U 面每行水平镜像、D 面上下翻转、四个侧面恒等（与 `CubeModel` 面表在 12 个随机打乱上逐一往返验证）。
+- **识别管线**（`src/camera.js`，DOM-free 纯函数）：取景框内按 3×3 采样每格内部 44% 区域（7×7 点）并统计通道标准差；以中心块做白平衡/亮度标定（白色中心 → RGB 通道增益去除偏色，彩色中心 → 只做亮度归一）；HSV 色带分类（红 338°–16°、橙 16°–40°、黄 40°–72°、绿 72°–170°、蓝 170°–265°，白 = 低饱和高亮）；低置信/混合格（spread 过大）置空并提示遮挡。
+- **自动检测与引导框**：`detectFaceRect()` 纯 JS 启发式（边框背景中值 → 前景阈值 → 凸包 → 最小面积旋转矩形）可处理偏移/旋转/较小的魔方面；摄像头拍摄使用居中引导框（`defaultGuideRect`）采样，上传图片时自动检测。
+- **清晰度提示**：3×3 平滑后相邻像素亮度步长 p99 / 亮度范围（阈值 0.10）。严重失焦/抖动会拒绝自动接受并提示重拍；轻微模糊、噪声、反光、暗光不误报。
+- **手动改色**：识别结果网格按拍摄顺序显示，低置信/被遮挡的格子红框标出；点击任意格循环改色（空 → U → D → F → B → L → R → 空），改色会通过朝向映射同步到模型顺序并重算该面「可自动接受」标记。
+- **六面拼装与合法性门槛**（`CubeCamera.assembleCube`）：缺少面/未识别格 → 中心块与面字母不符 → 每色必须恰好 9 格 → 角/棱块身份（非法块、重复、缺失）→ 角扭转和 mod 3、棱翻转和 mod 2 → 角/棱排列奇偶性 → `faceletsToState` 重建 `CubeModel.fromState` 并回读 `getFacelets()` 逐格比对。任何一步失败都给出中文错误定位（如「颜色 U（白）出现 8 次（应为 9 次）」「棱块重复：…」「角块与棱块排列奇偶性不一致」），且不改动当前 3D 魔方。
+- **载入与求解**：通过校验后直接以识别出的状态构造 `CubeModel`（不保存也不反转任何打乱序列），开始计时，随后点击「自动复原」由现有 CFOP 求解器 + 教学层从该状态求解（1-look OLL/PLL 契约不变）。
+- **降级入口与错误提示**：
+  - 无 `navigator.mediaDevices`（例如 `file://` 打开或浏览器不支持）、非安全上下文（非 HTTPS/localhost）、权限被拒（`NotAllowedError`）、未检测到设备（`NotFoundError`）、被占用（`NotReadableError`）、分辨率不支持（`OverconstrainedError` 会自动用默认参数重试一次）都会在面板顶部给出明确中文提示，面板保持打开，可直接改用「上传 6 张照片」或「内置模拟样例」；
+  - 「上传 6 张照片」按 `U, D, F, B, L, R` 顺序（少于 6 张时依次填入未采集的面），每张图走同一识别/改色/校验流程；
+  - 「内置模拟样例」用固定打乱离线渲染六面合成帧（带光照梯度与噪声）后走完整识别管线，用于无摄像头时体验完整流程（是离线合成图像，不是真实摄像头画面）；
+  - 「切换摄像头」在 `environment`（首选后置）/ `user` 间切换；「重拍当前面」清除当前面；「清空」清除六面。
+- **键盘**：打开摄像头面板时 `Space`/方向键不会触发后台演示，`Esc` 关闭面板；`Space` 在自动演示中暂停/继续，在单步模式（`单步` / `→`、`←` 上一步、跳转后）执行下一步。
+- **验证边界**：本仓库开发机与 CI **没有真实摄像头**，`tests/camera.test.js`（9 项）与 `tests/app_camera.test.js`（6 项）全部使用**离线合成帧**（纯 JS RGBA 渲染：亮度 ×0.45–1.25、暖/冷偏色、颜色噪声、高光反光、轻微/严重模糊、手指遮挡、旋转 ±12°/±20°、偏移/缩小/无魔方帧）与假 `navigator.mediaDevices`（权限拒绝/无设备/占用/超限重试/成功流/切换镜头/关闭停止 track）。真实摄像头下的对焦、白平衡、反光与遮挡体验，以及不同手机/浏览器（iOS Safari / Android Chrome）的 `getUserMedia` 行为**尚未真机验收**，需真机复核。
 
 ## 步数实测
 
@@ -153,7 +175,7 @@ node tools/cfop_bench.js --profile --workers 1 --seed-base 20261222 --seed-count
 ## 验证
 
 ```bash
-node --test tests/                 # 全量 57 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
+node --test tests/                 # 全量 78 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
 CFOP_QUICK=1 node --test tests/    # 快速：同一套断言，回归缩为 4 seed × 25 局（约 1 分钟）
 node tools/gen_ll_tables.js        # 严格校验并重建 OLL/PLL 表（失败即 throw；产物应与仓库一致）
 python tools/build.py              # 重建单文件 index.html
@@ -164,5 +186,7 @@ python tools/build.py              # 重建单文件 index.html
 - **逐层动画一致性**（`tests/animation.test.js`）：18 种 move 逐一断言转动中只有目标层 9 个 cubie 做刚体旋转（其中 8 个非轴心 cubie 在 mid-angle 时 pos 或 rot 必须实际改变、轴心中心块位置不变而朝向转动）、非目标层逐分量不动；动画到目标角度时与 `CubeModel.applyMove` 离散状态一致；`CubeApp` 动画结束更新的是模型状态而非仅颜色；自动演示的 stage / formula / move 与每一步动画逐步同步。
 - **教学系统**（`tests/lesson.test.js`，12 项）：Cross→4×F2L→OLL→PLL 分组在 raw 阶段边界上重放并复原；**精确边界断言**（12 个随机状态：Cross 组末白棱归位、F2L 组首未解/组末已解且不破坏已解槽位、OLL 组末全部朝向正确、PLL 组末全部归位，无容忍窗口）；raw ↔ simplified 映射逐条可追溯（每个 raw 步恰好覆盖一次、来源阶段/组/token、合并/抵消语义等价、跨组步骤 `jointSteps`）；确定性边界样例（Cross→F2L 逆转抵消、F2L→OLL 同面合并、OLL→PLL 合并 + 抵消、PLL skip、AUF-only PLL skip + 多段 F2L 公式 run、XCross 槽位跳过）；公式 token 与步骤 1:1 且严格递增；`viewAt` 阶段/分组/高亮；LBL 与边界情况；教学控制（播放 / 回退 / 跳转 / 跨边界往返与求解器逐步状态严格一致）；教学面板 DOM 渲染与转义；渲染器高亮（目标块/槽位 glow、不改变拾取几何）。
 - **CFOP 契约**（`tests/cfop.test.js`）：1-look OLL/PLL 契约（`llPath === '1look'`，步骤带标准 OLL 1..57 / PLL Aa..Z 用例名）、10,000 局多种子 WCA Random State（`tools/cfop_bench.js`，每局独立回放打乱+解法校验复原、只含面转、STM==HTM，断言 100% 成功与 avg/p95/p99/max 上限）、四档搜索预算均给出合法 1-look 解、anti-cheat（`toState/fromState` 重建后再解）；基准每局另校验 `rawSteps/stepMap` 边界契约（raw 步只含面转、覆盖正好一次、raw 序列独立复原）。
+- **摄像头录入**（`tests/camera.test.js` 9 项 + `tests/app_camera.test.js` 7 项）：HSV/参考色/白平衡增益；中心标定（亮度 ×0.45–1.25、轻度/强偏色 + 全局白平衡、中心不符、彩色中心不做白平衡、混合格降置信）；3×3 采样与朝向映射（6 面 + 12 个随机打乱往返）；`scanFrame` 六面 × clean/dim/bright/warm/cool/noisy/gloss/dim+cast+noise/mild blur 全部无误识别，严重模糊与手指遮挡被拒绝并给出中文告警（遮挡格置空、手动改色可复原真值）；自动检测（居中/偏移/旋转/缩小/无魔方帧）；六面拼装 → `CubeModel` → CFOP 1-look 求解 + 教学层；合法性门槛反例（缺面/未识别、颜色数量、中心不符、角扭转、棱翻转、两角交换奇偶、重复/非法块）；合成帧渲染器；UI 层（无 `getUserMedia` 降级、权限/设备错误文案、超限重试、成功流/切换/关闭停止 track、内置模拟样例 → 3D → CFOP 求解、非法扫描被拒且不改动魔方、手动改色与朝向同步、`applyCapturedFrame` 自动推进与中心不符告警、上传降级提示）。**以上全部为合成帧 / 假 API 验证，真机摄像头待复核。**
+- **键盘分派**（`tests/app_keys.test.js`，5 项）：`Space` 在连续自动演示中走 `togglePause`、在单步模式（单步/上一步/跳转后 `stepping=true`）走 `singleStep`、步骤结束或未载入时回落 `togglePause`；`→`/`←` 单步/回退；帮助/摄像头弹窗打开时忽略 `Space`（`Esc` 关闭）；真实 `singleStep`/`togglePause` 对 `stepping` 的置位/清除与整局复原。
 - 其余：白上绿前、`zongwave` 中心标记不改变贴纸颜色身份、LBL / 渲染 / 打乱测试。
 - **CI**（`.github/workflows/ci.yml`）：push / PR 上运行 LL 表重建 + `git diff --exit-code`、`CFOP_QUICK=1 node --test tests/`、`python3 tools/build.py` + `git diff --exit-code`；`workflow_dispatch` 可勾选 `full` 跑全量 10,000 局回归。

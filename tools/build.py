@@ -249,6 +249,52 @@ CSS += r"""
   .help-grid { grid-template-columns: 1fr; }
   .modal-panel { padding: 14px; }
 }
+/* 摄像头录入（Issue #4） */
+.modal-panel.camera-panel { width: min(900px, 100%); }
+.camera-stage {
+  position: relative; width: 100%; max-width: 520px; aspect-ratio: 4 / 3;
+  margin: 0 auto; background: #05090f; border: 1px solid rgba(120,160,210,0.22);
+  border-radius: 14px; overflow: hidden;
+}
+#cameraVideo { width: 100%; height: 100%; object-fit: contain; background: #05090f; display: block; }
+.camera-guide-box {
+  position: absolute; left: 50%; top: 50%; width: 62%; aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%); border: 2px dashed rgba(255,217,74,0.85);
+  border-radius: 10px; pointer-events: none; box-shadow: 0 0 0 9999px rgba(2,6,12,0.28);
+}
+.camera-guide-box span {
+  position: absolute; left: 50%; bottom: -22px; transform: translateX(-50%);
+  color: var(--accent); font-size: 10px; white-space: nowrap;
+}
+.camera-guide { margin: 8px 0 4px; font-size: 12px; color: #d7e5fb; line-height: 1.5; text-align: center; }
+.camera-status { margin: 6px 0; font-size: 11px; color: var(--muted); line-height: 1.5; min-height: 16px; }
+.camera-faces { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; justify-content: center; }
+.cam-chip {
+  border: 1px solid rgba(120,160,210,0.22); background: rgba(6,12,22,0.45);
+  color: #cfe0f7; border-radius: 999px; padding: 4px 9px; font-size: 11px;
+  cursor: pointer; font-family: inherit;
+}
+.cam-chip.active { border-color: rgba(255,217,74,0.75); background: rgba(255,217,74,0.14); color: var(--accent); }
+.cam-chip.done { border-color: rgba(66,211,146,0.5); color: var(--good); }
+.cam-chip.warn { border-color: rgba(255,107,107,0.55); color: #ffb3b3; }
+.cam-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; width: min(250px, 70vw); margin: 6px auto 8px; }
+.cam-cell {
+  aspect-ratio: 1 / 1; border-radius: 9px; border: 1px solid rgba(0,0,0,0.35);
+  cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 700;
+  color: rgba(10,14,20,0.85); display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.cam-cell.uncertain { border: 2px dashed var(--danger); color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.8); }
+.cam-cell.centre { box-shadow: inset 0 0 0 2px rgba(255,255,255,0.55); }
+.cam-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; justify-content: center; }
+.cam-warn, .cam-err { font-size: 11px; line-height: 1.55; margin-top: 8px; }
+.cam-warn { color: #ffd27a; }
+.cam-err { color: var(--danger); }
+.camera-help { font-size: 10.5px; color: var(--muted); line-height: 1.65; margin: 10px 0 0; }
+@media (max-width: 780px) {
+  .camera-faces { gap: 4px; }
+  .cam-chip { padding: 3px 7px; font-size: 10px; }
+  .cam-actions .btn { padding: 7px 9px; font-size: 11px; }
+}
 @media (max-width: 460px) {
   .top-actions .btn { padding: 7px 9px; font-size: 11px; }
   .hud .stats { grid-template-columns: 1fr 1fr; }
@@ -272,6 +318,7 @@ HTML = r"""<!DOCTYPE html>
     <div class="brand"><span class="logo">◆</span>CUBE<span class="accent">3D</span><small>OFFLINE SINGLE FILE</small></div>
     <div class="top-actions">
       <button id="hudToggle" class="btn ghost hud-toggle" type="button">信息</button>
+      <button id="btnCamera" class="btn ghost" type="button">摄像头录入</button>
       <button id="btnHelp" class="btn ghost" type="button">帮助 H</button>
       <button id="btnSound" class="btn ghost" type="button">音效：开</button>
     </div>
@@ -313,7 +360,7 @@ HTML = r"""<!DOCTYPE html>
     <div id="lessonGroups" class="lesson-groups"></div>
     <div class="lesson-sub">当前组步骤（点击跳转）</div>
     <div id="lessonSteps" class="lesson-steps"></div>
-    <div class="lesson-keys">Space 暂停/继续 · 单步 / → 下一步 · 上一步 / ← 回退</div>
+    <div class="lesson-keys">Space 自动演示暂停/继续 · 单步模式 Space / → 下一步 · 上一步 / ← 回退</div>
   </aside>
 
   <div class="progress-wrap">
@@ -354,8 +401,9 @@ HTML = r"""<!DOCTYPE html>
         <div class="help-card"><b>键盘转面</b><p>小写 <code>u d l r f b</code> = 顺时针；<code>Shift + 字母</code> = 逆时针。例：<code>r</code> 是 R，<code>Shift+r</code> 是 R'。</p></div>
         <div class="help-card"><b>视角</b><p>鼠标左键拖拽或单指拖拽旋转；滚轮缩放；双击复位。可选 <code>X/Y/Z</code> 微调视角。</p></div>
         <div class="help-card"><b>鼠标转面</b><p>点击任意小面，该面所属外层层会高亮，并出现两个弧形箭头：顺时针 / 逆时针。点击箭头执行。</p></div>
-        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 暂停/继续自动演示 · <code>←</code> 上一步 · <code>→</code> 单步 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
-        <div class="help-card"><b>教学演示</b><p>自动复原会分阶段演示 Cross → F2L（按 pair 分组）→ OLL → PLL：右侧教学面板显示当前阶段/组、目标块（高亮要处理的块与槽位）、标准 case 与公式，画布同步逐层动画；可 暂停/继续（<code>Space</code>）、单步（<code>单步</code> 或 <code>→</code>）、回退（<code>上一步</code> 或 <code>←</code>），点击分组/步骤可直接跳转。</p></div>
+        <div class="help-card"><b>功能键</b><p><code>S</code> 打乱 · <code>Space</code> 自动演示中暂停/继续、单步模式下执行下一步 · <code>←</code> 上一步 · <code>→</code> 单步 · <code>Backspace</code> 撤销 · <code>H</code> 帮助。</p></div>
+        <div class="help-card"><b>摄像头录入</b><p>点「摄像头录入」用 <code>getUserMedia</code> 拍摄魔方六面（需 HTTPS/localhost 且授权摄像头）；自动识别 3×3 贴纸并允许点击格子改色，通过合法性校验后载入 3D 魔方。无摄像头 / 未授权时可用「上传 6 张照片」或「内置模拟样例」。</p></div>
+        <div class="help-card"><b>教学演示</b><p>自动复原会分阶段演示 Cross → F2L（按 pair 分组）→ OLL → PLL：右侧教学面板显示当前阶段/组、目标块（高亮要处理的块与槽位）、标准 case 与公式，画布同步逐层动画；可 暂停/继续（<code>Space</code>）、单步（<code>单步</code> / <code>→</code> / 单步模式下 <code>Space</code>）、回退（<code>上一步</code> 或 <code>←</code>），点击分组/步骤可直接跳转。</p></div>
       </div>
       <h3>CFOP 速拧阶段说明（默认）</h3>
       <div class="help-grid">
@@ -377,6 +425,33 @@ HTML = r"""<!DOCTYPE html>
       <p class="muted">解法选择会保存到 <code>localStorage</code>；CFOP 失败时会自动回落到 LBL 并在状态面板显式提示。URL 参数：<code>?scramble=R%20U%20R'</code> 复现打乱；<code>?moves=...</code> 注入走法；<code>?method=CFOP|LBL</code> 指定解法；<code>?nosound=1</code> 静音。求解器不依赖反转打乱序列。</p>
     </div>
   </div>
+
+  <div id="cameraModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cameraTitle">
+    <div class="modal-panel camera-panel">
+      <div class="modal-head"><h2 id="cameraTitle">摄像头录入魔方</h2><button id="btnCameraClose" class="btn ghost" type="button">关闭</button></div>
+      <div class="camera-status" id="cameraStatus"></div>
+      <div class="camera-stage">
+        <video id="cameraVideo" autoplay playsinline muted></video>
+        <div class="camera-guide-box" id="cameraGuideBox"><span>把魔方的一个面放进取景框</span></div>
+      </div>
+      <div class="camera-guide" id="cameraGuide"></div>
+      <div class="camera-faces" id="cameraFaces"></div>
+      <div class="cam-actions">
+        <button id="btnCameraShot" class="btn primary" type="button">拍摄当前面</button>
+        <button id="btnCameraRetake" class="btn" type="button">重拍当前面</button>
+        <button id="btnCameraSwitch" class="btn" type="button">切换摄像头</button>
+        <button id="btnCameraUpload" class="btn" type="button">上传 6 张照片</button>
+        <input id="cameraFile" type="file" accept="image/*" multiple hidden>
+        <button id="btnCameraDemo" class="btn" type="button">内置模拟样例</button>
+        <button id="btnCameraAssemble" class="btn primary" type="button">校验并载入 3D</button>
+        <button id="btnCameraReset" class="btn ghost" type="button">清空</button>
+      </div>
+      <div id="cameraWarnings" class="cam-warn hidden"></div>
+      <div id="cameraErrors" class="cam-err hidden"></div>
+      <div id="cameraGrid" class="cam-grid"></div>
+      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传 6 张照片按同样顺序（U, D, F, B, L, R）；少于 6 张时依次填入未采集的面。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -393,6 +468,9 @@ HTML = r"""<!DOCTYPE html>
 </script>
 <script>
 /*__LESSON__*/
+</script>
+<script>
+/*__CAMERA__*/
 </script>
 <script>
 /*__RENDER__*/
@@ -416,6 +494,7 @@ def main() -> None:
     solver = read_source("solver.js")
     solver_cfop = read_source("solver_cfop.js")
     lesson = read_source("lesson.js")
+    camera = read_source("camera.js")
     scramble = read_source("scramble.js")
     render = read_source("render.js")
     app = read_source("app.js")
@@ -424,6 +503,7 @@ def main() -> None:
     html = html.replace("/*__SOLVER__*/", solver)
     html = html.replace("/*__SOLVER_CFOP__*/", solver_cfop)
     html = html.replace("/*__LESSON__*/", lesson)
+    html = html.replace("/*__CAMERA__*/", camera)
     html = html.replace("/*__SCRAMBLE__*/", scramble)
     html = html.replace("/*__RENDER__*/", render)
     html = html.replace("/*__APP__*/", app)

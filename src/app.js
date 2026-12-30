@@ -5,12 +5,14 @@
   var CFOP = root.CubeSolverCFOP;
   var RENDER = root.CubeRenderer;
   var LESSON = root.CubeLesson;
+  var CAMERA = root.CubeCamera;
   /* NODE_ONLY_START */
   if (!CM) CM = require('./model.js').CubeModel;
   if (!SOLVER) SOLVER = require('./solver.js').CubeSolver;
   if (!CFOP) CFOP = require('./solver_cfop.js').CubeSolverCFOP;
   if (!RENDER) RENDER = require('./render.js').CubeRenderer;
   if (!LESSON) LESSON = require('./lesson.js').CubeLesson;
+  if (!CAMERA) CAMERA = require('./camera.js').CubeCamera;
   /* NODE_ONLY_END */
 
   function fmtTime(ms) {
@@ -51,12 +53,17 @@
     this.drag = null;
     this.lastHud = 0;
     this.skipScramble = false;
-    this.auto = { steps:[], index:0, playing:false, paused:false, speed:1, single:false };
+    this.auto = { steps:[], index:0, playing:false, paused:false, speed:1, single:false, stepping:false };
     this.bestTime = parseInt(readStore('cube3d.bestTime', '0'), 10) || 0;
     this.bestMoves = parseInt(readStore('cube3d.bestMoves', '0'), 10) || 0;
     this.solverMethod = readStore('cube3d.solverMethod', 'CFOP') === 'LBL' ? 'LBL' : 'CFOP';
     this.lastSolve = null;
     this.lesson = null;
+    this.camera = {
+      open: false, stream: null, facing: 'environment', activeFace: 'U',
+      faces: { U: null, D: null, F: null, B: null, L: null, R: null },
+      whiteBalance: null, status: '', errors: [], source: null
+    };
     this._lessonSeq = 0;
     this._lessonSig = '';
     this.el = {};
@@ -66,7 +73,10 @@
       'hudToggle','speedSelect','helpModal','btnCloseHelp','toast',
       'solverSelect','solveInfo','solveWarn',
       'lessonPanel','lessonHead','lessonProgress','lessonPhases','lessonTitle','lessonDesc',
-      'lessonTarget','lessonFormula','lessonGroups','lessonSteps','btnPrevStep'];
+      'lessonTarget','lessonFormula','lessonGroups','lessonSteps','btnPrevStep',
+      'btnCamera','cameraModal','btnCameraClose','cameraStatus','cameraVideo','cameraGuide',
+      'cameraFaces','cameraGrid','cameraWarnings','cameraErrors','btnCameraShot','btnCameraRetake','cameraGuideBox',
+      'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','cameraFile'];
     for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
     this.bind();
     if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
@@ -104,6 +114,19 @@
     on('btnSkip', function () { this.skipCurrentAnimation(); });
     on('btnCopyScramble', function () { this.copyScramble(); });
     on('hudToggle', function () { this.el.hud.classList.toggle('collapsed'); });
+    on('btnCamera', function () { this.openCamera(); });
+    on('btnCameraClose', function () { this.closeCamera(); });
+    on('btnCameraShot', function () { this.captureFace(); });
+    on('btnCameraRetake', function () { this.retakeCameraFace(); });
+    on('btnCameraSwitch', function () { this.switchCamera(); });
+    on('btnCameraUpload', function () { if (this.el.cameraFile) this.el.cameraFile.click(); });
+    on('btnCameraDemo', function () { this.loadCameraDemo(); });
+    on('btnCameraAssemble', function () { this.assembleCameraCube(); });
+    on('btnCameraReset', function () { this.resetCameraFaces(); });
+    if (this.el.cameraFile) this.el.cameraFile.addEventListener('change', function () {
+      self.cameraFilesSelected(this.files);
+      try { this.value = ''; } catch (e0) {}
+    });
     if (this.el.speedSelect) this.el.speedSelect.addEventListener('change', function () {
       self.auto.speed = parseFloat(this.value) || 1;
     });
@@ -420,6 +443,7 @@
     this.auto.steps = [];
     this.auto.index = 0;
     this.auto.single = false;
+    this.auto.stepping = false;
     this.auto.target = null;
     this.lesson = null;
     this._lessonSig = '';
@@ -516,6 +540,7 @@
     }
     this.auto.index = 0;
     this.auto.single = false;
+    this.auto.stepping = false;
     this.auto.playing = true;
     this.auto.paused = false;
     this.auto.target = null;
@@ -596,10 +621,12 @@
     }
     if (this.auto.playing && !this.auto.paused) {
       this.auto.paused = true;
+      this.auto.stepping = false;
       this.mode = 'paused';
       this.toast('已暂停');
     } else if (this.auto.paused) {
       this.auto.paused = false;
+      this.auto.stepping = false;
       this.auto.playing = true;
       this.mode = 'auto';
       this.toast('继续播放');
@@ -615,6 +642,7 @@
       if (!this.prepareAuto()) return;
     }
     this.auto.target = null;
+    this.auto.stepping = true;
     this.auto.playing = true;
     this.auto.paused = true;
     this.mode = 'auto';
@@ -632,6 +660,7 @@
     var step = this.auto.steps[this.auto.index];
     this.auto.playing = false;
     this.auto.paused = true;
+    this.auto.stepping = true;
     this.auto.single = false;
     this.mode = 'paused';
     var self = this;
@@ -654,6 +683,7 @@
     target = Math.max(0, Math.min(steps.length, Number(target) | 0));
     this.auto.playing = false;
     this.auto.paused = true;
+    this.auto.stepping = true;
     this.auto.single = false;
     this.mode = 'paused';
     this.auto.target = target;
@@ -703,6 +733,7 @@
     this.auto.playing = false;
     this.auto.paused = false;
     this.auto.single = false;
+    this.auto.stepping = false;
     if (this.el.stageNow) this.el.stageNow.textContent = '自动演示完成';
     if (this.el.formulaNow) this.el.formulaNow.textContent = '';
     this.updateLessonUI();
@@ -1017,6 +1048,557 @@
     this.updateHUD();
   };
 
+  // ---------------------------------------------------------------------
+  // Physical cube camera input (Issue #4): getUserMedia preview, guided
+  // six-face capture, 3x3 sticker recognition + manual correction, upload /
+  // built-in synthetic fallback and six-face legality-checked assembly.
+  // Every DOM access is defensive so the flow is unit-testable under Node.
+  // ---------------------------------------------------------------------
+  var CAMERA_FACES = ['U', 'D', 'F', 'B', 'L', 'R'];
+  var CAMERA_DEMO_SEQ = ['D', 'F2', 'L2', 'D', 'B2', 'U', 'B2', 'R2', 'B2', 'D', 'R2', 'D',
+    'R2', 'U2', 'B2', 'L', 'F', "D'", 'L2', 'R', 'B', 'R2', "U'", 'L2'];
+
+  CubeApp.prototype.cameraSupported = function () {
+    return !!(typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  };
+
+  CubeApp.prototype.cameraSetStatus = function (msg) {
+    this.camera.status = msg || '';
+    if (this.el.cameraStatus) this.el.cameraStatus.textContent = this.camera.status;
+  };
+
+  CubeApp.prototype.cameraErrorMessage = function (err) {
+    var name = (err && (err.name || err.code)) || '';
+    var msg = (err && err.message) || '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return '摄像头权限被拒绝：请在浏览器地址栏允许摄像头权限后重试，或改用「上传 6 张照片」/「内置模拟样例」。';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return '未检测到摄像头：请连接摄像头后重试，或改用「上传 6 张照片」/「内置模拟样例」。';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return '摄像头被其他程序占用或无法读取：请关闭占用摄像头的程序后重试，或改用「上传 6 张照片」/「内置模拟样例」。';
+    }
+    if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+      return '摄像头不支持请求的分辨率：请重试，或改用「上传 6 张照片」/「内置模拟样例」。';
+    }
+    if (name === 'SecurityError') {
+      return '当前页面不是安全上下文（需要 HTTPS 或 localhost），无法使用摄像头：请改用「上传 6 张照片」/「内置模拟样例」。';
+    }
+    return '无法打开摄像头' + (name ? '（' + name + '）' : '') +
+      '：请检查浏览器权限与设备，或改用「上传 6 张照片」/「内置模拟样例」。' + (msg ? ' ' + msg : '');
+  };
+
+  CubeApp.prototype.stopCameraStream = function () {
+    var cam = this.camera;
+    if (cam.stream && cam.stream.getTracks) {
+      try {
+        var tracks = cam.stream.getTracks();
+        for (var i = 0; i < tracks.length; i++) tracks[i].stop();
+      } catch (e) {}
+    }
+    cam.stream = null;
+    if (this.el.cameraVideo) {
+      try { this.el.cameraVideo.pause(); } catch (e2) {}
+      try { this.el.cameraVideo.srcObject = null; } catch (e3) {}
+    }
+  };
+
+  CubeApp.prototype.openCamera = function () {
+    if (this.mode === 'scramble' || this.animation) { this.toast('请等待当前转动结束'); return; }
+    if (this.auto.playing || this.auto.paused) {
+      this.stopAuto();
+      this.mode = this.cube.isSolved() ? 'solved' : 'manual';
+      this.updateHUD();
+    }
+    var cam = this.camera;
+    cam.open = true;
+    cam.errors = [];
+    if (this.el.cameraModal) this.el.cameraModal.classList.remove('hidden');
+    if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
+    this.renderCameraUI();
+    var secure = true;
+    try {
+      if (typeof window !== 'undefined' && window.isSecureContext === false) secure = false;
+    } catch (e) { secure = true; }
+    if (!this.cameraSupported()) {
+      this.cameraSetStatus('当前环境无法使用摄像头（需要 HTTPS/localhost 且浏览器支持 getUserMedia，通过 file:// 直接打开时通常不可用）。可改用「上传 6 张照片」或「内置模拟样例」。');
+      this.renderCameraUI();
+      return;
+    }
+    if (!secure) {
+      this.cameraSetStatus('当前页面不是安全上下文（需要 HTTPS 或 localhost），无法使用摄像头。可改用「上传 6 张照片」或「内置模拟样例」。');
+      this.renderCameraUI();
+      return;
+    }
+    this.cameraSetStatus('正在请求摄像头权限…（如浏览器弹出提示请点击允许）');
+    this.startCameraStream();
+  };
+
+  CubeApp.prototype.startCameraStream = function () {
+    var self = this;
+    var cam = this.camera;
+    if (!this.cameraSupported()) return;
+    this.stopCameraStream();
+    if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
+    var md = navigator.mediaDevices;
+    function onStream(stream) {
+      if (!self.camera.open) {
+        try {
+          var ts = stream.getTracks();
+          for (var i = 0; i < ts.length; i++) ts[i].stop();
+        } catch (e0) {}
+        return;
+      }
+      cam.stream = stream;
+      var v = self.el.cameraVideo;
+      if (v) {
+        try {
+          v.srcObject = stream;
+          if (v.addEventListener) v.addEventListener('loadedmetadata', function () { self.updateCameraGuideBox(); });
+          var p = v.play && v.play();
+          if (p && p.catch) p.catch(function () {});
+        } catch (e1) {}
+        self.updateCameraGuideBox();
+      }
+      if (self.el.btnCameraShot) self.el.btnCameraShot.disabled = false;
+      self.cameraSetStatus('摄像头已开启：请按引导依次展示 6 个面并点击「拍摄当前面」。可点「切换摄像头」切换前后镜头。');
+      self.renderCameraUI();
+    }
+    function onError(err, tried) {
+      var name = err && err.name;
+      if (!tried && (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError')) {
+        attempt({ audio: false, video: true }, true);
+        return;
+      }
+      if (self.el.btnCameraShot) self.el.btnCameraShot.disabled = true;
+      self.cameraSetStatus(self.cameraErrorMessage(err));
+      self.renderCameraUI();
+    }
+    function attempt(constraints, tried) {
+      var req;
+      try { req = md.getUserMedia(constraints); } catch (e) { onError(e, tried); return; }
+      if (!req || !req.then) { onError({ name: 'NotSupportedError' }, tried); return; }
+      req.then(onStream, function (err) { onError(err, tried); });
+    }
+    attempt({
+      audio: false,
+      video: { facingMode: { ideal: cam.facing }, width: { ideal: 1280 }, height: { ideal: 720 } }
+    }, false);
+  };
+
+  CubeApp.prototype.closeCamera = function () {
+    this.camera.open = false;
+    this.stopCameraStream();
+    if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
+    if (this.el.cameraModal) this.el.cameraModal.classList.add('hidden');
+  };
+
+  // Align the CSS guide square with the region scanFrame samples: a centred
+  // square of 62% of the video's shorter side (defaultGuideRect).  The stage
+  // has a 4:3 aspect ratio and the video uses object-fit: contain, so the
+  // displayed video rectangle is computed from the stream's aspect ratio.
+  CubeApp.prototype.updateCameraGuideBox = function () {
+    var el = this.el || {};
+    var v = el.cameraVideo, box = el.cameraGuideBox;
+    if (!v || !box || !box.style || !this.camera.stream) return;
+    var vw = v.videoWidth || 0, vh = v.videoHeight || 0;
+    if (!vw || !vh) return;
+    var stageAR = 4 / 3;
+    var a = vw / vh;
+    var fw = 1, fh = 1;
+    if (a >= stageAR) { fw = 1; fh = stageAR / a; }
+    else { fh = 1; fw = a / stageAR; }
+    var dispW = fw, dispH = fh * 0.75; // stage height = 0.75 * stage width
+    var side = 0.62 * Math.min(dispW, dispH);
+    box.style.width = (side * 100).toFixed(2) + '%';
+    box.style.height = (side / 0.75 * 100).toFixed(2) + '%';
+  };
+
+  CubeApp.prototype.switchCamera = function () {
+    this.camera.facing = this.camera.facing === 'environment' ? 'user' : 'environment';
+    if (!this.cameraSupported()) {
+      this.cameraSetStatus('当前环境无法使用摄像头。可改用「上传 6 张照片」或「内置模拟样例」。');
+      return;
+    }
+    this.cameraSetStatus('正在切换摄像头（' + (this.camera.facing === 'environment' ? '后置' : '前置') + '）…');
+    this.startCameraStream();
+  };
+
+  CubeApp.prototype.selectCameraFace = function (face) {
+    if (CAMERA_FACES.indexOf(face) < 0) return;
+    this.camera.activeFace = face;
+    this.camera.errors = [];
+    this.renderCameraUI();
+  };
+
+  CubeApp.prototype.cameraNextFace = function (afterFace) {
+    var cam = this.camera;
+    var start = CAMERA_FACES.indexOf(afterFace);
+    for (var k = 1; k <= CAMERA_FACES.length; k++) {
+      var f = CAMERA_FACES[(start + k) % CAMERA_FACES.length];
+      if (f !== afterFace && !cam.faces[f]) return f;
+    }
+    return null;
+  };
+
+  CubeApp.prototype.captureFace = function () {
+    var cam = this.camera;
+    var v = this.el.cameraVideo;
+    if (!cam.stream || !v || !v.videoWidth || !v.videoHeight) {
+      this.cameraSetStatus('摄像头画面尚未就绪：请确认已授权并等待预览出现；也可改用「上传 6 张照片」或「内置模拟样例」。');
+      return false;
+    }
+    if (typeof document === 'undefined' || !document.createElement) {
+      this.cameraSetStatus('当前环境无法读取视频帧，请改用「上传 6 张照片」。');
+      return false;
+    }
+    var sw = v.videoWidth, sh = v.videoHeight;
+    var scale = Math.min(1, 360 / Math.max(sw, sh));
+    var w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
+    var cv = document.createElement('canvas');
+    if (!cv || !cv.getContext) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); return false; }
+    cv.width = w; cv.height = h;
+    var ctx = cv.getContext('2d');
+    if (!ctx) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); return false; }
+    try { ctx.drawImage(v, 0, 0, w, h); } catch (e) { this.cameraSetStatus('无法绘制视频帧，请改用「上传 6 张照片」。'); return false; }
+    var img;
+    try { img = ctx.getImageData(0, 0, w, h); } catch (e2) { this.cameraSetStatus('无法读取视频像素，请改用「上传 6 张照片」。'); return false; }
+    return this.applyCapturedFrame(cam.activeFace, img.data, w, h, 'camera', { detect: false });
+  };
+
+  CubeApp.prototype.retakeCameraFace = function () {
+    var cam = this.camera;
+    var f = cam.activeFace;
+    cam.faces[f] = null;
+    cam.errors = [];
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    this.cameraSetStatus('已清除 ' + f + ' 面：请重新展示 ' + f + ' 面（' + (zh[f] || '') + '）并拍摄，或上传图片 / 使用模拟样例。');
+    this.renderCameraUI();
+  };
+
+  CubeApp.prototype.resetCameraFaces = function () {
+    var cam = this.camera;
+    cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+    cam.whiteBalance = null;
+    cam.errors = [];
+    cam.activeFace = 'U';
+    this.cameraSetStatus('已清空六面识别结果，请重新采集。');
+    this.renderCameraUI();
+  };
+
+  CubeApp.prototype.applyCapturedFrame = function (face, rgba, w, h, source, opts) {
+    if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法识别画面。'); return false; }
+    opts = opts || {};
+    var cam = this.camera;
+    var scanOpts = {
+      face: face,
+      upFace: CAMERA.GUIDE_UP[face],
+      whiteBalance: cam.whiteBalance || null
+    };
+    if (opts.detect) scanOpts.fallbackRect = CAMERA.defaultGuideRect(w, h);
+    else scanOpts.rect = CAMERA.defaultGuideRect(w, h);
+    var res;
+    try {
+      res = CAMERA.scanFrame(rgba, w, h, scanOpts);
+    } catch (e) {
+      this.cameraSetStatus('识别画面失败：' + ((e && e.message) || e));
+      return false;
+    }
+    var entry = {
+      colors: res.colors.slice(),
+      photoColors: res.photoColors.slice(),
+      ok: !!res.ok,
+      centerOk: !!res.centerOk,
+      blurred: !!res.blurred,
+      warnings: (res.warnings || []).slice(),
+      confidences: (res.confidences || []).slice(),
+      uncertain: (res.uncertain || []).slice(),
+      source: source || 'camera'
+    };
+    cam.faces[face] = entry;
+    if (face === 'U' && res.whiteBalance && res.whiteBalance.length === 3) {
+      cam.whiteBalance = res.whiteBalance.slice();
+    }
+    cam.errors = [];
+    var zh = CAMERA.COLOR_ZH || {};
+    if (!res.ok) {
+      cam.activeFace = face;
+      this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）未通过自动校验：' +
+        ((res.warnings && res.warnings[0]) || '存在无法识别的格子') + '。可点击下方网格改色，或重拍该面。');
+    } else {
+      var next = this.cameraNextFace(face);
+      if (next) {
+        cam.activeFace = next;
+        this.cameraSetStatus(face + ' 面已采集 ✓（' + (zh[face] || '') + '）。请继续拍摄 ' + next + ' 面：' +
+          (CAMERA.GUIDE_TEXT[next] || ''));
+      } else {
+        this.cameraSetStatus('六面已采集完成 ✓：请点击「校验并载入 3D」检查合法性并载入魔方。');
+      }
+    }
+    this.renderCameraUI();
+    return true;
+  };
+
+  CubeApp.prototype.cameraCellClick = function (idx) {
+    if (!CAMERA) return false;
+    idx = Number(idx) | 0;
+    if (idx < 0 || idx > 8) return false;
+    var cam = this.camera;
+    var f = cam.activeFace;
+    var e = cam.faces[f];
+    if (!e) {
+      var blank = [null, null, null, null, f, null, null, null, null];
+      e = cam.faces[f] = {
+        colors: blank.slice(), photoColors: blank.slice(), ok: false, centerOk: true,
+        blurred: false, warnings: [], confidences: [0, 0, 0, 0, 1, 0, 0, 0, 0],
+        uncertain: [true, true, true, true, false, true, true, true, true], source: 'manual'
+      };
+    }
+    if (!e.photoColors) e.photoColors = e.colors.slice();
+    if (!e.colors) e.colors = e.photoColors.slice();
+    var next = CAMERA.cycleColor(e.photoColors[idx]);
+    e.photoColors[idx] = next;
+    var map = CAMERA.photoToModelIndex(f, CAMERA.GUIDE_UP[f]);
+    e.colors[map[idx]] = next;
+    var complete = true;
+    for (var k = 0; k < 9; k++) if (!e.photoColors[k]) complete = false;
+    e.centerOk = e.colors[4] === f;
+    e.ok = complete && e.centerOk && !e.blurred;
+    if (e.ok) e.warnings = [];
+    cam.errors = [];
+    var zh = CAMERA.COLOR_ZH || {};
+    this.cameraSetStatus(f + ' 面已手动修正：第 ' + (((idx / 3) | 0) + 1) + ' 行第 ' + ((idx % 3) + 1) + ' 列 → ' +
+      (next ? next + '（' + (zh[next] || '') + '）' : '未识别'));
+    this.renderCameraUI();
+    return next;
+  };
+  CubeApp.prototype.cameraFilesSelected = function (files) {
+    var self = this;
+    var list = [];
+    if (files) for (var i = 0; i < files.length; i++) list.push(files[i]);
+    if (!list.length) return;
+    if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法识别图片。'); return; }
+    if (typeof FileReader === 'undefined' || typeof Image === 'undefined' || typeof document === 'undefined') {
+      this.cameraSetStatus('当前环境不支持本地图片读取，请改用「内置模拟样例」。');
+      return;
+    }
+    // Face assignment: 6+ files follow the documented order U,D,F,B,L,R;
+    // fewer files fill the first faces that have not been captured yet.
+    var cam = this.camera;
+    var targets = [];
+    if (list.length >= CAMERA_FACES.length) {
+      for (var t = 0; t < CAMERA_FACES.length; t++) targets.push(CAMERA_FACES[t]);
+    } else {
+      for (var q = 0; q < list.length; q++) {
+        var f = null;
+        for (var o = 0; o < CAMERA_FACES.length; o++) {
+          var cf = CAMERA_FACES[o];
+          if (targets.indexOf(cf) < 0 && !cam.faces[cf]) { f = cf; break; }
+        }
+        if (!f) {
+          for (var o2 = 0; o2 < CAMERA_FACES.length; o2++) {
+            if (targets.indexOf(CAMERA_FACES[o2]) < 0) { f = CAMERA_FACES[o2]; break; }
+          }
+        }
+        targets.push(f || CAMERA_FACES[q % CAMERA_FACES.length]);
+      }
+    }
+    this.cameraSetStatus('正在读取 ' + list.length + ' 张图片（识别顺序：' + targets.join('、') + '）…');
+    for (var k = 0; k < list.length && k < targets.length; k++) {
+      (function (file, face) {
+        var reader = new FileReader();
+        reader.onload = function () {
+          var img = new Image();
+          img.onload = function () {
+            var iw = img.naturalWidth || img.width || 1;
+            var ih = img.naturalHeight || img.height || 1;
+            var scale = Math.min(1, 360 / Math.max(iw, ih));
+            var w = Math.max(1, Math.round(iw * scale)), h = Math.max(1, Math.round(ih * scale));
+            var cv = document.createElement('canvas');
+            cv.width = w; cv.height = h;
+            var ctx = cv.getContext && cv.getContext('2d');
+            if (!ctx) { self.cameraSetStatus('无法读取图片像素：请改用「内置模拟样例」。'); return; }
+            try { ctx.drawImage(img, 0, 0, w, h); } catch (e) { self.cameraSetStatus('无法绘制图片：请更换图片后重试。'); return; }
+            var data;
+            try { data = ctx.getImageData(0, 0, w, h).data; } catch (e2) {
+              self.cameraSetStatus('无法读取图片像素（可能跨域受限）：请改用「内置模拟样例」。'); return;
+            }
+            self.applyCapturedFrame(face, data, w, h, 'upload', { detect: true });
+          };
+          img.onerror = function () { self.cameraSetStatus('图片解码失败：请更换图片（JPG/PNG）后重试。'); };
+          img.src = reader.result;
+        };
+        reader.onerror = function () { self.cameraSetStatus('读取图片失败：请重试。'); };
+        reader.readAsDataURL(file);
+      })(list[k], targets[k]);
+    }
+  };
+
+  // Built-in offline sample: renders six synthetic faces of a fixed scramble
+  // through the real scan pipeline, so the whole flow can be tried without a
+  // camera (or permission).  Nothing is written to the 3D cube until
+  // assembleCameraCube() validates the six faces.
+  CubeApp.prototype.loadCameraDemo = function () {
+    if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法载入模拟样例。'); return false; }
+    var cam = this.camera;
+    var cube = new CM();
+    var seq = CM.parseSequence(CAMERA_DEMO_SEQ.join(' '));
+    for (var m = 0; m < seq.length; m++) cube.applyMove(seq[m]);
+    var fl = cube.getFacelets();
+    cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+    cam.whiteBalance = null;
+    cam.errors = [];
+    cam.source = 'demo';
+    var allOk = true;
+    for (var i = 0; i < CAMERA_FACES.length; i++) {
+      var f = CAMERA_FACES[i];
+      var photo = CAMERA.modelToPhotoGrid(f, fl[f], CAMERA.GUIDE_UP[f]);
+      var fr = CAMERA.syntheticFrame(photo, { seed: 41 + i, light0: 0.78, light1: 1.05, noise: 4 });
+      var res = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, { face: f, rect: fr.rect, whiteBalance: cam.whiteBalance || null });
+      cam.faces[f] = {
+        colors: res.colors.slice(), photoColors: res.photoColors.slice(), ok: !!res.ok,
+        centerOk: !!res.centerOk, blurred: !!res.blurred, warnings: (res.warnings || []).slice(),
+        confidences: (res.confidences || []).slice(), uncertain: (res.uncertain || []).slice(), source: 'demo'
+      };
+      if (f === 'U' && res.whiteBalance && res.whiteBalance.length === 3) cam.whiteBalance = res.whiteBalance.slice();
+      if (!res.ok) allOk = false;
+    }
+    cam.activeFace = 'U';
+    this.cameraSetStatus(allOk
+      ? '已载入内置模拟样例（离线合成的六面 3×3 图像，用于无摄像头时体验完整流程）。点击「校验并载入 3D」写入魔方并可直接自动复原。'
+      : '内置模拟样例识别存在告警：可点击网格手动改色，或重新载入。');
+    this.renderCameraUI();
+    return allOk;
+  };
+
+  CubeApp.prototype.assembleCameraCube = function () {
+    if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法校验。'); return false; }
+    var cam = this.camera;
+    var missing = [];
+    var modelFaces = {};
+    for (var i = 0; i < CAMERA_FACES.length; i++) {
+      var f = CAMERA_FACES[i];
+      var e = cam.faces[f];
+      if (!e || !e.colors || e.colors.length !== 9) missing.push(f);
+      else modelFaces[f] = e.colors.slice();
+    }
+    if (missing.length) {
+      cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
+      this.renderCameraUI();
+      return false;
+    }
+    var out;
+    try {
+      out = CAMERA.assembleCube(modelFaces);
+    } catch (err) {
+      cam.errors = ['校验过程出现内部错误：' + ((err && err.message) || err)];
+      this.renderCameraUI();
+      return false;
+    }
+    if (!out.ok) {
+      cam.errors = out.errors.slice();
+      this.cameraSetStatus('识别结果未通过合法性校验：请根据下方错误提示点击对应面手动修正贴纸，或重拍该面。');
+      this.renderCameraUI();
+      return false;
+    }
+    // Adopt the reconstructed state as the current cube.  The solver starts
+    // from this state; no scramble sequence is stored or inverted.
+    this.stopAuto();
+    this.animation = null;
+    this.queue = [];
+    this.cube = CM.fromState(out.state);
+    this.undoStack = [];
+    this.redoStack = [];
+    this.moveLog = [];
+    this.solveMoveCount = 0;
+    this.scrambleSeq = [];
+    this.scrambleWCA = false;
+    this.timer.running = false;
+    this.timer.elapsed = 0;
+    this.lastSolve = null;
+    this.lesson = null;
+    this._lessonSig = '';
+    this._lessonSeq = (this._lessonSeq || 0) + 1;
+    this.mode = this.cube.isSolved() ? 'solved' : 'manual';
+    if (this.mode !== 'solved') this.startTimer();
+    cam.errors = [];
+    cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+    this.closeCamera();
+    this.toast(this.mode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」');
+    this.updateHUD();
+    return true;
+  };
+
+  CubeApp.prototype.renderCameraUI = function () {
+    var el = this.el || {};
+    var cam = this.camera;
+    if (!cam) return;
+    if (el.cameraModal) el.cameraModal.classList.toggle('hidden', !cam.open);
+    if (el.cameraStatus) el.cameraStatus.textContent = cam.status || '';
+    var f = cam.activeFace;
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    var guide = (CAMERA && CAMERA.GUIDE_TEXT) ? CAMERA.GUIDE_TEXT : {};
+    if (el.cameraGuide) {
+      el.cameraGuide.textContent = '当前采集：' + f + ' 面（' + (zh[f] || '') + '）· ' + (guide[f] || '');
+    }
+    if (el.btnCameraShot) el.btnCameraShot.disabled = !cam.stream;
+    var self = this;
+    if (el.cameraFaces) {
+      var chips = [];
+      for (var i = 0; i < CAMERA_FACES.length; i++) {
+        var cf = CAMERA_FACES[i];
+        var entry = cam.faces[cf];
+        var cls = 'cam-chip' + (cf === f ? ' active' : '') + (entry ? (entry.ok ? ' done' : ' warn') : '');
+        var mark = entry ? (entry.ok ? '✓' : '!') : '·';
+        chips.push('<button type="button" class="' + cls + '" data-cam-face="' + cf + '">' +
+          cf + ' ' + (zh[cf] || '') + ' ' + mark + '</button>');
+      }
+      el.cameraFaces.innerHTML = chips.join('');
+      var btns = el.cameraFaces.querySelectorAll ? el.cameraFaces.querySelectorAll('button[data-cam-face]') : [];
+      for (var b = 0; b < btns.length; b++) {
+        btns[b].addEventListener('click', function (ev) {
+          ev.preventDefault();
+          self.selectCameraFace(this.getAttribute('data-cam-face'));
+        });
+      }
+    }
+    if (el.cameraGrid) {
+      var ent = cam.faces[f];
+      var photo = ent ? ent.photoColors : null;
+      var cells = [];
+      for (var k = 0; k < 9; k++) {
+        var tok = photo ? photo[k] : null;
+        var hex = (tok && CAMERA && CAMERA.COLOR_HEX[tok]) ? CAMERA.COLOR_HEX[tok] : '#2a3445';
+        var bad = photo && (!tok || (ent.uncertain && ent.uncertain[k]));
+        cells.push('<button type="button" class="cam-cell' + (bad ? ' uncertain' : '') + (k === 4 ? ' centre' : '') +
+          '" data-cam-cell="' + k + '" style="background:' + hex + '" title="点击改色"><span>' +
+          (tok ? tok + ' ' + (zh[tok] || '') : '?') + '</span></button>');
+      }
+      el.cameraGrid.innerHTML = cells.join('');
+      var cbtns = el.cameraGrid.querySelectorAll ? el.cameraGrid.querySelectorAll('button[data-cam-cell]') : [];
+      for (var c = 0; c < cbtns.length; c++) {
+        cbtns[c].addEventListener('click', function (ev) {
+          ev.preventDefault();
+          self.cameraCellClick(Number(this.getAttribute('data-cam-cell')));
+        });
+      }
+    }
+    if (el.cameraWarnings) {
+      var ent2 = cam.faces[f];
+      var w = (ent2 && ent2.warnings && ent2.warnings.length) ? ent2.warnings : [];
+      el.cameraWarnings.textContent = w.length ? '提示：' + w.join('；') : '';
+      el.cameraWarnings.classList.toggle('hidden', !w.length);
+    }
+    if (el.cameraErrors) {
+      var errs = cam.errors || [];
+      var h = [];
+      for (var q = 0; q < errs.length; q++) h.push('<div>• ' + escHtml(errs[q]) + '</div>');
+      el.cameraErrors.innerHTML = h.join('');
+      el.cameraErrors.classList.toggle('hidden', !errs.length);
+    }
+  };
+
   CubeApp.prototype.keydown = function (e) {
     var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
@@ -1029,6 +1611,11 @@
       }
       return;
     }
+    var camOpen = this.el.cameraModal && !this.el.cameraModal.classList.contains('hidden');
+    if (camOpen) {
+      if (k === 'escape') { this.closeCamera(); e.preventDefault(); }
+      return;
+    }
     if (k === 'h') { this.showHelp(true); e.preventDefault(); return; }
     if (k === 'escape') { this.selectedFace = null; this.updateHUD(); return; }
     if (k === 's' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1037,7 +1624,13 @@
       return;
     }
     if (e.code === 'Space' || k === ' ') {
-      this.togglePause();
+      // Space pauses/resumes the continuous auto demo, and advances one step
+      // while the demo is in single-step mode (singleStep / step-back / jump).
+      var auto = this.auto || {};
+      var stepping = !!(auto.steps && auto.steps.length && auto.paused && auto.stepping &&
+        auto.index < auto.steps.length);
+      if (stepping) this.singleStep();
+      else this.togglePause();
       e.preventDefault();
       return;
     }
