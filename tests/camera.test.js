@@ -918,7 +918,7 @@ test('camera: per-photo upload calibration handles mixed warm/cool casts without
     assert.equal(res.face, f, f + ': face detected from centre under its own cast');
     assert.equal(res.status, 'ok', f + ': status ok (' + JSON.stringify(res.warnings) + ')');
     assert.deepEqual(res.colors, frames[f].truth, f + ': every cell matches truth');
-    assert.ok(['grid', 'center', 'whiteBalance'].includes(res.calibration), f + ': calibration source reported');
+    assert.ok(/^(whiteBalance|center|grayWorld|whitePatch|grid)(\+refine)?$/.test(res.calibration), f + ': calibration source reported');
     assert.ok(Array.isArray(res.gain) && res.gain.length === 3, f + ': gain reported');
   }
   // 2) Applying U's white balance (warm) to photos with cool/opposite casts
@@ -951,4 +951,44 @@ test('camera: per-photo upload calibration handles mixed warm/cool casts without
   });
   assert.equal(bres.face, null, 'uniform purple frame has no detectable face');
   assert.equal(bres.status, 'fail');
+});
+
+test('camera: generalized 3-channel calibration model (CIELAB/HSV residual + symmetric log-gain lattice)', () => {
+  const { CALIB_GRID, CALIB_GRID_LEGACY, rgbToLab, deltaE76, NOMINAL_LAB, faceResidual, faceResidualLegacy, classifyFaceBest, syntheticFrame, modelToPhotoGrid, GUIDE_UP } = CubeCamera;
+  // CIELAB reference sanity: D65 white/black and a known large colour distance.
+  const white = rgbToLab(255, 255, 255);
+  const black = rgbToLab(0, 0, 0);
+  assert.ok(Math.abs(white[0] - 100) < 0.1 && Math.abs(white[1]) < 0.05 && Math.abs(white[2]) < 0.05, 'white Lab: ' + white.join(','));
+  assert.ok(Math.abs(black[0]) < 0.1 && Math.abs(black[1]) < 0.1 && Math.abs(black[2]) < 0.1, 'black Lab');
+  assert.ok(deltaE76(rgbToLab(255, 0, 0), rgbToLab(0, 255, 0)) > 80, 'red vs green Lab distance');
+  assert.ok(NOMINAL_LAB && NOMINAL_LAB.U && NOMINAL_LAB.R && NOMINAL_LAB.R[1] > NOMINAL_LAB.F[1], 'nominal Lab reference exported');
+  // The old profile only varied R/B with G fixed at 1 (25 candidates); the
+  // general lattice varies all three channel logs symmetrically (61 unique
+  // normalised gains, geometric mean 1) and includes green/magenta casts.
+  assert.equal(CALIB_GRID_LEGACY.length, 25);
+  assert.ok(CALIB_GRID_LEGACY.every((g) => g[1] === 1 && g[0] > 0 && g[2] > 0), 'legacy R/B grid');
+  assert.equal(CALIB_GRID.length, 61, '61 unique 3-channel log-gain vectors');
+  assert.ok(CALIB_GRID.some((g) => Math.abs(g[1] - 1) > 0.05), 'general grid varies the green channel too');
+  for (const g of CALIB_GRID) {
+    assert.ok(g[0] > 0 && g[1] > 0 && g[2] > 0, 'positive gain');
+    const gm = Math.cbrt(g[0] * g[1] * g[2]);
+    assert.ok(Math.abs(gm - 1) < 1e-9, 'geometric mean normalised to 1: ' + g.join(','));
+  }
+  // A strong green cast (which the old limited profile did not tune as a
+  // general model) must scan clean under the general search with the
+  // perceptual residual, and the legacy/GI residual helpers are distinct.
+  const cube = new CubeModel();
+  const seq = CubeModel.parseSequence("R U F' U2 L D' B R2 F' U L' B2 D R' U2 F");
+  cube.applySequence(seq);
+  const fl = cube.getFacelets();
+  const face = 'F';
+  const photo = modelToPhotoGrid(face, fl[face], GUIDE_UP[face]);
+  const fr = syntheticFrame(photo, { seed: 77, light0: 0.78, light1: 1.02, cast: [0.80, 1.32, 0.84], noise: 3 });
+  const samples = CubeCamera.sampleFaceQuad(fr.rgba, fr.width, fr.height, CubeCamera.quadFromRect(fr.rect));
+  const pick = classifyFaceBest(samples, face, { whiteBalance: null, calibrationProfile: 'general' });
+  assert.equal(pick.cls.centerColor, face);
+  assert.deepEqual(pick.cls.colors, photo, 'green cast corrected under general calibration');
+  assert.ok(pick.quality.residual >= faceResidual(samples, pick.cls) - 1e-9, 'prior-augmented ranking residual');
+  assert.ok(Math.abs(pick.quality.fitResidual - faceResidual(samples, pick.cls)) < 1e-9, 'fit residual recorded separately');
+  assert.ok(typeof faceResidualLegacy(samples, pick.cls) === 'number');
 });

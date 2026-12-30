@@ -4806,29 +4806,178 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   }
 
   // ---------------------------------------------------------------------
-  // Per-photo calibration candidate search (Issue #4 P1 follow-up)
+  // Per-photo colour calibration (Issue #4 review 2026-12-30 follow-up)
   // ---------------------------------------------------------------------
   // A still photo has no shared lighting guarantee with the other five
-  // photos: a warm/cool cast can differ per capture.  Upload analysis therefore
-  // evaluates a small deterministic set of colour-balance candidates per photo:
+  // photos: colour cast can differ per capture.  Upload analysis evaluates a
+  // deterministic model-based candidate set per photo:
   //   * the global white balance from the U-face white centre (when known);
   //   * the local centre calibration used by regular camera scans;
-  //   * a coarse grid of chromatic gains that neutralises warm/cool casts.
-  // Candidates are scored by face-centre match, three-state status, how well
-  // the adjusted stickers fit the nominal print palette, and min confidence.
-  // The best candidate is then passed to scanFrame() as whiteBalance so the
-  // normal mapping / warnings / confidence pipeline still produces the result.
-  // Nothing here runs for camera captures or the synthetic accuracy benchmark
-  // unless opts.autoCalibrate is set.
-  var CALIB_AXIS = [0.70, 0.84, 1.0, 1.19, 1.42];
-  var CALIB_GRID = [];
+  //   * per-photo white-point estimators (gray-world, bright neutral patch);
+  //   * a symmetric 3-channel log-gain lattice (all three RGB gains vary;
+  //     overall scale is normalised, geometric mean = 1) covering warm/cool,
+  //     red/blue, green/magenta and mixed chroma casts;
+  //   * local pattern-search refinement in log-gain space around the best
+  //     candidate.
+  // Candidates are ranked by face-centre match, three-state status, a perceptual
+  // fit residual (CIELAB dE76 + HSV hue/saturation residual after brightness
+  // normalisation) and minimum confidence.  A face whose best fit residual is
+  // still poor has its cells flagged uncertain so it cannot auto-pass - this
+  // guards against a high-confidence misclassification being "optimised" into
+  // a plausible-looking result.
+  //
+  // `calibrationProfile: 'legacy'` reproduces the previous b4815ad model
+  // (5x5 R/B gain grid + max-normalised RGB residual, no refinement/safety
+  // gate) purely for the blind ablation benchmark; the default is 'general'.
+  // Nothing here runs for camera captures or the legacy synthetic accuracy
+  // benchmark unless opts.autoCalibrate is set.
+
+  // --- CIELAB (sRGB D65) helpers -----------------------------------------
+  function srgbToLinearChannel(v) {
+    v = clamp(+v || 0, 0, 255) / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+  function rgbLabF(t) {
+    return t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  }
+  function rgbToLab(r, g, b) {
+    var R = srgbToLinearChannel(r), G = srgbToLinearChannel(g), B = srgbToLinearChannel(b);
+    var X = 0.4124564 * R + 0.3575761 * G + 0.1804375 * B;
+    var Y = 0.2126729 * R + 0.7151522 * G + 0.0721750 * B;
+    var Z = 0.0193339 * R + 0.1191920 * G + 0.9503041 * B;
+    var fx = rgbLabF(X / 0.95047), fy = rgbLabF(Y / 1.0), fz = rgbLabF(Z / 1.08883);
+    return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+  }
+  function deltaE76(a, b) {
+    var d0 = a[0] - b[0], d1 = a[1] - b[1], d2 = a[2] - b[2];
+    return Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+  }
+  var NOMINAL_LAB = {};
+  var NOMINAL_HSV = {};
   (function () {
-    for (var ri = 0; ri < CALIB_AXIS.length; ri++) {
-      for (var bi = 0; bi < CALIB_AXIS.length; bi++) {
-        CALIB_GRID.push([CALIB_AXIS[ri], 1, CALIB_AXIS[bi]]);
+    for (var k in NOMINAL_RGB) {
+      if (!Object.prototype.hasOwnProperty.call(NOMINAL_RGB, k)) continue;
+      var c = NOMINAL_RGB[k];
+      var mx = Math.max(c[0], c[1], c[2]) || 1;
+      var nr = c[0] / mx * 255, ng = c[1] / mx * 255, nb = c[2] / mx * 255;
+      NOMINAL_LAB[k] = rgbToLab(nr, ng, nb);
+      NOMINAL_HSV[k] = rgbToHsv(nr, ng, nb);
+    }
+  })();
+
+  // Legacy R/B gain grid, kept only for the blind ablation profile.
+  var CALIB_AXIS_LEGACY = [0.70, 0.84, 1.0, 1.19, 1.42];
+  var CALIB_GRID_LEGACY = [];
+  (function () {
+    for (var ri = 0; ri < CALIB_AXIS_LEGACY.length; ri++) {
+      for (var bi = 0; bi < CALIB_AXIS_LEGACY.length; bi++) {
+        CALIB_GRID_LEGACY.push([CALIB_AXIS_LEGACY[ri], 1, CALIB_AXIS_LEGACY[bi]]);
       }
     }
   })();
+
+  // Symmetric 3-channel log-gain lattice.  Each channel takes one of five
+  // log levels, then the mean log is subtracted so the geometric mean is 1
+  // (overall brightness is normalised separately by classifyFace).  Duplicate
+  // vectors are removed, leaving 61 distinct 3-channel candidates; this spans
+  // warm/cool (R vs B), green/magenta (G vs R,B) and combined casts.
+  var CALIB_LOG_LEVELS = [-0.44, -0.22, 0, 0.22, 0.44];
+  var CALIB_GRID = [];
+  (function () {
+    var seen = {};
+    for (var ri = 0; ri < CALIB_LOG_LEVELS.length; ri++) {
+      for (var gi = 0; gi < CALIB_LOG_LEVELS.length; gi++) {
+        for (var bi = 0; bi < CALIB_LOG_LEVELS.length; bi++) {
+          var la = CALIB_LOG_LEVELS[ri], lb = CALIB_LOG_LEVELS[gi], lc = CALIB_LOG_LEVELS[bi];
+          var m = (la + lb + lc) / 3;
+          la -= m; lb -= m; lc -= m;
+          var key = Math.round(la * 1e6) + ',' + Math.round(lb * 1e6) + ',' + Math.round(lc * 1e6);
+          if (seen[key]) continue;
+          seen[key] = 1;
+          CALIB_GRID.push([Math.exp(la), Math.exp(lb), Math.exp(lc)]);
+        }
+      }
+    }
+  })();
+
+  // Safety thresholds on the pure palette fit residual (see faceResidual /
+  // cellFitCost): face-level poor fit promotes an otherwise high-confidence
+  // face to review; cell-level poor fit marks that cell uncertain.  In the
+  // synthetic/simulated blind matrix, clean/device/print/low-light fits stay
+  // below ~0.40 and cell costs below ~0.80, while the strong-glare failures
+  // produce high-cost/unclassified cells (>0.95).  The gates therefore refuse
+  // risky glare-like faces without turning every low-light photo into review.
+  var CALIB_FIT_MAX = 0.30;
+  var CALIB_CELL_MAX = 0.95;
+  // Weight of the illumination-anchor prior in candidate ranking.  Any
+  // chromatic gain can shift one sticker colour into a neighbouring nominal
+  // bin, so palette fit alone is under-determined; a mild prior towards
+  // physical white-balance estimates (global U WB, bright neutral patch,
+  // gray-world) prevents the dense gain lattice from selecting a
+  // colour-shifting gain that merely looks plausible.
+  var CALIB_PRIOR_WEIGHT = 0.35;
+  // A face hypothesis whose best palette fit is this poor is not trusted as
+  // an automatic face identity (e.g. a uniform purple/gray non-sticker
+  // colour must stay "unreadable" rather than being gain-mapped to a face).
+  var CALIB_DETECT_MAX = 0.50;
+
+  function normalizeGain3(g) {
+    var a = clamp(+g[0] || 1, 0.10, 10);
+    var b = clamp(+g[1] || 1, 0.10, 10);
+    var c = clamp(+g[2] || 1, 0.10, 10);
+    var gm = Math.cbrt(a * b * c) || 1;
+    return [a / gm, b / gm, c / gm];
+  }
+  function logGainNormalized(gain) {
+    var l = [
+      Math.log(Math.max(gain[0], 1e-3)),
+      Math.log(Math.max(gain[1], 1e-3)),
+      Math.log(Math.max(gain[2], 1e-3))
+    ];
+    var m = (l[0] + l[1] + l[2]) / 3;
+    return [l[0] - m, l[1] - m, l[2] - m];
+  }
+  function gainFromLog(log) {
+    var m = (log[0] + log[1] + log[2]) / 3;
+    var a = clamp(log[0] - m, -1.0, 1.0);
+    var b = clamp(log[1] - m, -1.0, 1.0);
+    var c = clamp(log[2] - m, -1.0, 1.0);
+    return normalizeGain3([Math.exp(a), Math.exp(b), Math.exp(c)]);
+  }
+
+  // Estimate a 3-channel gain from the average colour of the nine stickers
+  // (gray-world hypothesis).  It is only one candidate; ranking decides.
+  function grayWorldGain(samples) {
+    var list = normalizeSamples(samples);
+    var sr = 0, sg = 0, sb = 0, n = 0;
+    for (var i = 0; i < 9; i++) {
+      var s = list[i];
+      if (!s || s.n === 0) continue;
+      sr += s.r; sg += s.g; sb += s.b; n++;
+    }
+    if (!n) return null;
+    sr /= n; sg /= n; sb /= n;
+    var gm = Math.cbrt(Math.max(sr, 6) * Math.max(sg, 6) * Math.max(sb, 6));
+    return normalizeGain3([gm / Math.max(sr, 6), gm / Math.max(sg, 6), gm / Math.max(sb, 6)]);
+  }
+
+  // Bright neutral-patch estimate: use the sticker with the highest minimum
+  // channel (likely a white sticker) as a white reference.  Requires a
+  // reasonably neutral bright sample (min channel >= 35) so a saturated
+  // centre does not produce an extreme candidate.
+  function whitePatchGain(samples) {
+    var list = normalizeSamples(samples);
+    var best = null, bestMin = -1;
+    for (var i = 0; i < 9; i++) {
+      var s = list[i];
+      if (!s || s.n === 0) continue;
+      var mn = Math.min(s.r, s.g, s.b);
+      if (mn > bestMin) { bestMin = mn; best = s; }
+    }
+    if (!best || bestMin < 35) return null;
+    var gm = Math.cbrt(Math.max(best.r, 6) * Math.max(best.g, 6) * Math.max(best.b, 6));
+    return normalizeGain3([gm / Math.max(best.r, 6), gm / Math.max(best.g, 6), gm / Math.max(best.b, 6)]);
+  }
 
   function classificationStatus(cls) {
     if (!cls || !cls.centerOk) return 'fail';
@@ -4841,11 +4990,58 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     return 'ok';
   }
 
-  // Mean normalised RGB distance between each adjusted sticker and the
-  // nominal print colour it was classified as.  Brightness is removed per
-  // cell (max-channel normalisation) so exposure gradients do not dominate;
-  // the remaining error measures colour-cast / hue fit.  Lower is better.
+  // Normalise the adjusted sticker to max channel 255 before perceptual
+  // comparison so exposure gradients do not dominate colour-cast fit.
+  function normalizedAdjustedRgb(sample, gain) {
+    var adj = applyGain(sample, gain);
+    var mx = Math.max(adj.r, adj.g, adj.b) || 1;
+    return [adj.r / mx * 255, adj.g / mx * 255, adj.b / mx * 255];
+  }
+
+  function hueDistanceDeg(a, b) {
+    var d = Math.abs(a - b);
+    return d > 180 ? 360 - d : d;
+  }
+
+  // Per-cell perceptual fit cost (lower is better):
+  //   60% CIELAB dE76 (clamped at 80, divided by 40) + 40% HSV residual
+  //   (circular hue distance / saturation mismatch for saturated colours;
+  //    saturation excess for white).
+  function cellFitCost(sample, gain, color) {
+    if (!color) return 1.2;
+    var rgb = normalizedAdjustedRgb(sample, gain);
+    var lab = rgbToLab(rgb[0], rgb[1], rgb[2]);
+    var de = deltaE76(lab, NOMINAL_LAB[color]);
+    var hsv = rgbToHsv(rgb[0], rgb[1], rgb[2]);
+    var nh = NOMINAL_HSV[color];
+    var hsvPart;
+    if (color === 'U') {
+      hsvPart = Math.min(1, hsv.s * 1.2 + Math.max(0, 0.75 - hsv.v));
+    } else {
+      var dh = hueDistanceDeg(hsv.h, nh.h) / 180;
+      var ds = Math.abs(hsv.s - nh.s);
+      var dv = Math.abs(hsv.v - nh.v);
+      hsvPart = 0.65 * dh + 0.25 * ds + 0.10 * dv;
+    }
+    return 0.6 * Math.min(de, 80) / 40 + 0.4 * hsvPart;
+  }
+
+  // Mean perceptual fit residual for a classified face (lower is better).
   function faceResidual(samples, cls) {
+    var list = normalizeSamples(samples);
+    var gain = (cls && cls.gain) ? cls.gain : [1, 1, 1];
+    var sum = 0;
+    for (var i = 0; i < 9; i++) {
+      var col = cls && cls.colors ? cls.colors[i] : null;
+      var s = list[i];
+      if (!col || !s || s.n === 0) { sum += 1.2; continue; }
+      sum += cellFitCost(s, gain, col);
+    }
+    return sum / 9;
+  }
+
+  // Previous b4815ad residual (max-normalised RGB distance) for ablation only.
+  function faceResidualLegacy(samples, cls) {
     var list = normalizeSamples(samples);
     var gain = (cls && cls.gain) ? cls.gain : [1, 1, 1];
     var sum = 0;
@@ -4865,18 +5061,69 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     return sum / 9;
   }
 
-  function scoreClassification(samples, cls) {
+  function gainLogDistance(a, b) {
+    var la = logGainNormalized(a), lb = logGainNormalized(b);
+    var s = 0;
+    for (var i = 0; i < 3; i++) {
+      var d = la[i] - lb[i];
+      s += d * d;
+    }
+    return Math.sqrt(s / 3);
+  }
+  function logGainNorm(a) {
+    var l = logGainNormalized(a);
+    return Math.sqrt((l[0] * l[0] + l[1] * l[1] + l[2] * l[2]) / 3);
+  }
+  // Illumination anchors for the gain prior: neutral, global U white balance
+  // (same capture session) and a valid bright neutral patch on this photo.
+  // Neutral is always included so a per-photo cast opposite to the U capture
+  // is not dragged back towards the U white balance.  Gray-world is kept as a
+  // candidate but not as an anchor (a cube face's sticker mix is rarely gray).
+  function calibrationPriorContext(samples, opts) {
+    opts = opts || {};
+    var anchors = [[0, 0, 0]];
+    if (opts.whiteBalance && opts.whiteBalance.length === 3) {
+      anchors.push(logGainNormalized(opts.whiteBalance));
+    }
+    var wp = whitePatchGain(samples);
+    if (wp) anchors.push(logGainNormalized(wp));
+    return { anchors: anchors };
+  }
+  function gainPriorCost(gain, ctx) {
+    var lg = logGainNormalized(gain);
+    if (!ctx || !ctx.anchors.length) {
+      return Math.sqrt((lg[0] * lg[0] + lg[1] * lg[1] + lg[2] * lg[2]) / 3);
+    }
+    var best = Infinity;
+    for (var i = 0; i < ctx.anchors.length; i++) {
+      var la = ctx.anchors[i];
+      var s = 0;
+      for (var k = 0; k < 3; k++) {
+        var d = lg[k] - la[k];
+        s += d * d;
+      }
+      var dist = Math.sqrt(s / 3);
+      if (dist < best) best = dist;
+    }
+    return best;
+  }
+
+  function scoreClassification(samples, cls, profile, priorCtx) {
     var st = classificationStatus(cls);
     var minConf = 1;
     for (var i = 0; i < 9; i++) {
       var c = (cls.confidences && cls.confidences[i]) || 0;
       if (c < minConf) minConf = c;
     }
+    var fit = profile === 'legacy' ? faceResidualLegacy(samples, cls) : faceResidual(samples, cls);
+    var residual = fit;
+    if (profile !== 'legacy') residual += CALIB_PRIOR_WEIGHT * gainPriorCost(cls.gain, priorCtx);
     return {
       status: st,
       rank: st === 'ok' ? 2 : (st === 'review' ? 1 : 0),
       centerOk: cls.centerOk ? 1 : 0,
-      residual: faceResidual(samples, cls),
+      residual: residual,
+      fitResidual: fit,
       minConfidence: minConf
     };
   }
@@ -4889,27 +5136,102 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     return false;
   }
 
-  function calibrationCandidates(opts) {
+  function calibrationCandidates(samples, opts) {
+    opts = opts || {};
+    var profile = opts.calibrationProfile || 'general';
     var list = [];
-    if (opts && opts.whiteBalance && opts.whiteBalance.length === 3) {
+    if (opts.whiteBalance && opts.whiteBalance.length === 3) {
       list.push({ gain: opts.whiteBalance.slice(), source: 'whiteBalance' });
     }
     list.push({ gain: null, source: 'center' });
-    var grid = (opts && opts.calibGrid) ? opts.calibGrid : CALIB_GRID;
-    for (var i = 0; i < grid.length; i++) {
-      list.push({ gain: grid[i], source: 'grid' });
+    if (profile === 'legacy') {
+      var legacyGrid = opts.calibGrid ? opts.calibGrid : CALIB_GRID_LEGACY;
+      for (var li = 0; li < legacyGrid.length; li++) {
+        list.push({ gain: legacyGrid[li], source: 'grid' });
+      }
+      return list;
+    }
+    var gw = grayWorldGain(samples);
+    if (gw) list.push({ gain: gw, source: 'grayWorld' });
+    var wp = whitePatchGain(samples);
+    if (wp) list.push({ gain: wp, source: 'whitePatch' });
+    var grid = opts.calibGrid ? opts.calibGrid : CALIB_GRID;
+    for (var gi = 0; gi < grid.length; gi++) {
+      list.push({ gain: grid[gi], source: 'grid' });
     }
     return list;
   }
 
+  // Continuous local pattern search in normalised log-gain space around the
+  // best coarse candidate (two passes, up to six neighbours each).
+  function refineCalibration(samples, faceName, start, profile, priorCtx) {
+    var best = start;
+    var log = logGainNormalized(start.cls.gain);
+    var step = 0.11;
+    for (var round = 0; round < 2; round++) {
+      var improved = false;
+      for (var ch = 0; ch < 3; ch++) {
+        for (var si = 0; si < 2; si++) {
+          var sign = si === 0 ? 1 : -1;
+          var trialLog = log.slice();
+          trialLog[ch] += sign * step;
+          var g = gainFromLog(trialLog);
+          var cls = classifyFace(samples, faceName, { whiteBalance: g });
+          var q = scoreClassification(samples, cls, profile, priorCtx);
+          if (betterClassification(q, best.quality)) {
+            best = {
+              face: faceName || null,
+              source: start.source + '+refine',
+              whiteBalance: g.slice(),
+              cls: cls,
+              quality: q
+            };
+            log = logGainNormalized(g);
+            improved = true;
+          }
+        }
+      }
+      if (!improved) step *= 0.5;
+    }
+    return best;
+  }
+
+  // Fit-gate safety applied after candidate selection (general profile only):
+  // cells with poor individual perceptual fit, or every cell of a face whose
+  // mean fit is poor, become uncertain so scanFrame marks the face 'review'
+  // instead of auto-accepting a plausible but mis-calibrated classification.
+  function applyCalibrationSafety(samples, pick) {
+    if (!pick || !pick.cls) return pick;
+    var cls = pick.cls;
+    var list = normalizeSamples(samples);
+    var uncertain = cls.uncertain ? cls.uncertain.slice() : [];
+    var lowFit = false;
+    for (var i = 0; i < 9; i++) {
+      var col = cls.colors[i];
+      if (!col) continue;
+      var cost = cellFitCost(list[i], cls.gain, col);
+      if (cost > CALIB_CELL_MAX) { uncertain[i] = true; lowFit = true; }
+    }
+    if ((pick.quality.fitResidual != null ? pick.quality.fitResidual : pick.quality.residual) > CALIB_FIT_MAX) {
+      lowFit = true;
+      for (var j = 0; j < 9; j++) if (cls.colors[j]) uncertain[j] = true;
+    }
+    cls.uncertain = uncertain;
+    cls.calibrationResidual = Math.round((pick.quality.fitResidual != null ? pick.quality.fitResidual : pick.quality.residual) * 1000) / 1000;
+    cls.calibrationFit = lowFit ? 'low' : 'ok';
+    return pick;
+  }
+
   function classifyFaceBest(samples, faceName, opts) {
     opts = opts || {};
-    var cands = calibrationCandidates(opts);
+    var profile = opts.calibrationProfile || 'general';
+    var priorCtx = profile === 'legacy' ? null : calibrationPriorContext(samples, opts);
+    var cands = calibrationCandidates(samples, opts);
     var best = null;
     for (var i = 0; i < cands.length; i++) {
       var c = cands[i];
       var cls = classifyFace(samples, faceName, c.gain ? { whiteBalance: c.gain } : {});
-      var q = scoreClassification(samples, cls);
+      var q = scoreClassification(samples, cls, profile, priorCtx);
       if (!best || betterClassification(q, best.quality)) {
         best = {
           face: faceName || null,
@@ -4920,21 +5242,48 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         };
       }
     }
+    if (profile !== 'legacy' && opts.refine !== false) {
+      best = refineCalibration(samples, faceName, best, profile, priorCtx);
+    }
+    if (profile !== 'legacy') applyCalibrationSafety(samples, best);
     return best;
   }
 
   // Detect the face identity from the centre by trying all six hypotheses with
   // the same candidate search.  Only hypotheses whose centre truly classifies
   // as that face are eligible, so an unreadable centre still yields null
-  // instead of a guess.
+  // instead of a guess.  Refinement/safety runs once on the winning face.
   function detectFaceBest(samples, opts) {
+    opts = opts || {};
+    var profile = opts.calibrationProfile || 'general';
+    var screenOpts = {};
+    for (var k in opts) {
+      if (Object.prototype.hasOwnProperty.call(opts, k)) screenOpts[k] = opts[k];
+    }
+    screenOpts.refine = false;
+    screenOpts.calibrationProfile = profile;
+    // Face identity screening uses the same candidate set plus the
+    // illumination-anchor prior; the winning face is then recalibrated with
+    // the full lattice + refinement + fit safety gate.
     var best = null;
     for (var f = 0; f < COLORS.length; f++) {
-      var pick = classifyFaceBest(samples, COLORS[f], opts);
+      var pick = classifyFaceBest(samples, COLORS[f], screenOpts);
       if (!pick || !pick.cls.centerOk) continue;
       if (!best || betterClassification(pick.quality, best.quality)) best = pick;
     }
-    return best;
+    if (!best) return null;
+    var resolved = best;
+    if (profile !== 'legacy' && opts.refine !== false) {
+      var full = classifyFaceBest(samples, best.face, opts);
+      if (full) resolved = full;
+    } else if (profile !== 'legacy') {
+      applyCalibrationSafety(samples, resolved);
+    }
+    var detFit = resolved.quality ? (resolved.quality.fitResidual != null ? resolved.quality.fitResidual : resolved.quality.residual) : 0;
+    if (profile !== 'legacy' && resolved.quality && detFit > CALIB_DETECT_MAX) {
+      return null;
+    }
+    return resolved;
   }
 
   // ---------------------------------------------------------------------
@@ -5322,7 +5671,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     var samples = sampleFaceQuad(rgba, width, height, quad);
     var wantFace = (opts.face && opts.face !== 'auto') ? opts.face : null;
-    var first, cls, faceName, calSource = 'center', wbUsed = null;
+    var first, cls, faceName, calSource = 'center', wbUsed = null, calResidual = null;
     if (opts.autoCalibrate) {
       if (wantFace) {
         var pick = classifyFaceBest(samples, wantFace, opts);
@@ -5330,6 +5679,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         faceName = wantFace;
         calSource = pick.source;
         wbUsed = pick.whiteBalance;
+        calResidual = pick.quality ? pick.quality.residual : null;
       } else {
         var autoPick = detectFaceBest(samples, opts);
         if (autoPick) {
@@ -5337,6 +5687,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
           faceName = autoPick.face;
           calSource = autoPick.source;
           wbUsed = autoPick.whiteBalance;
+          calResidual = autoPick.quality ? autoPick.quality.residual : null;
         } else {
           first = cls = classifyFace(samples, null, opts);
           faceName = null;
@@ -5391,6 +5742,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     if (low.length) {
       warnings.push('共有 ' + low.length + ' 格置信度不足：本面不会自动通过，请确认无误或点击红框格改色');
     }
+    if (opts.autoCalibrate && cls && cls.calibrationFit === 'low') {
+      warnings.push('颜色校准与标准色拟合度不足：本面不会自动通过，请逐格核对或重拍');
+    }
     var focus = frameSharpness(rgba, width, height, quad);
     var blurred = focus.range > 30 && focus.ratio < 0.10;
     if (blurred) warnings.push('画面较模糊：请靠近并对焦后重拍');
@@ -5431,6 +5785,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       whiteBalance: cls.whiteBalance,
       gain: cls.gain ? cls.gain.slice() : [1, 1, 1],
       calibration: calSource,
+      calibrationProfile: opts.autoCalibrate ? (opts.calibrationProfile || 'general') : 'default',
+      calibrationResidual: calResidual == null ? null : Math.round(calResidual * 1000) / 1000,
+      calibrationFit: cls.calibrationFit || null,
       whiteBalanceUsed: wbUsed ? wbUsed.slice() : null,
       sharpness: Math.round(focus.ratio * 100) / 100,
       focus: { edge: Math.round(focus.edge * 10) / 10, range: Math.round(focus.range * 10) / 10 },
@@ -5784,8 +6141,14 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     GUIDE_TEXT: GUIDE_TEXT,
     NOMINAL_V: NOMINAL_V,
     NOMINAL_RGB: NOMINAL_RGB,
+    NOMINAL_LAB: NOMINAL_LAB,
     CONFIDENCE_MIN: CONF_MIN,
+    CALIB_FIT_MAX: CALIB_FIT_MAX,
+    CALIB_CELL_MAX: CALIB_CELL_MAX,
+    CALIB_DETECT_MAX: CALIB_DETECT_MAX,
     rgbToHsv: rgbToHsv,
+    rgbToLab: rgbToLab,
+    deltaE76: deltaE76,
     classifyHsv: classifyHsv,
     calibrateCenter: calibrateCenter,
     applyGain: applyGain,
@@ -5793,9 +6156,12 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     classifyFace: classifyFace,
     classificationStatus: classificationStatus,
     faceResidual: faceResidual,
+    faceResidualLegacy: faceResidualLegacy,
+    cellFitCost: cellFitCost,
     classifyFaceBest: classifyFaceBest,
     detectFaceBest: detectFaceBest,
     CALIB_GRID: CALIB_GRID,
+    CALIB_GRID_LEGACY: CALIB_GRID_LEGACY,
     faceletRC: faceletRC,
     photoToModelIndex: photoToModelIndex,
     photoToModelGrid: photoToModelGrid,
