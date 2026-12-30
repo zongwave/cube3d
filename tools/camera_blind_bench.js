@@ -234,6 +234,72 @@ var SCENARIOS = [
   }
 ];
 
+// Second independent holdout matrix (fresh seed base, fresh palettes and
+// parameters; defined AFTER the conditional-highlight sampling change so it
+// is not the matrix used to diagnose/fix strong glare).  Still synthetic /
+// simulated, not real-camera validation.
+var HOLDOUT_SEED_BASE = 20270307;
+var HOLDOUT_SCENARIOS = [
+  {
+    name: 'holdout-neutral', cat: 'neutral', device: 'standard',
+    cast: [1.02, 1.0, 0.97], palette: makeBlindPalette({ sat: 0.95, jitter: 0.03, seed: 9101 })
+  },
+  {
+    name: 'holdout-warm', cat: 'cast', device: 'compact',
+    cast: [1.34, 1.0, 0.70], palette: makeBlindPalette({ sat: 0.92, jitter: 0.05, seed: 9102 })
+  },
+  {
+    name: 'holdout-cool', cat: 'cast', device: 'hdr',
+    cast: [0.72, 1.0, 1.34], palette: makeBlindPalette({ sat: 0.91, jitter: 0.05, seed: 9103 })
+  },
+  {
+    name: 'holdout-green', cat: 'cast', device: 'standard',
+    cast: [0.78, 1.34, 0.82], palette: makeBlindPalette({ sat: 0.90, jitter: 0.05, seed: 9104 })
+  },
+  {
+    name: 'holdout-magenta', cat: 'cast', device: 'lowend',
+    cast: [1.32, 0.86, 1.14], palette: makeBlindPalette({ sat: 0.89, jitter: 0.06, seed: 9105 })
+  },
+  {
+    name: 'holdout-per-face', cat: 'cast', device: 'standard',
+    perFaceCast: {
+      U: [0.84, 1.0, 1.22], D: [1.24, 0.98, 0.78], F: [1.20, 0.82, 1.18],
+      B: [0.84, 1.28, 0.88], L: [0.94, 1.0, 1.08], R: [1.08, 1.0, 0.92]
+    },
+    palette: makeBlindPalette({ sat: 0.93, jitter: 0.04, seed: 9106 })
+  },
+  {
+    name: 'holdout-mixed-diag', cat: 'mixed', device: 'compact',
+    cast: [1.24, 1.0, 0.80], cast2: [0.82, 0.92, 1.26], mixAxis: 'diag',
+    palette: makeBlindPalette({ sat: 0.92, jitter: 0.04, seed: 9107 })
+  },
+  {
+    name: 'holdout-glare-low', cat: 'glare', device: 'standard',
+    cast: [1.04, 1.0, 0.96], gloss: { fx: 0.44, fy: 0.56, fr: 0.12, k: 130 },
+    palette: makeBlindPalette({ sat: 0.90, jitter: 0.04, seed: 9108 })
+  },
+  {
+    name: 'holdout-glare-blur', cat: 'glare', device: 'hdr',
+    cast: [0.94, 1.0, 1.08], gloss: { fx: 0.57, fy: 0.47, fr: 0.10, k: 115 }, blur: 1,
+    palette: makeBlindPalette({ sat: 0.91, jitter: 0.05, seed: 9109 })
+  },
+  {
+    name: 'holdout-print', cat: 'print', device: 'hdr',
+    cast: [1.02, 1.0, 0.98], blur: 2,
+    palette: makeBlindPalette({ sat: 0.80, jitter: 0.09, shift: [0.98, 1.01, 0.96], seed: 9110 })
+  },
+  {
+    name: 'holdout-lowlight', cat: 'lowlight', device: 'lowend',
+    light0: 0.42, light1: 0.56, cast: [1.10, 1.0, 0.92],
+    palette: makeBlindPalette({ sat: 0.88, jitter: 0.06, seed: 9111 })
+  },
+  {
+    name: 'holdout-vivid', cat: 'device', device: 'hdr',
+    cast: [0.92, 1.05, 1.12], blur: 1,
+    palette: makeBlindPalette({ sat: 1.08, jitter: 0.05, seed: 9112 })
+  }
+];
+
 function renderBlindFrame(photo, scenario, face, seed) {
   var devName = scenario.device || 'standard';
   var dev = DEVICE_PROFILES[devName] || DEVICE_PROFILES.standard;
@@ -536,10 +602,14 @@ function main() {
     }
   }
   var cubes = args.cubes != null ? Number(args.cubes) : 8;
-  var summary = runBlindBenchmark({ cubes: cubes });
+  var set = args.set === 'holdout' ? 'holdout' : 'blind';
+  var scenarios = set === 'holdout' ? HOLDOUT_SCENARIOS : SCENARIOS;
+  var seedBase = set === 'holdout' ? HOLDOUT_SEED_BASE : BLIND_SEED_BASE;
+  var summary = runBlindBenchmark({ cubes: cubes, scenarios: scenarios, seedBase: seedBase });
   summary.meta = {
     kind: 'synthetic-simulated-blind',
-    seedBase: BLIND_SEED_BASE,
+    set: set,
+    seedBase: seedBase,
     node: process.version,
     platform: process.platform + ' ' + process.arch,
     date: new Date().toISOString(),
@@ -551,7 +621,7 @@ function main() {
     return;
   }
   function pct(v) { return (Math.round(v * 10000) / 100) + '%'; }
-  console.log('BLIND synthetic/simulated set: ' + cubes + ' cubes x ' + summary.scenarios + ' scenarios = ' +
+  console.log((set === 'holdout' ? 'HOLDOUT' : 'BLIND') + ' synthetic/simulated set: ' + cubes + ' cubes x ' + summary.scenarios + ' scenarios = ' +
     summary.runsPerProfile + ' runs/profile (' + (summary.runsPerProfile * 6) + ' faces, ' + (summary.runsPerProfile * 54) + ' cells)');
   console.log('Profiles: global-wb = U white balance only; legacy = b4815ad R/B grid + RGB residual; general = 3-channel Lab/HSV + refinement + fit gate');
   for (var pi = 0; pi < ['global-wb', 'legacy', 'general'].length; pi++) {
@@ -587,6 +657,8 @@ if (require.main === module) main();
 
 module.exports = {
   SCENARIOS: SCENARIOS,
+  HOLDOUT_SCENARIOS: HOLDOUT_SCENARIOS,
+  HOLDOUT_SEED_BASE: HOLDOUT_SEED_BASE,
   DEVICE_PROFILES: DEVICE_PROFILES,
   BLIND_SEED_BASE: BLIND_SEED_BASE,
   makeBlindPalette: makeBlindPalette,

@@ -384,7 +384,14 @@
   // physical white-balance estimates (global U WB, bright neutral patch,
   // gray-world) prevents the dense gain lattice from selecting a
   // colour-shifting gain that merely looks plausible.
-  var CALIB_PRIOR_WEIGHT = 0.35;
+  var CALIB_PRIOR_WEIGHT = 0.5;
+  // If the best calibration beats a calibration that produces a different
+  // 9-cell colour grid by less than this score margin, the photo is
+  // ambiguous.  The differing cells become uncertain so the face goes to
+  // 'review' instead of being auto-accepted; this guards against a "wrong
+  // but self-consistent" gain winning by a hair (the reviewer's warning about
+  // candidate search optimising a high-confidence misclassification).
+  var CALIB_AMBIG_MARGIN = 0.03;
   // A face hypothesis whose best palette fit is this poor is not trusted as
   // an automatic face identity (e.g. a uniform purple/gray non-sticker
   // colour must stay "unreadable" rather than being gain-mapped to a face).
@@ -685,9 +692,17 @@
       lowFit = true;
       for (var j = 0; j < 9; j++) if (cls.colors[j]) uncertain[j] = true;
     }
+    var ambiguous = false;
+    if (pick.margin != null && isFinite(pick.margin) && pick.margin > -CALIB_AMBIG_MARGIN && pick.altColors) {
+      for (var a = 0; a < 9; a++) {
+        if (cls.colors[a] && pick.altColors[a] !== cls.colors[a]) uncertain[a] = true;
+      }
+      ambiguous = true;
+    }
     cls.uncertain = uncertain;
     cls.calibrationResidual = Math.round((pick.quality.fitResidual != null ? pick.quality.fitResidual : pick.quality.residual) * 1000) / 1000;
     cls.calibrationFit = lowFit ? 'low' : 'ok';
+    cls.calibrationAmbiguous = ambiguous;
     return pick;
   }
 
@@ -697,10 +712,12 @@
     var priorCtx = profile === 'legacy' ? null : calibrationPriorContext(samples, opts);
     var cands = calibrationCandidates(samples, opts);
     var best = null;
+    var evaluated = [];
     for (var i = 0; i < cands.length; i++) {
       var c = cands[i];
       var cls = classifyFace(samples, faceName, c.gain ? { whiteBalance: c.gain } : {});
       var q = scoreClassification(samples, cls, profile, priorCtx);
+      evaluated.push({ source: c.source, colors: cls.colors.slice(), quality: q });
       if (!best || betterClassification(q, best.quality)) {
         best = {
           face: faceName || null,
@@ -713,6 +730,29 @@
     }
     if (profile !== 'legacy' && opts.refine !== false) {
       best = refineCalibration(samples, faceName, best, profile, priorCtx);
+    }
+    // How close is the best calibration to an alternative calibration that
+    // would produce a different 9-cell colour grid?  A small margin means the
+    // photo is explained almost equally well by two calibrations that
+    // disagree on stickers; the safety gate can refuse to auto-accept.
+    if (profile !== 'legacy' && best && best.cls) {
+      var alt = null;
+      for (var ei = 0; ei < evaluated.length; ei++) {
+        var ev = evaluated[ei];
+        var same = true;
+        for (var ci2 = 0; ci2 < 9; ci2++) {
+          if (ev.colors[ci2] !== best.cls.colors[ci2]) { same = false; break; }
+        }
+        if (same) continue;
+        if (!alt || betterClassification(ev.quality, alt.quality)) alt = ev;
+      }
+      if (alt) {
+        best.margin = best.quality.residual - alt.quality.residual;
+        best.altColors = alt.colors;
+        best.altResidual = alt.quality.residual;
+      } else {
+        best.margin = Infinity;
+      }
     }
     if (profile !== 'legacy') applyCalibrationSafety(samples, best);
     return best;
@@ -902,6 +942,48 @@
   // Average the inner 44% of each of the 9 cells of a (possibly rotated)
   // quad [TL, TR, BR, BL] in pixel coordinates.  Returns 9 samples
   // { r, g, b, n, spread } where spread is the max per-channel std-dev.
+  // Per-cell statistics over a list of [r,g,b,luma] pixel samples.
+  function pixelStats(pix) {
+    var n = pix.length;
+    if (!n) return { r: 0, g: 0, b: 0, n: 0, spread: 0 };
+    var sr = 0, sg = 0, sb = 0, srr = 0, sgg = 0, sbb = 0;
+    for (var i = 0; i < n; i++) {
+      var p = pix[i];
+      sr += p[0]; sg += p[1]; sb += p[2];
+      srr += p[0] * p[0]; sgg += p[1] * p[1]; sbb += p[2] * p[2];
+    }
+    var mr = sr / n, mg = sg / n, mb = sb / n;
+    var vr = Math.max(0, srr / n - mr * mr);
+    var vg = Math.max(0, sgg / n - mg * mg);
+    var vb = Math.max(0, sbb / n - mb * mb);
+    return {
+      r: Math.round(mr), g: Math.round(mg), b: Math.round(mb), n: n,
+      spread: Math.round(Math.sqrt(Math.max(vr, vg, vb)))
+    };
+  }
+  function avgMinChannel(pix) {
+    if (!pix.length) return 0;
+    var s = 0;
+    for (var i = 0; i < pix.length; i++) {
+      var p = pix[i];
+      s += Math.min(p[0], Math.min(p[1], p[2]));
+    }
+    return s / pix.length;
+  }
+
+  // Robust per-cell sample: specular gloss (a bright additive highlight) is
+  // whitening — it raises the minimum channel and luma together, and creates
+  // a bright tail inside an otherwise uniform sticker cell.  For such a cell
+  // the mean is pulled toward pale white and its spread can exceed the
+  // mixed-cell gate (dropping the centre of a strong-glare frame).  When the
+  // cell has a high spread AND the bright tail is measurably whiter (higher
+  // minimum channel) than the darker 72%, the estimate is taken from the
+  // darker 72% only.  Uniform cells, ordinary lighting gradients and
+  // non-whitening occluders keep the plain mean; a strong coloured occluder
+  // therefore still trips the spread gate instead of being trimmed away.
+  var HIGHLIGHT_SPREAD_MIN = 24;
+  var HIGHLIGHT_KEEP = 0.72;
+  var HIGHLIGHT_MIN_DELTA = 22;
   function sampleFaceQuad(rgba, width, height, quad) {
     var out = [];
     var GRID = 7;
@@ -909,7 +991,7 @@
       for (var j = 0; j < 3; j++) {
         var u0 = (j + 0.28) / 3, u1 = (j + 0.72) / 3;
         var v0 = (i + 0.28) / 3, v1 = (i + 0.72) / 3;
-        var sr = 0, sg = 0, sb = 0, srr = 0, sgg = 0, sbb = 0, n = 0;
+        var pix = [];
         for (var sv = 0; sv < GRID; sv++) {
           for (var su = 0; su < GRID; su++) {
             var u = u0 + (u1 - u0) * (su + 0.5) / GRID;
@@ -920,20 +1002,28 @@
             var o = (iy * width + ix) * 4;
             if (rgba[o + 3] < 128) continue;
             var r = rgba[o], g = rgba[o + 1], b = rgba[o + 2];
-            sr += r; sg += g; sb += b;
-            srr += r * r; sgg += g * g; sbb += b * b;
-            n++;
+            pix.push([r, g, b, 0.299 * r + 0.587 * g + 0.114 * b]);
           }
         }
-        if (!n) { out.push({ r: 0, g: 0, b: 0, n: 0, spread: 0 }); continue; }
-        var mr = sr / n, mg = sg / n, mb = sb / n;
-        var vr = Math.max(0, srr / n - mr * mr);
-        var vg = Math.max(0, sgg / n - mg * mg);
-        var vb = Math.max(0, sbb / n - mb * mb);
-        out.push({
-          r: Math.round(mr), g: Math.round(mg), b: Math.round(mb), n: n,
-          spread: Math.round(Math.sqrt(Math.max(vr, vg, vb)))
-        });
+        if (!pix.length) { out.push({ r: 0, g: 0, b: 0, n: 0, spread: 0 }); continue; }
+        var full = pixelStats(pix);
+        if (full.spread >= HIGHLIGHT_SPREAD_MIN && pix.length >= 8) {
+          var sorted = pix.slice().sort(function (a, b) { return a[3] - b[3]; });
+          var keep = Math.max(3, Math.ceil(pix.length * HIGHLIGHT_KEEP));
+          var dark = sorted.slice(0, keep);
+          var bright = sorted.slice(keep);
+          if (bright.length) {
+            var dm = avgMinChannel(dark);
+            var bm = avgMinChannel(bright);
+            if (bm > dm + HIGHLIGHT_MIN_DELTA && bm > dm * 1.12 + 6) {
+              var trimmed = pixelStats(dark);
+              trimmed.n = full.n;
+              out.push(trimmed);
+              continue;
+            }
+          }
+        }
+        out.push(full);
       }
     }
     return out;
@@ -1140,7 +1230,7 @@
     }
     var samples = sampleFaceQuad(rgba, width, height, quad);
     var wantFace = (opts.face && opts.face !== 'auto') ? opts.face : null;
-    var first, cls, faceName, calSource = 'center', wbUsed = null, calResidual = null;
+    var first, cls, faceName, calSource = 'center', wbUsed = null, calResidual = null, autoPickActiveMargin = null;
     if (opts.autoCalibrate) {
       if (wantFace) {
         var pick = classifyFaceBest(samples, wantFace, opts);
@@ -1149,6 +1239,7 @@
         calSource = pick.source;
         wbUsed = pick.whiteBalance;
         calResidual = pick.quality ? pick.quality.residual : null;
+        autoPickActiveMargin = pick.margin == null ? null : Math.round(pick.margin * 1000) / 1000;
       } else {
         var autoPick = detectFaceBest(samples, opts);
         if (autoPick) {
@@ -1157,6 +1248,7 @@
           calSource = autoPick.source;
           wbUsed = autoPick.whiteBalance;
           calResidual = autoPick.quality ? autoPick.quality.residual : null;
+          autoPickActiveMargin = autoPick.margin == null ? null : Math.round(autoPick.margin * 1000) / 1000;
         } else {
           first = cls = classifyFace(samples, null, opts);
           faceName = null;
@@ -1202,17 +1294,25 @@
         if (low.length <= 4) {
           var lpk = map.indexOf(c);
           if (lpk < 0) lpk = c;
-          warnings.push('第 ' + (((lpk / 3) | 0) + 1) + ' 行第 ' + ((lpk % 3) + 1) + ' 列置信度不足（' +
-            Math.round(confidences[c] * 100) + '% < ' + Math.round(CONF_MIN * 100) + '%），请确认颜色或点击该格改色');
+          if (confidences[c] < CONF_MIN) {
+            warnings.push('第 ' + (((lpk / 3) | 0) + 1) + ' 行第 ' + ((lpk % 3) + 1) + ' 列置信度不足（' +
+              Math.round(confidences[c] * 100) + '% < ' + Math.round(CONF_MIN * 100) + '%），请确认颜色或点击该格改色');
+          } else {
+            warnings.push('第 ' + (((lpk / 3) | 0) + 1) + ' 行第 ' + ((lpk % 3) + 1) + ' 列被安全门标记为需确认（置信度 ' +
+              Math.round(confidences[c] * 100) + '%，可能反光/混合边缘或校准歧义），请逐格核对或点击该格改色');
+          }
         }
       }
     }
     if (unknown > 4) warnings.push('共有 ' + unknown + ' 格未识别：请把魔方完整放入取景框内再拍');
     if (low.length) {
-      warnings.push('共有 ' + low.length + ' 格置信度不足：本面不会自动通过，请确认无误或点击红框格改色');
+      warnings.push('共有 ' + low.length + ' 格需人工确认：本面不会自动通过，请确认无误或点击红框格改色');
     }
     if (opts.autoCalibrate && cls && cls.calibrationFit === 'low') {
       warnings.push('颜色校准与标准色拟合度不足：本面不会自动通过，请逐格核对或重拍');
+    }
+    if (opts.autoCalibrate && cls && cls.calibrationAmbiguous) {
+      warnings.push('颜色校准存在多个相近候选且贴纸颜色不一致：本面不会自动通过，请逐格核对或重拍');
     }
     var focus = frameSharpness(rgba, width, height, quad);
     var blurred = focus.range > 30 && focus.ratio < 0.10;
@@ -1257,6 +1357,8 @@
       calibrationProfile: opts.autoCalibrate ? (opts.calibrationProfile || 'general') : 'default',
       calibrationResidual: calResidual == null ? null : Math.round(calResidual * 1000) / 1000,
       calibrationFit: cls.calibrationFit || null,
+      calibrationAmbiguous: !!cls.calibrationAmbiguous,
+      calibrationMargin: (autoPickActiveMargin != null ? autoPickActiveMargin : null),
       whiteBalanceUsed: wbUsed ? wbUsed.slice() : null,
       sharpness: Math.round(focus.ratio * 100) / 100,
       focus: { edge: Math.round(focus.edge * 10) / 10, range: Math.round(focus.range * 10) / 10 },
@@ -1615,6 +1717,7 @@
     CALIB_FIT_MAX: CALIB_FIT_MAX,
     CALIB_CELL_MAX: CALIB_CELL_MAX,
     CALIB_DETECT_MAX: CALIB_DETECT_MAX,
+    CALIB_AMBIG_MARGIN: CALIB_AMBIG_MARGIN,
     rgbToHsv: rgbToHsv,
     rgbToLab: rgbToLab,
     deltaE76: deltaE76,

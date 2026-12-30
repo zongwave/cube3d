@@ -992,3 +992,52 @@ test('camera: generalized 3-channel calibration model (CIELAB/HSV residual + sym
   assert.ok(Math.abs(pick.quality.fitResidual - faceResidual(samples, pick.cls)) < 1e-9, 'fit residual recorded separately');
   assert.ok(typeof faceResidualLegacy(samples, pick.cls) === 'number');
 });
+
+test('camera: specular highlight trimming recovers glossy faces; coloured occluders are not auto-accepted', () => {
+  const { scanFrame, syntheticFrame, modelToPhotoGrid, sampleFaceQuad, quadFromRect, GUIDE_UP, FACE_ORDER, CALIB_AMBIG_MARGIN } = CubeCamera;
+  const rng = RandomState.mulberry32(20261240);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  assert.ok(CALIB_AMBIG_MARGIN > 0 && CALIB_AMBIG_MARGIN < 0.1, 'ambiguity margin exported');
+  // A strong central specular gloss (additive whitening) must not drop the
+  // centre cell; the conditional highlight trim keeps the face auto-ok.
+  for (const face of FACE_ORDER) {
+    const photo = modelToPhotoGrid(face, fl[face], GUIDE_UP[face]);
+    const fr = syntheticFrame(photo, {
+      width: 240, height: 180, seed: 5, light0: 0.78, light1: 1.04,
+      cast: [1.12, 1.0, 0.88], gloss: { x: 120, y: 77, r: 20, k: 125 }
+    });
+    const res = scanFrame(fr.rgba, fr.width, fr.height, {
+      face: 'auto', rect: fr.rect, whiteBalance: null, autoCalibrate: true
+    });
+    assert.equal(res.face, face, face + ': glossy face identity');
+    assert.equal(res.status, 'ok', face + ': glossy face status (' + res.warnings.join('|') + ')');
+    assert.deepEqual(res.colors, fl[face][0].concat(fl[face][1], fl[face][2]), face + ': glossy face colours');
+    const samples = sampleFaceQuad(fr.rgba, fr.width, fr.height, quadFromRect(fr.rect));
+    assert.ok(samples[4].spread <= 23, face + ': glossed centre spread trimmed below mixed-cell gate (' + samples[4].spread + ')');
+  }
+  // A coloured (non-whitening) occluder patch must keep its high spread and
+  // must never be silently auto-accepted.
+  const face = 'R';
+  const photo = modelToPhotoGrid(face, fl[face], GUIDE_UP[face]);
+  const base = syntheticFrame(photo, { width: 240, height: 180, light0: 0.78, light1: 1.04 });
+  const bq = quadFromRect(base.rect);
+  const x0 = bq[0][0], y0 = bq[0][1], cw = (bq[1][0] - bq[0][0]) / 3, ch = (bq[3][1] - bq[0][1]) / 3;
+  const cx = x0 + cw * 1.5, cy = y0 + ch * 0.5; // top-middle photo cell
+  const rgba = new Uint8ClampedArray(base.rgba);
+  for (let y = Math.floor(cy - 7); y <= cy + 7; y++) {
+    for (let x = Math.floor(cx - 7); x <= cx + 7; x++) {
+      const dx = (x - cx) / 7, dy = (y - cy) / 7;
+      if (dx * dx + dy * dy > 1) continue;
+      const o = (y * 240 + x) * 4;
+      rgba[o] = 0; rgba[o + 1] = 190; rgba[o + 2] = 80; rgba[o + 3] = 255;
+    }
+  }
+  const ores = scanFrame(rgba, 240, 180, { face, rect: base.rect, whiteBalance: null, autoCalibrate: true });
+  assert.equal(ores.ok, false, 'coloured occluder must not auto-pass');
+  assert.notEqual(ores.status, 'ok');
+  const osamples = sampleFaceQuad(rgba, 240, 180, bq);
+  assert.ok(osamples[1].spread >= 24, 'coloured occluder keeps high spread (not highlight-trimmed): ' + osamples[1].spread);
+});

@@ -1,20 +1,29 @@
 'use strict';
 // Issue #4 review 2026-12-30 follow-up: independent synthetic/simulated blind
-// evaluation for the generalized upload colour calibration.
+// evaluation for the generalized upload colour calibration + specular
+// highlight trimming + calibration ambiguity gate.
 //
-// The fixed blind matrix lives in tools/camera_blind_bench.js (seedBase
-// 20270101, 14 scenarios: warm/cool/red/blue/green/magenta casts, per-face
-// casts, mixed light, strong glare, print/material variation, low-light noise
-// and simulated compact/low-end/HDR camera pipelines).  It is NOT real-camera
-// or real-sticker validation.  Metrics are compared against ground-truth
-// sticker states; legal Cubie reconstruction is reported separately and never
-// treated as proof of correct recognition.
+// Two fixed matrices live in tools/camera_blind_bench.js:
+//   * blind   (seedBase 20270101, 14 scenarios): warm/cool/red/blue/green/
+//     magenta casts, per-face casts, mixed light, strong glare, print/material
+//     variation, low-light noise and simulated compact/low-end/HDR pipelines;
+//   * holdout (seedBase 20270307, 12 scenarios, fresh palettes/parameters):
+//     added AFTER the highlight fix so it was not the matrix used to diagnose
+//     strong glare, and used to validate the final calibration.
+// Both are synthetic/simulated frames, NOT real-camera or real-sticker
+// validation.  Metrics are compared against ground-truth sticker states;
+// legal Cubie reconstruction is reported separately and never treated as
+// proof of correct recognition.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { runBlindBenchmark, BLIND_SEED_BASE } = require('../tools/camera_blind_bench.js');
+const {
+  runBlindBenchmark, SCENARIOS, HOLDOUT_SCENARIOS,
+  BLIND_SEED_BASE, HOLDOUT_SEED_BASE
+} = require('../tools/camera_blind_bench.js');
 
-test('camera blind: 3-channel Lab/HSV calibration improves a fixed synthetic blind matrix', () => {
+test('camera blind: 3-channel Lab/HSV calibration + highlight trimming recovers the fixed synthetic blind matrix', () => {
   assert.equal(BLIND_SEED_BASE, 20270101);
+  assert.equal(SCENARIOS.length, 14);
   const res = runBlindBenchmark({ cubes: 4 }); // 4 cubes x 14 scenarios = 56 runs/profile
   assert.equal(res.runsPerProfile, 56);
   const base = res.profiles['global-wb'];
@@ -23,32 +32,35 @@ test('camera blind: 3-channel Lab/HSV calibration improves a fixed synthetic bli
   assert.ok(base && legacy && general, 'all three calibration profiles present');
 
   // Global metrics (4 cubes / 336 faces / 3024 cells per profile).
-  assert.ok(general.cellAccuracy >= 0.99, 'general per-cell accuracy ' + general.cellAccuracy);
+  assert.ok(general.cellAccuracy >= 0.995, 'general per-cell accuracy ' + general.cellAccuracy);
   assert.ok(general.cellAccuracy >= legacy.cellAccuracy, 'general cell accuracy >= legacy');
-  assert.ok(general.full54ColorRate >= 0.92, 'general 54-cell colour rate ' + general.full54ColorRate);
-  assert.ok(general.full54Rate >= 0.90, 'general pipeline full54 ' + general.full54Rate);
+  assert.ok(general.full54ColorRate >= 0.98, 'general 54-cell colour rate ' + general.full54ColorRate);
+  assert.ok(general.full54Rate >= 0.98, 'general pipeline full54 ' + general.full54Rate);
   assert.ok(general.full54Rate > legacy.full54Rate, 'general pipeline full54 > legacy');
   assert.ok(general.faceDetectAccuracy >= legacy.faceDetectAccuracy, 'face identity accuracy >= legacy');
-  assert.ok(general.legalRebuildRate >= 0.90, 'legal rebuild rate ' + general.legalRebuildRate);
+  assert.equal(general.faceDetectAccuracy, 1, 'face identity accuracy on the blind matrix');
+  assert.ok(general.legalRebuildRate >= 0.98, 'legal rebuild rate ' + general.legalRebuildRate);
   assert.ok(general.legalRebuildRate > legacy.legalRebuildRate, 'legal rebuild rate > legacy');
   assert.equal(general.solveOkOnLegalRate, 1, 'solver solves every legal reconstructed state');
-  assert.ok(general.truthEndToEndRate >= 0.90, 'truth + legal + solved rate');
-  assert.ok(general.silentWrongFaces < legacy.silentWrongFaces, 'fewer silent wrong faces than legacy');
+  assert.ok(general.truthEndToEndRate >= 0.98, 'truth + legal + solved rate');
   assert.equal(general.silentWrongFaces, 0, 'no auto-ok face with wrong stickers/face');
+  assert.ok(general.silentWrongFaces < legacy.silentWrongFaces, 'fewer silent wrong faces than legacy');
+  assert.equal(general.legalWrongRuns, 0, 'no legal-but-wrong reconstruction');
   // Legality is not truth: the benchmark records both separately.
   assert.ok(typeof general.legalWrongRuns === 'number');
   assert.ok(general.truthEndToEndRate <= general.legalRebuildRate + 1e-9);
   assert.ok(general.full54Rate <= general.full54ColorRate + 1e-9);
+  assert.ok(general.autoAllOkRate >= 0.85, 'most runs are fully auto-ok (' + general.autoAllOkRate + ')');
 
   // Targeted coverage of the reviewer's scenario list.
   const sc = res.byScenario;
   for (const name of ['red-cast', 'blue-cast', 'green-cast', 'magenta-cast', 'per-face-casts',
-    'mixed-warm-cool', 'matte-worn-print', 'lowlight-noisy', 'hdr-vivid-blur']) {
+    'mixed-warm-cool', 'matte-worn-print', 'lowlight-noisy', 'hdr-vivid-blur', 'strong-glare']) {
     assert.ok(sc[name], 'scenario present: ' + name);
     assert.equal(sc[name].general.cellAccuracy, 1, name + ': all cells correct');
   }
   for (const name of ['red-cast', 'blue-cast', 'green-cast', 'magenta-cast', 'per-face-casts',
-    'mixed-warm-cool', 'matte-worn-print', 'lowlight-noisy', 'hdr-vivid-blur']) {
+    'mixed-warm-cool', 'matte-worn-print', 'lowlight-noisy', 'hdr-vivid-blur', 'strong-glare']) {
     assert.equal(sc[name].general.full54Rate, 1, name + ': full 54-cell pipeline correct');
   }
   assert.ok(sc['mixed-green-magenta'].general.cellAccuracy >= 0.98, 'mixed green/magenta cell accuracy');
@@ -57,7 +69,49 @@ test('camera blind: 3-channel Lab/HSV calibration improves a fixed synthetic bli
     assert.equal(sc[name].general.silentWrong, 0, name + ': zero silent wrong faces');
     assert.equal(sc[name].general.legalWrongRuns, 0, name + ': no legal-but-wrong reconstruction');
   }
-  // Strong glare is allowed to be refused (review/fail), never auto-accepted wrong.
-  assert.ok(sc['strong-glare'].general.cellAccuracy >= 0.90, 'strong glare cells still mostly recognised');
-  assert.ok(sc['strong-glare'].general.full54Rate === 0, 'strong-glare frames are not falsely accepted');
+  // Strong glare used to fail on the glossed centre cell; the conditional
+  // highlight trim (whitening bright tail removed from the cell estimate)
+  // now recovers it instead of only refusing the frame.
+  assert.equal(sc['strong-glare'].general.cellAccuracy, 1, 'strong glare cells recognised');
+  assert.equal(sc['strong-glare'].general.faceDetectAccuracy, 1, 'strong glare face identity');
+  assert.equal(sc['strong-glare'].general.full54Rate, 1, 'strong glare pipeline correct');
+  assert.equal(sc['strong-glare'].general.silentWrong, 0, 'strong glare still never silently wrong');
 });
+
+test('camera blind holdout: fresh synthetic scenario matrix has zero silent wrong faces', () => {
+  assert.equal(HOLDOUT_SEED_BASE, 20270307);
+  assert.equal(HOLDOUT_SCENARIOS.length, 12);
+  const res = runBlindBenchmark({
+    cubes: 2, scenarios: HOLDOUT_SCENARIOS, seedBase: HOLDOUT_SEED_BASE
+  }); // 2 cubes x 12 scenarios = 24 runs/profile
+  assert.equal(res.runsPerProfile, 24);
+  const legacy = res.profiles.legacy;
+  const general = res.profiles.general;
+  assert.ok(legacy && general, 'legacy + general profiles present');
+
+  assert.ok(general.cellAccuracy >= 0.98, 'holdout per-cell accuracy ' + general.cellAccuracy);
+  assert.ok(general.faceDetectAccuracy >= 0.98, 'holdout face identity ' + general.faceDetectAccuracy);
+  assert.ok(general.full54Rate >= 0.90, 'holdout full54 ' + general.full54Rate);
+  assert.ok(general.full54Rate > legacy.full54Rate, 'holdout general full54 > legacy');
+  assert.ok(general.legalRebuildRate >= 0.90, 'holdout legal rebuild ' + general.legalRebuildRate);
+  assert.equal(general.solveOkOnLegalRate, 1, 'solver solves every legal reconstructed holdout state');
+  assert.equal(general.silentWrongFaces, 0, 'holdout: no silent wrong auto-ok face');
+  assert.ok(general.silentWrongFaces < legacy.silentWrongFaces, 'holdout silent wrong < legacy');
+  assert.equal(general.legalWrongRuns, 0, 'holdout: no legal-but-wrong reconstruction');
+  for (const name of Object.keys(res.byScenario)) {
+    assert.equal(res.byScenario[name].general.silentWrong, 0, name + ': zero silent wrong faces');
+    assert.equal(res.byScenario[name].general.legalWrongRuns, 0, name + ': no legal-but-wrong reconstruction');
+  }
+  // The holdout deliberately includes harsher magenta + very low light; the
+  // ambiguity gate must refuse to auto-accept uncertain grids rather than
+  // letting a self-consistent wrong gain through.
+  assert.ok(res.byScenario['holdout-magenta'].general.cellAccuracy >= 0.98, 'magenta holdout cells');
+  assert.ok(res.byScenario['holdout-magenta'].general.silentWrong === 0, 'magenta holdout safe');
+  assert.ok(res.byScenario['holdout-lowlight'].general.cellAccuracy >= 0.85, 'lowlight holdout cells');
+  assert.ok(res.byScenario['holdout-lowlight'].general.silentWrong === 0, 'lowlight holdout safe');
+  assert.ok(buildHolds(res), 'holdout result shape');
+});
+
+function buildHolds(res) {
+  return res && res.profiles && res.profiles.general && Array.isArray(res.failures);
+}
