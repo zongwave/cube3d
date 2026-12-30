@@ -141,6 +141,34 @@ test('camera blind holdout: fresh synthetic scenario matrix has zero silent wron
   }
 });
 
+test('camera blind holdout: cube-level resolution fixes the residual ambiguous holdout cases (8 cubes, safety invariants kept)', () => {
+  const res = runBlindBenchmark({
+    cubes: 8, scenarios: HOLDOUT_SCENARIOS, seedBase: HOLDOUT_SEED_BASE, profiles: ['general']
+  }); // 8 cubes x 12 scenarios = 96 runs
+  assert.equal(res.runsPerProfile, 96);
+  const g = res.profiles.general;
+  assert.equal(g.cellAccuracy, 1, 'holdout general per-cell accuracy');
+  assert.equal(g.faceDetectAccuracy, 1, 'holdout face identity');
+  assert.equal(g.full54ColorRate, 1, 'all 54 colour cells equal ground truth');
+  assert.equal(g.full54Rate, 1, 'all 96 pipeline reconstructions equal ground truth');
+  assert.equal(g.legalRebuildRate, 1);
+  assert.equal(g.truthEndToEndRate, 1);
+  assert.equal(g.solveOkOnLegalRate, 1);
+  assert.equal(g.silentWrongFaces, 0, 'safety invariant: no silent wrong auto-ok face');
+  assert.equal(g.legalWrongRuns, 0, 'safety invariant: no legal-but-wrong reconstruction');
+  assert.equal(g.resolutionAmbiguousRuns, 0, 'no unresolved ambiguous legal cubes');
+  assert.equal(g.resolvedRuns, 96, 'cube-level resolution ran on all six-photo runs');
+  assert.ok(g.resolvedFaceChanges >= 2, 'corrected the residual ambiguous faces: ' + g.resolvedFaceChanges);
+  for (const name of Object.keys(res.byScenario)) {
+    assert.equal(res.byScenario[name].general.silentWrong, 0, name + ': zero silent wrong faces');
+    assert.equal(res.byScenario[name].general.legalWrongRuns, 0, name + ': no legal-but-wrong reconstruction');
+  }
+  assert.equal(res.byScenario['holdout-magenta'].general.cellAccuracy, 1, 'holdout-magenta all cells correct');
+  assert.equal(res.byScenario['holdout-magenta'].general.full54Rate, 1, 'holdout-magenta full54');
+  assert.equal(res.byScenario['holdout-lowlight'].general.cellAccuracy, 1, 'holdout-lowlight all cells correct');
+  assert.equal(res.byScenario['holdout-lowlight'].general.full54Rate, 1, 'holdout-lowlight full54');
+});
+
 function buildHolds(res) {
   return res && res.profiles && res.profiles.general && Array.isArray(res.failures);
 }

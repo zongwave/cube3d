@@ -1456,6 +1456,8 @@
       centerFixed: !!res.centerFixed,
       visualCenter: res.visualCenter || null,
       centerMismatch: !!res.centerMismatch,
+      candidates: res.candidates || null,
+      calibrationResolved: !!res.calibrationResolved,
       source: source || 'camera'
     };
   };
@@ -1480,6 +1482,11 @@
     // recomputed from their raw frames.  Otherwise their import-time result
     // (computed before U was adopted) would be stale.
     if (wbChanged) this.cameraResyncWhiteBalance(face);
+    // Issue #4 residual follow-up: once all six upload faces have candidate
+    // grids, resolve ambiguous per-face calibrations with the global cube
+    // constraints (colour counts + Cubie legality).
+    this.cameraApplyCubeResolution();
+    if (cam.faces[face]) entry = cam.faces[face];
     cam.errors = [];
     if (!entry.ok && (entry.status === 'review' || entry.needsConfirm)) {
       // All nine cells have a colour, but at least one is below the
@@ -1681,8 +1688,9 @@
       rotation: 0, face: null, detectedFace: null, centerColor: null,
       faceMismatch: false, confirmReplace: false, result: null
     };
-    this.analyzeUploadItem(item);
     cam.uploads.push(item);
+    this.analyzeUploadItem(item);
+    this.cameraApplyCubeResolution();
     cam.errors = [];
     var zh = CAMERA.COLOR_ZH || {};
     this.cameraSetStatus('已读取照片' + (item.name ? '「' + item.name + '」' : '') + '：中心块识别为 ' +
@@ -1715,7 +1723,8 @@
         upFace: this.cameraGuideUp(face),
         fallbackRect: rect,
         whiteBalance: wb,
-        autoCalibrate: true
+        autoCalibrate: true,
+        collectCandidates: true
       });
     }
     return { auto: auto, res: res };
@@ -1729,6 +1738,95 @@
       rotation: ((item.rotation || 0) % 4 + 4) % 4,
       detectedFace: item.detectedFace || null
     };
+  };
+
+  // ---------------------------------------------------------------------
+  // Cube-level ambiguity resolution (Issue #4 residual follow-up).
+  // Upload photos are calibrated per face with autoCalibrate; when one face
+  // has two nearly tied calibration candidates, the global cube constraints
+  // (six colours x 9 stickers + Cubie legality across all six faces) can
+  // disambiguate them.  Candidate grids are kept on pending upload results
+  // and adopted upload entries; once all six faces have candidates we solve
+  // the constrained choice in CubeCamera.resolveCubeCandidates() and update
+  // the pending previews / adopted entries.  If several legal cubes remain
+  // too close (or no legal cube exists), nothing is overwritten.
+  // ---------------------------------------------------------------------
+  CubeApp.prototype.cameraUploadCandidateSources = function () {
+    var cam = this.camera;
+    if (!cam || !CAMERA || !CAMERA.resolveCubeCandidates) return null;
+    var pendingByFace = {};
+    var i;
+    if (cam.uploads) {
+      for (i = 0; i < cam.uploads.length; i++) {
+        var it = cam.uploads[i];
+        if (!it || !it.face || it.faceMismatch) continue;
+        if (!it.result || !it.result.candidates || !it.result.candidates.length) continue;
+        if (pendingByFace[it.face]) return null; // duplicate pending face: user must resolve
+        pendingByFace[it.face] = it;
+      }
+    }
+    var faces = {}, refs = {};
+    for (i = 0; i < CAMERA_FACES.length; i++) {
+      var f = CAMERA_FACES[i];
+      var e = cam.faces ? cam.faces[f] : null;
+      var pi = pendingByFace[f];
+      if (pi) {
+        if (e && e.userEdited) return null; // never override a manually edited face
+        faces[f] = pi.result.candidates;
+        refs[f] = { kind: 'pending', item: pi };
+      } else if (e && e.source === 'upload' && !e.userEdited && e.candidates && e.candidates.length) {
+        faces[f] = e.candidates;
+        refs[f] = { kind: 'face', face: f };
+      } else {
+        return null;
+      }
+    }
+    return { faces: faces, refs: refs };
+  };
+
+  CubeApp.prototype.cameraApplyResolvedTarget = function (target, rf) {
+    if (!target || !rf || !rf.colors) return false;
+    var oldColors = (target.colors || []).join('');
+    var newColors = rf.colors.join('');
+    var oldStatus = target.status || (target.ok ? 'ok' : 'fail');
+    if (oldColors === newColors && oldStatus === rf.status && !!target.ok === !!rf.ok) return false;
+    target.colors = rf.colors.slice();
+    target.photoColors = rf.photoColors.slice();
+    target.confidences = rf.confidences.slice();
+    target.uncertain = rf.uncertain.slice();
+    target.lowConfidence = rf.lowConfidence.slice();
+    target.centerOk = !!rf.centerOk;
+    target.status = rf.status;
+    target.ok = !!rf.ok;
+    target.needsConfirm = !!rf.needsConfirm;
+    target.warnings = rf.warnings.slice();
+    target.calibrationResolved = true;
+    target.resolveScore = rf.resolveScore;
+    target.resolveMargin = rf.resolveMargin;
+    target.resolveLegalCount = rf.resolveLegalCount;
+    return true;
+  };
+
+  CubeApp.prototype.cameraApplyCubeResolution = function () {
+    if (!CAMERA || !CAMERA.resolveCubeCandidates) return 0;
+    var src = this.cameraUploadCandidateSources();
+    if (!src) return 0;
+    var res;
+    try {
+      res = CAMERA.resolveCubeCandidates(src.faces);
+    } catch (e) { return 0; }
+    if (!res || !res.ok || !res.faces) return 0;
+    var changed = 0;
+    for (var i = 0; i < CAMERA_FACES.length; i++) {
+      var f = CAMERA_FACES[i];
+      var rf = res.faces[f];
+      if (!rf) continue;
+      var ref = src.refs[f];
+      var target = ref.kind === 'pending' ? ref.item.result : this.camera.faces[f];
+      if (this.cameraApplyResolvedTarget(target, rf)) changed++;
+    }
+    if (changed) this.camera.resolveInfo = { legalCount: res.legalCount, margin: res.margin, changed: changed };
+    return changed;
   };
 
   // Recompute pending uploads and already-adopted upload faces from their raw
@@ -1791,7 +1889,8 @@
       whiteBalance: (res.whiteBalance && res.whiteBalance.length === 3) ? res.whiteBalance.slice() : null,
       whiteBalanceUsed: (res.whiteBalanceUsed && res.whiteBalanceUsed.length === 3) ? res.whiteBalanceUsed.slice() : null,
       calibration: res.calibration || null,
-      gain: res.gain ? res.gain.slice() : null
+      gain: res.gain ? res.gain.slice() : null,
+      candidates: res.candidates || null
     };
     item.faceMismatch = !!(item.face && item.detectedFace && item.detectedFace !== item.face);
     return item;
@@ -1806,6 +1905,7 @@
     item.rotation = ((item.rotation || 0) + 1) % 4;
     item.confirmReplace = false;
     this.analyzeUploadItem(item);
+    this.cameraApplyCubeResolution();
     var zh = CAMERA.COLOR_ZH || {};
     cam.errors = [];
     this.cameraSetStatus('照片' + (item.name ? '「' + item.name + '」' : '') + '已旋转 90°（当前 ' + (item.rotation * 90) + '°）：' +
@@ -1826,6 +1926,7 @@
     item.face = face;
     item.confirmReplace = false;
     this.analyzeUploadItem(item);
+    this.cameraApplyCubeResolution();
     cam.errors = [];
     var zh = CAMERA.COLOR_ZH || {};
     var res = item.result || {};
@@ -1849,6 +1950,7 @@
     var cam = this.camera;
     if (!cam.uploads || !cam.uploads[index]) return false;
     cam.uploads.splice(index, 1);
+    this.cameraApplyCubeResolution();
     cam.errors = [];
     this.cameraSetStatus('已丢弃该照片。' + (cam.uploads.length ? '还有 ' + cam.uploads.length + ' 张待确认。' : '没有待确认的上传照片了。'));
     this.renderCameraUI();
@@ -1946,6 +2048,7 @@
       accepted++;
     }
     cam.uploads = remaining;
+    this.cameraApplyCubeResolution();
     cam.errors = conflicts.slice();
     var noFace = 0;
     for (i = 0; i < remaining.length; i++) if (!remaining[i].face) noFace++;
@@ -2080,6 +2183,7 @@
   CubeApp.prototype.assembleCameraCube = function () {
     if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法校验。'); return false; }
     var cam = this.camera;
+    this.cameraApplyCubeResolution();
     var missing = [];
     var modelFaces = {};
     for (var i = 0; i < CAMERA_FACES.length; i++) {

@@ -9,7 +9,9 @@
 //   * global-wb : U-face white balance only (pre-autoCalibrate baseline)
 //   * legacy    : b4815ad upload calibration (25 R/B gains + RGB residual)
 //   * general   : 3-channel log-gain grid + white-point estimators + Lab/HSV
-//                 residual + local refinement + fit safety gate (current)
+//                 residual + local refinement + fit safety gate, plus
+//                 cube-level candidate resolution across the six photos
+//                 (colour counts x 9 + Cubie legality; Issue #4 follow-up)
 // Metrics are always compared against the ground-truth sticker state; a legal
 // Cubie reconstruction is reported separately and never equated with truth.
 //
@@ -347,6 +349,7 @@ function profileScanOpts(profile, width, height, whiteBalance, face) {
   } else if (profile === 'general') {
     o.autoCalibrate = true;
     o.calibrationProfile = 'general';
+    o.collectCandidates = true;
   }
   return o;
 }
@@ -357,14 +360,14 @@ function emptyStats() {
     faceDetectCorrect: 0, full54: 0, full54Color: 0, silentWrong: 0,
     legalRebuild: 0, legalWrong: 0,
     solveOkOnLegal: 0, truthEndToEnd: 0,
-    autoAllOk: 0,
+    autoAllOk: 0, resolvedRuns: 0, resolvedFaceChanges: 0, resolutionAmbiguous: 0,
     byScenario: {}, byCat: {}
   };
 }
 
 function bucketStats(container, key) {
   if (!container[key]) {
-    container[key] = { runs: 0, faces: 0, cells: 0, cellsCorrect: 0, faceDetectCorrect: 0, full54: 0, full54Color: 0, silentWrong: 0, legalRebuild: 0, legalWrong: 0, solveOkOnLegal: 0, truthEndToEnd: 0 };
+    container[key] = { runs: 0, faces: 0, cells: 0, cellsCorrect: 0, faceDetectCorrect: 0, full54: 0, full54Color: 0, silentWrong: 0, legalRebuild: 0, legalWrong: 0, solveOkOnLegal: 0, truthEndToEnd: 0, resolvedRuns: 0, resolvedFaceChanges: 0, resolutionAmbiguous: 0 };
   }
   return container[key];
 }
@@ -418,41 +421,80 @@ function evalProfileRun(profile, frames, fl, truthString, solverCache, profileAg
   var silentWrong = 0;
   var allStatusOk = true;
   var wrongDetail = [];
+  var autoResults = {};
+  var fixedResults = {};
+
+  // First pass: per-face auto scan (general collects candidate grids).
+  for (i = 0; i < FACE_ORDER.length; i++) {
+    f = FACE_ORDER[i];
+    var fr0 = frames[f];
+    var aRes = CubeCamera.scanFrame(fr0.rgba, fr0.width, fr0.height,
+      profileScanOpts(profile, fr0.width, fr0.height, wb, 'auto'));
+    autoResults[f] = aRes;
+    fixedResults[f] = aRes;
+    if (aRes.face !== f) {
+      fixedResults[f] = CubeCamera.scanFrame(fr0.rgba, fr0.width, fr0.height,
+        profileScanOpts(profile, fr0.width, fr0.height, wb, f));
+    }
+  }
+
+  // Issue #4 residual follow-up: when six photos of the same cube are
+  // available, general profile can resolve ambiguous per-face calibrations
+  // with the global constraints (6 colours x 9 cells + Cubie legality).
+  var resolvedFaces = null;
+  var resolvedInfo = null;
+  var resolutionAmbiguous = false;
+  if (profile === 'general') {
+    var candByFace = {};
+    var haveAll = true;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var aForCand = autoResults[f];
+      if (aForCand && aForCand.face === f && aForCand.candidates && aForCand.candidates.length) {
+        candByFace[f] = aForCand.candidates;
+      } else { haveAll = false; break; }
+    }
+    if (haveAll) {
+      var rr = CubeCamera.resolveCubeCandidates(candByFace);
+      if (rr && rr.ok) {
+        resolvedFaces = rr.faces;
+        resolvedInfo = { legalCount: rr.legalCount, margin: rr.margin, score: rr.score };
+      } else if (rr && rr.reason === 'ambiguous') {
+        resolutionAmbiguous = true;
+      }
+    }
+  }
 
   for (i = 0; i < FACE_ORDER.length; i++) {
     f = FACE_ORDER[i];
-    var fr = frames[f];
-    var autoRes = CubeCamera.scanFrame(fr.rgba, fr.width, fr.height,
-      profileScanOpts(profile, fr.width, fr.height, wb, 'auto'));
-    var fixedRes = autoRes;
-    if (autoRes.face !== f) {
-      fixedRes = CubeCamera.scanFrame(fr.rgba, fr.width, fr.height,
-        profileScanOpts(profile, fr.width, fr.height, wb, f));
-    }
+    var autoRes = autoResults[f];
+    var fixedRes = fixedResults[f];
+    var effective = (resolvedFaces && resolvedFaces[f]) ? resolvedFaces[f] : fixedRes;
     var truth = truthFaces[f];
     var correct = 0;
     for (var k = 0; k < 9; k++) {
-      if (fixedRes.colors[k] === truth[k]) correct++;
+      if (effective.colors[k] === truth[k]) correct++;
       else if (wrongDetail.length < 6) {
-        wrongDetail.push({ face: f, idx: k, got: fixedRes.colors[k], want: truth[k], status: fixedRes.status, res: fixedRes.calibrationResidual });
+        wrongDetail.push({ face: f, idx: k, got: effective.colors[k], want: truth[k], status: effective.status, res: effective.calibrationResidual });
       }
     }
     cellsCorrect += correct;
     if (autoRes.face === f) faceDetectCorrect++;
-    if (autoRes.status !== 'ok') allStatusOk = false;
-    if (autoRes.status === 'ok') {
+    var effAuto = (resolvedFaces && resolvedFaces[f]) ? resolvedFaces[f] : autoRes;
+    if (effAuto.status !== 'ok') allStatusOk = false;
+    if (effAuto.status === 'ok') {
       if (autoRes.face !== f) silentWrong++;
       else {
         var wrongOnAuto = false;
-        for (var k2 = 0; k2 < 9; k2++) if (autoRes.colors[k2] !== truth[k2]) wrongOnAuto = true;
+        for (var k2 = 0; k2 < 9; k2++) if (effAuto.colors[k2] !== truth[k2]) wrongOnAuto = true;
         if (wrongOnAuto) silentWrong++;
       }
     }
-    // Upload pipeline: use the auto-detected face + its scan result; a null
-    // or duplicate face leaves the six-face set incomplete.
+    // Upload pipeline: use the auto-detected face + its (possibly cube-level
+    // resolved) scan result; a null or duplicate face leaves the set incomplete.
     if (autoRes.face && FACE_ORDER.indexOf(autoRes.face) >= 0) {
       if (pipelineFaces[autoRes.face]) duplicateFace = true;
-      else pipelineFaces[autoRes.face] = autoRes.colors.slice();
+      else pipelineFaces[autoRes.face] = effective.colors.slice();
     }
   }
 
@@ -472,12 +514,22 @@ function evalProfileRun(profile, frames, fl, truthString, solverCache, profileAg
     }
   }
 
+  var resolvedChanged = 0;
+  if (resolvedFaces) {
+    for (var rci = 0; rci < FACE_ORDER.length; rci++) {
+      var rcf = FACE_ORDER[rci];
+      if (!resolvedFaces[rcf] || !fixedResults[rcf]) continue;
+      var beforeCmp = fixedResults[rcf].face === rcf ? fixedResults[rcf].colors.join('') : '';
+      if (resolvedFaces[rcf].colors.join('') !== beforeCmp) resolvedChanged++;
+    }
+  }
   var rec = {
     scenario: scenario.name, cat: scenario.cat, cube: null,
     cellsCorrect: cellsCorrect, full54: full54, full54Color: full54Color,
     faceDetectCorrect: faceDetectCorrect, silentWrong: silentWrong,
     legal: legal, legalWrong: legalWrong, solveOk: solveOk,
-    truthEndToEnd: truthEndToEnd, allStatusOk: allStatusOk, wrongDetail: wrongDetail
+    truthEndToEnd: truthEndToEnd, allStatusOk: allStatusOk, wrongDetail: wrongDetail,
+    resolved: !!resolvedFaces, resolvedChanged: resolvedChanged, resolutionAmbiguous: resolutionAmbiguous
   };
   profileAgg.runs++;
   profileAgg.faces += 6;
@@ -492,6 +544,9 @@ function evalProfileRun(profile, frames, fl, truthString, solverCache, profileAg
   profileAgg.solveOkOnLegal += solveOk ? 1 : 0;
   profileAgg.truthEndToEnd += truthEndToEnd ? 1 : 0;
   profileAgg.autoAllOk += allStatusOk ? 1 : 0;
+  profileAgg.resolvedRuns += resolvedFaces ? 1 : 0;
+  profileAgg.resolvedFaceChanges += resolvedChanged;
+  profileAgg.resolutionAmbiguous += resolutionAmbiguous ? 1 : 0;
   addToBucket(profileAgg.byScenario, scenario.name, rec);
   addToBucket(profileAgg.byCat, scenario.cat, rec);
   return rec;
@@ -509,6 +564,9 @@ function summarizeProfile(agg) {
     full54ColorRate: rate(agg.full54Color, agg.runs),
     silentWrongFaces: agg.silentWrong,
     autoAllOkRate: rate(agg.autoAllOk, agg.runs),
+    resolvedRuns: agg.resolvedRuns || 0,
+    resolvedFaceChanges: agg.resolvedFaceChanges || 0,
+    resolutionAmbiguousRuns: agg.resolutionAmbiguous || 0,
     legalRebuildRate: rate(agg.legalRebuild, agg.runs),
     legalWrongRuns: agg.legalWrong,
     solveOkOnLegalRate: rate(agg.solveOkOnLegal, agg.legalRebuild),

@@ -460,6 +460,19 @@
   // an automatic face identity (e.g. a uniform purple/gray non-sticker
   // colour must stay "unreadable" rather than being gain-mapped to a face).
   var CALIB_DETECT_MAX = 0.50;
+  // Cube-level ambiguity resolution (Issue #4 residual follow-up): the upload
+  // pipeline sees six photos of the same cube, so across all 54 stickers each
+  // colour must appear exactly 9 times and the stickers must form a legal
+  // Cubie state.  When a face has several calibrations that explain it almost
+  // equally well, those global constraints can disambiguate them.  A resolved
+  // cube is only applied when the candidate combination is the unique legal
+  // combination, or when it beats the next distinct legal combination by at
+  // least CUBE_RESOLVE_MARGIN.  Per-face confidence/fit gates still decide
+  // whether a resolved face auto-accepts; otherwise it only corrects the
+  // displayed colours into 'review'.
+  var CUBE_RESOLVE_MARGIN = 0.05;
+  var CUBE_CANDIDATE_MAX = 32;
+  var CUBE_RESOLVE_NODE_MAX = 200000;
 
   function normalizeGain3(g) {
     var a = clamp(+g[0] || 1, 0.10, 10);
@@ -770,6 +783,89 @@
     return pick;
   }
 
+  // Whether a candidate's palette fit passes the same per-face / per-cell
+  // safety limits used by applyCalibrationSafety.
+  function candidateFitOk(samples, cls) {
+    var list = normalizeSamples(samples);
+    var fitRes = faceResidual(samples, cls);
+    if (fitRes > CALIB_FIT_MAX) return { ok: false, fitRes: fitRes };
+    for (var i = 0; i < 9; i++) {
+      var col = cls.colors[i];
+      if (!col || !list[i] || !list[i].n) return { ok: false, fitRes: fitRes };
+      if (cellFitCost(list[i], cls.gain, col) > CALIB_CELL_MAX) return { ok: false, fitRes: fitRes };
+    }
+    return { ok: true, fitRes: fitRes };
+  }
+
+  function candidateRecordFromCls(samples, cls, quality, source) {
+    var keyParts = [];
+    for (var k = 0; k < 9; k++) {
+      if (!cls.colors[k]) return null;
+      keyParts.push(cls.colors[k]);
+    }
+    var fitInfo = candidateFitOk(samples, cls);
+    return {
+      key: keyParts.join(''),
+      photoColors: cls.colors.slice(),
+      confidences: cls.confidences.slice(),
+      uncertain: cls.uncertain ? cls.uncertain.slice() : [false, false, false, false, false, false, false, false, false],
+      centerOk: !!cls.centerOk,
+      status: classificationStatus(cls),
+      residual: quality.residual,
+      fitResidual: quality.fitResidual,
+      minConfidence: quality.minConfidence,
+      fitOk: fitInfo.ok,
+      source: source || null,
+      gain: cls.gain ? cls.gain.slice() : [1, 1, 1]
+    };
+  }
+
+  // Distinct fully-classified candidate grids collected from the coarse
+  // lattice / white-balance candidates plus the refined winner and its local
+  // neighbours.  Sorted by the same residual used for candidate ranking.
+  function collectFaceCandidates(samples, evaluated, best, priorCtx) {
+    var map = {};
+    function add(cls, quality, source) {
+      if (!cls) return;
+      var rec = candidateRecordFromCls(samples, cls, quality, source);
+      if (!rec) return;
+      var prev = map[rec.key];
+      if (!prev || rec.residual < prev.residual - 1e-9 ||
+          (Math.abs(rec.residual - prev.residual) <= 1e-9 &&
+           (quality.rank > prev.rank || (quality.rank === prev.rank && rec.minConfidence > prev.minConfidence)))) {
+        rec.rank = quality.rank;
+        map[rec.key] = rec;
+      }
+    }
+    for (var i = 0; i < evaluated.length; i++) {
+      var ev = evaluated[i];
+      if (ev.cls) add(ev.cls, ev.quality, ev.source);
+    }
+    if (best && best.cls) {
+      add(best.cls, best.quality, best.source);
+      var baseLog = logGainNormalized(best.cls.gain);
+      for (var ch = 0; ch < 3; ch++) {
+        for (var si = 0; si < 2; si++) {
+          var tlog = baseLog.slice();
+          tlog[ch] += (si === 0 ? 1 : -1) * 0.11;
+          var tg = gainFromLog(tlog);
+          var tcls = classifyFace(samples, best.face, { whiteBalance: tg });
+          add(tcls, scoreClassification(samples, tcls, 'general', priorCtx), best.source + '+neighbour');
+        }
+      }
+    }
+    var out = [];
+    for (var k in map) if (Object.prototype.hasOwnProperty.call(map, k)) out.push(map[k]);
+    out.sort(function (a, b) {
+      if (a.residual !== b.residual) return a.residual - b.residual;
+      if (a.fitResidual !== b.fitResidual) return a.fitResidual - b.fitResidual;
+      return b.minConfidence - a.minConfidence;
+    });
+    for (var j = 0; j < out.length; j++) delete out[j].rank;
+    if (out.length > CUBE_CANDIDATE_MAX) out = out.slice(0, CUBE_CANDIDATE_MAX);
+    return out;
+  }
+
   function classifyFaceBest(samples, faceName, opts) {
     opts = opts || {};
     var profile = opts.calibrationProfile || 'general';
@@ -781,7 +877,7 @@
       var c = cands[i];
       var cls = classifyFace(samples, faceName, c.gain ? { whiteBalance: c.gain } : {});
       var q = scoreClassification(samples, cls, profile, priorCtx);
-      evaluated.push({ source: c.source, colors: cls.colors.slice(), quality: q });
+      evaluated.push({ source: c.source, colors: cls.colors.slice(), quality: q, cls: opts.collectCandidates ? cls : null });
       if (!best || betterClassification(q, best.quality)) {
         best = {
           face: faceName || null,
@@ -794,6 +890,9 @@
     }
     if (profile !== 'legacy' && opts.refine !== false) {
       best = refineCalibration(samples, faceName, best, profile, priorCtx);
+    }
+    if (opts.collectCandidates && best && best.cls && profile !== 'legacy') {
+      evaluated.push({ source: best.source, colors: best.cls.colors.slice(), quality: best.quality, cls: best.cls });
     }
     // How close is the best calibration to an alternative calibration that
     // would produce a different 9-cell colour grid?  A small margin means the
@@ -819,6 +918,10 @@
       }
     }
     if (profile !== 'legacy') applyCalibrationSafety(samples, best);
+    if (opts.collectCandidates && best && profile !== 'legacy') {
+      best.candidates = collectFaceCandidates(samples, evaluated, best, priorCtx);
+      if (best.cls) best.cls.candidates = best.candidates;
+    }
     return best;
   }
 
@@ -834,6 +937,7 @@
       if (Object.prototype.hasOwnProperty.call(opts, k)) screenOpts[k] = opts[k];
     }
     screenOpts.refine = false;
+    screenOpts.collectCandidates = false;
     screenOpts.calibrationProfile = profile;
     // Face identity screening uses the same candidate set plus the
     // illumination-anchor prior; the winning face is then recalibrated with
@@ -857,6 +961,157 @@
       return null;
     }
     return resolved;
+  }
+
+  // ---------------------------------------------------------------------
+  // Cube-level ambiguity resolution (Issue #4 residual follow-up)
+  // ---------------------------------------------------------------------
+  // candidatesByFace: { U/D/F/B/L/R: [candidate, ...] }.  Each candidate is
+  // the model-order shape produced by scanFrame({collectCandidates:true})
+  // (colors / photoColors / confidences / uncertain / status / residual /
+  // fitOk ...).  Enumerates one candidate per face with colour-count pruning
+  // (each colour at most 9) and checks full Cubie legality with assembleCube.
+  // Returns {ok:true, faces:{...}, faceletString, state, model, legalCount,
+  // margin, score} only when the best legal combination is unique or beats
+  // the next distinct legal combination by >= margin; otherwise ok:false.
+  function resolveCubeCandidates(candidatesByFace, opts) {
+    opts = opts || {};
+    var marginNeed = opts.margin == null ? CUBE_RESOLVE_MARGIN : opts.margin;
+    var nodeMax = opts.nodeMax == null ? CUBE_RESOLVE_NODE_MAX : opts.nodeMax;
+    if (!candidatesByFace) return { ok: false, reason: 'missing', legalCount: 0 };
+    var lists = {};
+    var f, i;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var arr = candidatesByFace[f];
+      if (arr && !Array.isArray(arr) && arr.candidates) arr = arr.candidates;
+      if (!Array.isArray(arr) || !arr.length) return { ok: false, reason: 'missing-face', face: f, legalCount: 0 };
+      var clean = [], seen = {};
+      for (var ai = 0; ai < arr.length; ai++) {
+        var cd = arr[ai];
+        if (!cd || !cd.colors || cd.colors.length !== 9) continue;
+        var okColors = true, keyParts = [];
+        for (var ci = 0; ci < 9; ci++) {
+          if (COLORS.indexOf(cd.colors[ci]) < 0) { okColors = false; break; }
+          keyParts.push(cd.colors[ci]);
+        }
+        if (!okColors) continue;
+        var key = keyParts.join('');
+        if (seen[key]) continue;
+        seen[key] = 1;
+        clean.push(cd);
+      }
+      if (!clean.length) return { ok: false, reason: 'no-candidates', face: f, legalCount: 0 };
+      clean.sort(function (a, b) {
+        var sa = typeof a.residual === 'number' ? a.residual : (typeof a.score === 'number' ? a.score : 0);
+        var sb = typeof b.residual === 'number' ? b.residual : (typeof b.score === 'number' ? b.score : 0);
+        return sa - sb;
+      });
+      lists[f] = clean;
+    }
+    var counts = {};
+    for (i = 0; i < COLORS.length; i++) counts[COLORS[i]] = 0;
+    var chosen = new Array(6);
+    var legal = [];
+    var nodes = 0;
+    function recordSolution(score) {
+      var modelFaces = {};
+      for (var q = 0; q < FACE_ORDER.length; q++) modelFaces[FACE_ORDER[q]] = chosen[q].colors.slice();
+      var out = assembleCube(modelFaces);
+      if (!out.ok) return;
+      var rec = {
+        score: score, faces: modelFaces, chosen: chosen.slice(),
+        faceletString: out.faceletString, state: out.state, model: out.model
+      };
+      for (var j = 0; j < legal.length; j++) {
+        if (legal[j].faceletString === rec.faceletString) {
+          if (score < legal[j].score) legal[j] = rec;
+          legal.sort(function (a, b) { return a.score - b.score; });
+          return;
+        }
+      }
+      legal.push(rec);
+      legal.sort(function (a, b) { return a.score - b.score; });
+      if (legal.length > 3) legal.length = 3;
+    }
+    function dfs(faceIdx, score) {
+      if (nodes > nodeMax) return;
+      nodes++;
+      if (legal.length >= 2 && score > legal[1].score) return;
+      if (faceIdx === 6) {
+        for (var c0 = 0; c0 < COLORS.length; c0++) if (counts[COLORS[c0]] !== 9) return;
+        recordSolution(score);
+        return;
+      }
+      var list = lists[FACE_ORDER[faceIdx]];
+      for (var k = 0; k < list.length; k++) {
+        var cand = list[k];
+        var ok = true, inc = 0;
+        for (var q2 = 0; q2 < 9; q2++) {
+          var col = cand.colors[q2];
+          if (counts[col] >= 9) { ok = false; break; }
+          counts[col]++; inc++;
+        }
+        if (ok) {
+          chosen[faceIdx] = cand;
+          var cScore = typeof cand.residual === 'number' ? cand.residual : (typeof cand.score === 'number' ? cand.score : 0);
+          dfs(faceIdx + 1, score + cScore);
+        }
+        for (var q3 = 0; q3 < inc; q3++) counts[cand.colors[q3]]--;
+      }
+    }
+    dfs(0, 0);
+    if (!legal.length) return { ok: false, reason: 'no-legal', legalCount: 0, nodes: nodes };
+    var best = legal[0];
+    var margin = legal.length > 1 ? legal[1].score - best.score : Infinity;
+    if (legal.length > 1 && margin < marginNeed) {
+      return { ok: false, reason: 'ambiguous', legalCount: legal.length, margin: margin, score: best.score, nodes: nodes };
+    }
+    var facesOut = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var cand2 = best.chosen[i];
+      var fitOk = cand2.fitOk !== false;
+      var centerOk = cand2.centerOk !== false;
+      var st = (!centerOk) ? 'fail' : ((cand2.status === 'ok' && fitOk) ? 'ok' : 'review');
+      var confs = cand2.confidences ? cand2.confidences.slice() : [1, 1, 1, 1, 1, 1, 1, 1, 1];
+      var unc = cand2.uncertain ? cand2.uncertain.slice() : [false, false, false, false, false, false, false, false, false];
+      if (st !== 'ok' && !fitOk) for (var ui = 0; ui < 9; ui++) unc[ui] = true;
+      if (st === 'ok') unc = [false, false, false, false, false, false, false, false, false];
+      var low = [];
+      for (var li = 0; li < 9; li++) if (unc[li] || confs[li] < CONF_MIN) low.push(li);
+      if (st === 'review' && !low.length) {
+        for (var ll = 0; ll < 9; ll++) { unc[ll] = true; low.push(ll); }
+      }
+      var warn = ['整魔方颜色约束已从候选校准中确定本面颜色（6 色各 9 格 + Cubie 合法性；' +
+        (legal.length === 1 ? '唯一合法组合' : '最优合法组合，与次优分差 ' + Math.round(margin * 1000) / 1000) + '）'];
+      if (!fitOk) warn.push('候选校准拟合度不足（' + Math.round((cand2.fitResidual || 0) * 1000) / 1000 + '），本面仍需逐格确认');
+      facesOut[f] = {
+        colors: cand2.colors.slice(),
+        photoColors: cand2.photoColors ? cand2.photoColors.slice() : cand2.colors.slice(),
+        confidences: confs,
+        uncertain: unc,
+        centerOk: centerOk,
+        centerFixed: !!cand2.centerFixed,
+        blurred: false,
+        status: st,
+        ok: st === 'ok',
+        needsConfirm: st === 'review',
+        lowConfidence: low,
+        warnings: warn,
+        calibrationResolved: true,
+        resolveScore: cand2.residual,
+        resolveMargin: margin,
+        resolveLegalCount: legal.length,
+        source: cand2.source || null,
+        gain: cand2.gain ? cand2.gain.slice() : null,
+        fitResidual: cand2.fitResidual
+      };
+    }
+    return {
+      ok: true, legalCount: legal.length, margin: margin, score: best.score,
+      faces: facesOut, faceletString: best.faceletString, state: best.state, model: best.model, nodes: nodes
+    };
   }
 
   // ---------------------------------------------------------------------
@@ -1400,6 +1655,39 @@
         '，与当前要采集的 ' + wantFace + ' 面（' + COLOR_ZH[wantFace] + '）不符，请确认展示的面或手动改色');
     }
     var map = faceName ? photoToModelIndex(faceName, opts.upFace) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    var mappedCandidates = null;
+    if (opts.collectCandidates && cls && cls.candidates && cls.candidates.length) {
+      mappedCandidates = [];
+      for (var mci = 0; mci < cls.candidates.length; mci++) {
+        var mcd = cls.candidates[mci];
+        var mcCol = new Array(9), mcConf = new Array(9), mcUnc = new Array(9);
+        var mcOk = true;
+        for (var mck = 0; mck < 9; mck++) {
+          var mci2 = map[mck];
+          mcCol[mci2] = mcd.photoColors[mck];
+          mcConf[mci2] = mcd.confidences[mck];
+          mcUnc[mci2] = mcd.uncertain[mck];
+          if (!mcCol[mci2]) mcOk = false;
+        }
+        if (!mcOk) continue;
+        mappedCandidates.push({
+          colors: mcCol,
+          photoColors: mcd.photoColors.slice(),
+          confidences: mcConf,
+          uncertain: mcUnc,
+          centerOk: !!mcd.centerOk,
+          centerFixed: !!knownCenter,
+          status: mcd.status,
+          residual: mcd.residual,
+          fitResidual: mcd.fitResidual,
+          minConfidence: mcd.minConfidence,
+          fitOk: !!mcd.fitOk,
+          source: mcd.source,
+          gain: mcd.gain ? mcd.gain.slice() : [1, 1, 1]
+        });
+      }
+      if (!mappedCandidates.length) mappedCandidates = null;
+    }
     var colors = new Array(9), confidences = new Array(9), modelSamples = new Array(9), uncertain = new Array(9);
     for (var k = 0; k < 9; k++) {
       var idx = map[k];
@@ -1482,6 +1770,7 @@
       centerColor: cls.centerColor,
       centerOk: cls.centerOk,
       centerFixed: !!knownCenter,
+      candidates: mappedCandidates,
       visualCenter: visualCenter,
       visualCenterConfidence: Math.round(visualCenterConfidence * 100) / 100,
       visualCenterUncertain: visualCenterUncertain,
@@ -1871,6 +2160,8 @@
     cellFitCost: cellFitCost,
     classifyFaceBest: classifyFaceBest,
     detectFaceBest: detectFaceBest,
+    resolveCubeCandidates: resolveCubeCandidates,
+    CUBE_RESOLVE_MARGIN: CUBE_RESOLVE_MARGIN,
     CALIB_GRID: CALIB_GRID,
     CALIB_GRID_LEGACY: CALIB_GRID_LEGACY,
     faceletRC: faceletRC,

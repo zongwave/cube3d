@@ -6,8 +6,9 @@
 //   * six photos per cube (any of PNG / BMP / PPM / raw RGBA JSON),
 //   * an manually labelled ground-truth 54-facelet string per cube,
 //   * the same upload scan pipeline as the web app (auto face identity,
-//     per-photo autoCalibrate + global U white balance, three-state gate,
-//     strict CubeCamera.assembleCube legality gate, CFOP solve check),
+//     per-photo autoCalibrate + global U white balance, cube-level candidate
+//     resolution across the six photos, three-state gate, strict
+//     CubeCamera.assembleCube legality gate, CFOP solve check),
 //   * the same metric definitions as camera_blind_bench: per-cell accuracy,
 //     54-cell colour/pipeline rate, face identity, legal rebuild, legal-but-
 //     wrong, solve-on-legal and truth end-to-end.
@@ -377,6 +378,7 @@ function scanOpts(width, height, face, whiteBalance, profile) {
     calibrationProfile: profile || 'general'
   };
   if (face && face !== 'auto') o.upFace = CubeCamera.GUIDE_UP[face];
+  if ((profile || 'general') === 'general') o.collectCandidates = true;
   return o;
 }
 
@@ -404,54 +406,86 @@ function evaluateCube(cube, options, solverCache) {
   var cellsCorrect = 0, faceDetectCorrect = 0, silentWrong = 0;
   var statusCounts = { ok: 0, review: 0, fail: 0 };
   var allAutoOk = true;
+  var autoResults = {}, fixedResults = {};
   for (fi = 0; fi < FACE_ORDER.length; fi++) {
     f = FACE_ORDER[fi];
-    var fr = frames[f];
-    var autoRes = CubeCamera.scanFrame(fr.rgba, fr.width, fr.height, scanOpts(fr.width, fr.height, 'auto', wb, profile));
-    var fixedRes = autoRes;
-    if (autoRes.face !== f) {
-      fixedRes = CubeCamera.scanFrame(fr.rgba, fr.width, fr.height, scanOpts(fr.width, fr.height, f, wb, profile));
+    var fr0 = frames[f];
+    var aRes = CubeCamera.scanFrame(fr0.rgba, fr0.width, fr0.height, scanOpts(fr0.width, fr0.height, 'auto', wb, profile));
+    autoResults[f] = aRes;
+    fixedResults[f] = aRes;
+    if (aRes.face !== f) {
+      fixedResults[f] = CubeCamera.scanFrame(fr0.rgba, fr0.width, fr0.height, scanOpts(fr0.width, fr0.height, f, wb, profile));
     }
+  }
+  // Cube-level candidate resolution (same as the web upload flow / blind
+  // benchmark general profile): six photos of one cube -> colour counts +
+  // Cubie legality can disambiguate nearly-tied per-face calibrations.
+  var resolvedFaces = null;
+  var resolutionAmbiguous = false;
+  if ((profile || 'general') === 'general') {
+    var candByFace = {}, haveAll = true;
+    for (fi = 0; fi < FACE_ORDER.length; fi++) {
+      f = FACE_ORDER[fi];
+      var aForCand = autoResults[f];
+      if (aForCand && aForCand.face === f && aForCand.candidates && aForCand.candidates.length) candByFace[f] = aForCand.candidates;
+      else { haveAll = false; break; }
+    }
+    if (haveAll) {
+      var rr = CubeCamera.resolveCubeCandidates(candByFace);
+      if (rr && rr.ok) resolvedFaces = rr.faces;
+      else if (rr && rr.reason === 'ambiguous') resolutionAmbiguous = true;
+    }
+  }
+  var resolvedFaceCount = 0;
+  for (fi = 0; fi < FACE_ORDER.length; fi++) {
+    f = FACE_ORDER[fi];
+    var autoRes = autoResults[f];
+    var fixedRes = fixedResults[f];
+    var isResolved = !!(resolvedFaces && resolvedFaces[f]);
+    if (isResolved) resolvedFaceCount++;
+    var effective = isResolved ? resolvedFaces[f] : fixedRes;
+    var autoEff = isResolved ? resolvedFaces[f] : autoRes;
     var truth = cube.truthFaces[f];
     var wrong = 0;
     for (k = 0; k < 9; k++) {
-      if (fixedRes.colors[k] === truth[k]) cellsCorrect++;
+      if (effective.colors[k] === truth[k]) cellsCorrect++;
       else {
         wrong++;
         if (wrongDetail.length < 24) {
-          wrongDetail.push({ face: f, cell: k, got: fixedRes.colors[k], want: truth[k], autoFace: autoRes.face, status: autoRes.status });
+          wrongDetail.push({ face: f, cell: k, got: effective.colors[k], want: truth[k], autoFace: autoRes.face, status: autoEff.status });
         }
       }
     }
     if (autoRes.face === f) faceDetectCorrect++;
-    statusCounts[autoRes.status] = (statusCounts[autoRes.status] || 0) + 1;
-    if (autoRes.status !== 'ok') allAutoOk = false;
+    statusCounts[autoEff.status] = (statusCounts[autoEff.status] || 0) + 1;
+    if (autoEff.status !== 'ok') allAutoOk = false;
     var autoWrong = 0;
     if (autoRes.face === f) {
-      for (k = 0; k < 9; k++) if (autoRes.colors[k] !== truth[k]) autoWrong++;
+      for (k = 0; k < 9; k++) if (autoEff.colors[k] !== truth[k]) autoWrong++;
     }
-    if (autoRes.status === 'ok' && (autoRes.face !== f || autoWrong > 0)) silentWrong++;
+    if (autoEff.status === 'ok' && (autoRes.face !== f || autoWrong > 0)) silentWrong++;
     if (autoRes.face && FACE_ORDER.indexOf(autoRes.face) >= 0) {
       if (pipelineFaces[autoRes.face]) duplicateFace = true;
-      else pipelineFaces[autoRes.face] = autoRes.colors.slice();
+      else pipelineFaces[autoRes.face] = effective.colors.slice();
     }
     faceRecords.push({
       face: f,
       autoFace: autoRes.face,
-      autoStatus: autoRes.status,
-      autoOk: autoRes.ok,
+      autoStatus: autoEff.status,
+      autoOk: autoEff.ok,
       autoWrongCells: autoWrong,
       autoFaceCorrect: autoRes.face === f,
+      cubeResolved: isResolved,
       colorWrongCells: wrong,
       detected: autoRes.detected,
       calibration: autoRes.calibration,
       calibrationAmbiguous: !!autoRes.calibrationAmbiguous,
-      minConfidence: autoRes.minConfidence,
+      minConfidence: autoEff.minConfidence != null ? autoEff.minConfidence : autoRes.minConfidence,
       centerColor: autoRes.centerColor,
-      colors: fixedRes.colors.slice(),
-      autoColors: autoRes.colors.slice(),
+      colors: effective.colors.slice(),
+      autoColors: autoEff.colors.slice(),
       truth: truth.slice(),
-      warnings: autoRes.warnings.slice(0, 3)
+      warnings: autoEff.warnings.slice(0, 3)
     });
   }
 
@@ -489,6 +523,8 @@ function evaluateCube(cube, options, solverCache) {
     truthEndToEnd: truthEndToEnd,
     duplicateFace: duplicateFace,
     complete: complete,
+    cubeResolvedFaces: resolvedFaceCount,
+    cubeResolutionAmbiguous: resolutionAmbiguous,
     wrongDetail: wrongDetail
   };
 }
@@ -509,7 +545,8 @@ function evaluateDataset(manifestPath, options) {
     runs: 0, faces: 0, cells: 0, cellsCorrect: 0, faceDetectCorrect: 0,
     full54: 0, full54Color: 0, silentWrong: 0, allAutoOk: 0,
     legalRebuild: 0, legalWrong: 0, solveOkOnLegal: 0, truthEndToEnd: 0,
-    ok: 0, review: 0, fail: 0
+    ok: 0, review: 0, fail: 0,
+    resolvedRuns: 0, resolvedFaces: 0, resolutionAmbiguousRuns: 0
   };
   try {
     for (var ci = 0; ci < cubes.length; ci++) {
@@ -529,6 +566,9 @@ function evaluateDataset(manifestPath, options) {
       agg.full54 += rec.full54 ? 1 : 0;
       agg.full54Color += rec.full54Color ? 1 : 0;
       agg.silentWrong += rec.silentWrong;
+      if (rec.cubeResolvedFaces > 0) agg.resolvedRuns++;
+      agg.resolvedFaces += rec.cubeResolvedFaces || 0;
+      if (rec.cubeResolutionAmbiguous) agg.resolutionAmbiguousRuns++;
       agg.allAutoOk += rec.allAutoOk ? 1 : 0;
       agg.legalRebuild += rec.legal ? 1 : 0;
       agg.legalWrong += rec.legalWrong ? 1 : 0;
@@ -562,6 +602,9 @@ function evaluateDataset(manifestPath, options) {
     full54Rate: rate(agg.full54, agg.runs),
     silentWrongFaces: agg.silentWrong,
     autoAllOkRate: rate(agg.allAutoOk, agg.runs),
+    resolvedRuns: agg.resolvedRuns || 0,
+    resolvedFaces: agg.resolvedFaces || 0,
+    resolutionAmbiguousRuns: agg.resolutionAmbiguousRuns || 0,
     legalRebuildRate: rate(agg.legalRebuild, agg.runs),
     legalWrongRuns: agg.legalWrong,
     solveOkOnLegalRate: rate(agg.solveOkOnLegal, agg.legalRebuild),
