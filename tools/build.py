@@ -290,6 +290,36 @@ CSS += r"""
 .cam-warn { color: #ffd27a; }
 .cam-err { color: var(--danger); }
 .camera-help { font-size: 10.5px; color: var(--muted); line-height: 1.65; margin: 10px 0 0; }
+/* 上传照片待确认列表（面身份 / 旋转预览） */
+.cam-uploads { margin-top: 12px; border-top: 1px solid rgba(120,160,210,0.16); padding-top: 10px; }
+.cam-uploads-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.cam-uploads-head strong { font-size: 12px; color: #d7e5fb; letter-spacing: .04em; }
+.cam-upload-list { display: flex; flex-direction: column; gap: 8px; }
+.upload-item {
+  display: flex; gap: 10px; align-items: flex-start;
+  background: rgba(5,10,18,0.5); border: 1px solid rgba(120,160,210,0.16);
+  border-radius: 12px; padding: 8px 10px;
+}
+.upload-item.status-ok { border-color: rgba(66,211,146,0.45); }
+.upload-item.status-review { border-color: rgba(255,217,74,0.55); }
+.upload-item.status-fail { border-color: rgba(255,107,107,0.5); }
+.upload-thumb-wrap {
+  width: 84px; height: 84px; flex: 0 0 84px; border-radius: 9px; overflow: hidden;
+  background: #05090f; display: flex; align-items: center; justify-content: center;
+}
+.upload-thumb { max-width: 100%; max-height: 100%; transition: transform .15s ease; }
+.upload-info { flex: 1; min-width: 0; }
+.upload-title { font-size: 11px; color: #d7e5fb; line-height: 1.5; word-break: break-word; }
+.upload-title b { color: var(--accent); }
+.upload-face-row { display: flex; gap: 4px; flex-wrap: wrap; margin: 5px 0; }
+.upload-face-row .cam-chip { padding: 2px 6px; font-size: 10px; }
+.upload-grid { display: grid; grid-template-columns: repeat(3, 18px); gap: 2px; margin: 4px 0; }
+.mini-cell { width: 18px; height: 18px; border-radius: 3px; border: 1px solid rgba(0,0,0,0.35); display: block; }
+.mini-cell.low, .mini-cell.miss { border: 2px dashed var(--danger); }
+.upload-actions { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 4px; }
+.upload-actions .btn { padding: 4px 8px; font-size: 10.5px; border-radius: 8px; }
+.upload-warn { font-size: 10px; color: #ffd27a; margin-top: 4px; line-height: 1.5; }
+.upload-warn.err { color: var(--danger); }
 @media (max-width: 780px) {
   .camera-faces { gap: 4px; }
   .cam-chip { padding: 3px 7px; font-size: 10px; }
@@ -450,7 +480,14 @@ HTML = r"""<!DOCTYPE html>
       <div id="cameraWarnings" class="cam-warn hidden"></div>
       <div id="cameraErrors" class="cam-err hidden"></div>
       <div id="cameraGrid" class="cam-grid"></div>
-      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传 6 张照片按同样顺序（U, D, F, B, L, R）；少于 6 张时依次填入未采集的面。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
+      <div id="cameraUploads" class="cam-uploads hidden">
+        <div class="cam-uploads-head">
+          <strong>待确认的上传照片（面身份 / 旋转 / 预览）</strong>
+          <button id="btnCameraAcceptAll" class="btn mini" type="button">全部采用</button>
+        </div>
+        <div id="cameraUploadList" class="cam-upload-list"></div>
+      </div>
+      <p class="camera-help">按 <b>U 白 → D 黄 → F 绿 → B 蓝 → L 橙 → R 红</b> 依次展示魔方（WCA 白上绿前朝向）：U/D 面让绿色朝上，F/B/L/R 面让白色朝上。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传照片不再依赖选图顺序：每张照片会按<b>中心块颜色自动识别面身份</b>并进入「待确认的上传照片」列表，显示照片预览（旋转会同步旋转缩略图）、识别出的面与 3×3 预览；可点「旋转 90°」校正拍摄方向、点 U/D/F/B/L/R 改选面身份（中心块与所选面不一致会标出警告），核对后点「采用此照片」或「全部采用」写入对应面（采用后同样走三态判定 / 确认本面无误 / 合法性校验流程）。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
     </div>
   </div>
 </div>

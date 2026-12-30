@@ -774,3 +774,55 @@ test('camera: scanFrame three-state confidence gate (low-confidence cell never a
     assert.deepEqual(res.lowConfidence, [0]);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 7) Upload orientation correction helper: rotateRgba()
+// ---------------------------------------------------------------------------
+test('camera: rotateRgba rotates frames clockwise and restores after 4 turns', () => {
+  const { rotateRgba, syntheticFrame, scanFrame, modelToPhotoGrid, photoToModelGrid, rotateGrid, GUIDE_UP, defaultGuideRect } = CubeCamera;
+  // 2x2 pixel mapping: clockwise (x, y) -> (h-1-y, x)
+  const rgba = new Uint8ClampedArray(2 * 2 * 4);
+  [10, 20, 30, 40].forEach((v, i) => {
+    rgba[i * 4] = v; rgba[i * 4 + 1] = v + 1; rgba[i * 4 + 2] = v + 2; rgba[i * 4 + 3] = 200 + v;
+  }); // (0,0)=10 (1,0)=20 (0,1)=30 (1,1)=40
+  const val = (buf, w, x, y) => buf[(y * w + x) * 4];
+  const r1 = rotateRgba(rgba, 2, 2, 1);
+  assert.equal(r1.width, 2); assert.equal(r1.height, 2);
+  assert.deepEqual([val(r1.rgba, 2, 0, 0), val(r1.rgba, 2, 1, 0), val(r1.rgba, 2, 0, 1), val(r1.rgba, 2, 1, 1)],
+    [30, 10, 40, 20], 'clockwise 2x2 rotation');
+  assert.equal(r1.rgba[3], 230, 'alpha preserved with the pixel');
+  // non-square frames swap dimensions
+  const r2 = rotateRgba(new Uint8ClampedArray(2 * 3 * 4), 2, 3, 1);
+  assert.equal(r2.width, 3); assert.equal(r2.height, 2);
+  const r3 = rotateRgba(new Uint8ClampedArray(2 * 3 * 4), 2, 3, 3);
+  assert.equal(r3.width, 3); assert.equal(r3.height, 2);
+  // 4 turns = identity; 0 turns returns the input buffer unchanged
+  assert.deepEqual(Array.from(rotateRgba(rgba, 2, 2, 4).rgba), Array.from(rgba));
+  assert.equal(rotateRgba(rgba, 2, 2, 0).rgba, rgba);
+
+  // integration: a photo taken rotated 90° is scanned back to the truth after
+  // rotating the frame; the sampled photo grid rotates clockwise with it.
+  const { cube } = scrambleCube(9002, 3);
+  const fl = flatFacelets(cube);
+  for (const face of ['U', 'F']) {
+    const photo = modelToPhotoGrid(face, fl[face], GUIDE_UP[face]);
+    const fr = syntheticFrame(photo, { seed: 21, noise: 3 });
+    const base = scanFrame(fr.rgba, fr.width, fr.height, { face, rect: fr.rect });
+    assert.equal(base.status, 'ok');
+    const rot = rotateRgba(fr.rgba, fr.width, fr.height, 1);
+    assert.equal(rot.width, fr.height); assert.equal(rot.height, fr.width);
+    const rres = scanFrame(rot.rgba, rot.width, rot.height, { face, rect: defaultGuideRect(rot.width, rot.height) });
+    assert.deepEqual(rres.photoColors, rotateGrid(photo, 1), 'sampled grid rotates clockwise with the frame');
+    assert.notDeepEqual(rres.photoColors, photo, 'rotated photo no longer matches the guided orientation');
+    // the centre stays in the centre, so auto detection still identifies the face
+    const auto = scanFrame(rot.rgba, rot.width, rot.height, { face: 'auto', fallbackRect: defaultGuideRect(rot.width, rot.height) });
+    assert.equal(auto.face, face, 'face identified from centre on rotated frame');
+    // rotating 3 more quarter turns restores the guided orientation
+    const back = rotateRgba(rot.rgba, rot.width, rot.height, 3);
+    assert.equal(back.width, fr.width); assert.equal(back.height, fr.height);
+    const bres = scanFrame(back.rgba, back.width, back.height, { face, rect: defaultGuideRect(back.width, back.height) });
+    assert.equal(bres.status, 'ok');
+    assert.deepEqual(bres.photoColors, photo);
+    assert.deepEqual(photoToModelGrid(face, bres.photoColors, GUIDE_UP[face]).flat(), fl[face]);
+  }
+});

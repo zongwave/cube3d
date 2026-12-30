@@ -35,10 +35,12 @@ function makeApp() {
   const app = Object.create(CubeApp.prototype);
   app.el = {};
   for (const id of ['cameraModal', 'cameraStatus', 'cameraGuide', 'cameraFaces', 'cameraGrid',
-    'cameraWarnings', 'cameraErrors', 'btnCameraShot', 'cameraVideo', 'cameraGuideBox', 'toast']) {
+    'cameraWarnings', 'cameraErrors', 'btnCameraShot', 'cameraVideo', 'cameraGuideBox', 'toast',
+    'cameraUploads', 'cameraUploadList', 'btnCameraAcceptAll']) {
     app.el[id] = mockEl();
   }
   app.el.cameraModal.classList.add('hidden');
+  app.el.cameraUploads.classList.add('hidden');
   app.cube = new CubeModel();
   app.animation = null;
   app.queue = [];
@@ -61,6 +63,7 @@ function makeApp() {
   app.camera = {
     open: false, stream: null, facing: 'environment', activeFace: 'U',
     faces: { U: null, D: null, F: null, B: null, L: null, R: null },
+    uploads: [], _uploadSeq: 0,
     whiteBalance: null, status: '', errors: [], source: null
   };
   app.toast = function (m) { app.lastToast = m; };
@@ -478,4 +481,212 @@ test('camera UI: low-confidence faces stop for confirmation and block assembly u
     assert.equal(app.confirmCameraFace(), false, 'incomplete grid cannot be confirmed');
     assert.equal(app.camera.faces.D.ok, false);
   }
+});
+
+test('camera UI: uploaded photos detect face identity, preview rotation and need confirmation before assignment (P2)', () => {
+  const rng = RandomState.mulberry32(20261231);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  const flat = (face) => fl[face][0].concat(fl[face][1], fl[face][2]);
+  const photoFor = (face) => {
+    const photo = CubeCamera.modelToPhotoGrid(face, fl[face], CubeCamera.GUIDE_UP[face]);
+    const fr = CubeCamera.syntheticFrame(photo, { seed: 11, noise: 3 });
+    return { photo, fr };
+  };
+
+  // 1) add an R photo: centre colour detects the face; nothing is assigned yet
+  {
+    const app = makeApp();
+    app.openCamera();
+    const { photo, fr } = photoFor('R');
+    const item = app.addUploadItem('r.png', 'data:image/png;base64,AAAA', fr.rgba, fr.width, fr.height);
+    assert.equal(item.detectedFace, 'R', 'face detected from centre colour');
+    assert.equal(item.face, 'R', 'suggested face');
+    assert.equal(item.rotation, 0);
+    assert.equal(item.faceMismatch, false);
+    assert.equal(item.result.status, 'ok', item.result.warnings.join('|'));
+    assert.deepEqual(item.result.photoColors, photo);
+    assert.deepEqual(item.result.colors, flat('R'), 'model-order grid for R');
+    assert.equal(app.camera.faces.R, null, 'not assigned until adopted');
+    assert.equal(app.camera.uploads.length, 1);
+    assert.equal(app.el.cameraUploads.classList.contains('hidden'), false, 'upload tray visible');
+    const html = app.el.cameraUploadList.innerHTML;
+    assert.ok(html.includes('r.png'), 'file name shown');
+    assert.ok(html.includes('data-upload-face="R"'), 'face selector rendered');
+    assert.ok(html.includes('旋转 90°') && html.includes('采用此照片') && html.includes('丢弃'), 'actions rendered');
+    assert.ok(html.includes('rotate(0deg)'), 'thumbnail rotation state');
+    assert.ok(/status-ok/.test(html), 'status class');
+    assert.ok(html.includes('data:image/png;base64,AAAA'), 'preview image');
+    // rotate 90°: the sampled grid rotates clockwise, thumbnail rotates
+    assert.equal(app.rotateUploadItem(0), 1);
+    assert.deepEqual(item.result.photoColors, CubeCamera.rotateGrid(photo, 1), 'preview grid follows rotation');
+    assert.notDeepEqual(item.result.photoColors, photo);
+    assert.ok(app.el.cameraUploadList.innerHTML.includes('rotate(90deg)'));
+    assert.ok(/90°/.test(app.camera.status), app.camera.status);
+    // three more turns restore the guided orientation
+    app.rotateUploadItem(0); app.rotateUploadItem(0); app.rotateUploadItem(0);
+    assert.equal(item.rotation, 0);
+    assert.deepEqual(item.result.photoColors, photo);
+    assert.equal(item.result.status, 'ok');
+    // adopt: writes the face slot through the usual three-state entry
+    assert.equal(app.acceptUploadItem(0), true);
+    assert.equal(app.camera.uploads.length, 0);
+    assert.equal(app.el.cameraUploads.classList.contains('hidden'), true, 'tray hides when empty');
+    const e = app.camera.faces.R;
+    assert.ok(e && e.ok === true && e.status === 'ok');
+    assert.equal(e.source, 'upload');
+    assert.deepEqual(e.colors, flat('R'));
+    assert.equal(app.camera.activeFace, 'U', 'auto-advances to the next uncollected face');
+  }
+
+  // 2) a photo that was taken rotated is sampled wrong until rotated back
+  {
+    const app = makeApp();
+    app.openCamera();
+    const { photo, fr } = photoFor('F');
+    const rot = CubeCamera.rotateRgba(fr.rgba, fr.width, fr.height, 1);
+    const item = app.addUploadItem('f-rot.png', null, rot.rgba, rot.width, rot.height);
+    assert.equal(item.detectedFace, 'F', 'face still detected on the rotated photo');
+    assert.notDeepEqual(item.result.photoColors, photo, 'rotated photo does not match the guided orientation yet');
+    app.rotateUploadItem(0); app.rotateUploadItem(0); app.rotateUploadItem(0); // 1 -> 0
+    assert.deepEqual(item.result.photoColors, photo, 'after rotating back the grid matches truth');
+    assert.equal(app.acceptUploadItem(0), true);
+    assert.deepEqual(app.camera.faces.F.colors, flat('F'));
+  }
+
+  // 3) face re-assignment: a mismatching centre is flagged and fails the scan
+  {
+    const app = makeApp();
+    app.openCamera();
+    const { fr } = photoFor('R');
+    const item = app.addUploadItem('r.png', null, fr.rgba, fr.width, fr.height);
+    assert.equal(app.setUploadFace(0, 'F'), true);
+    assert.equal(item.face, 'F');
+    assert.equal(item.detectedFace, 'R');
+    assert.equal(item.faceMismatch, true, 'mismatch flagged');
+    assert.equal(item.result.status, 'fail');
+    assert.equal(item.result.centerOk, false);
+    assert.ok(item.result.warnings.some((w) => /中心块/.test(w)), item.result.warnings.join('|'));
+    assert.ok(/不一致/.test(app.camera.status), app.camera.status);
+    assert.ok(/status-fail/.test(app.el.cameraUploadList.innerHTML));
+    assert.ok(/不一致/.test(app.el.cameraUploadList.innerHTML));
+    app.setUploadFace(0, 'R');
+    assert.equal(item.faceMismatch, false);
+    assert.equal(item.result.status, 'ok');
+  }
+
+  // 4) unreadable centre: no suggestion; adopt is blocked until a face is chosen
+  {
+    const app = makeApp();
+    app.openCamera();
+    const purple = [150, 0, 150]; // not a sticker colour -> centre cannot be classified
+    const fr = CubeCamera.syntheticFrame([purple, purple, purple, purple, purple, purple, purple, purple, purple], { light0: 1, light1: 1 });
+    const item = app.addUploadItem('dark.png', null, fr.rgba, fr.width, fr.height);
+    assert.equal(item.detectedFace, null, 'no centre colour -> no detected face');
+    assert.equal(item.face, null);
+    assert.equal(app.el.cameraUploadList.innerHTML.includes('请选择面'), true, 'UI asks the user to pick a face');
+    assert.equal(app.acceptUploadItem(0), false, 'cannot adopt without a face');
+    assert.ok(app.camera.errors.some((x) => /无法识别中心块/.test(x) && /指定面身份/.test(x)), app.camera.errors.join('|'));
+    assert.equal(app.camera.uploads.length, 1, 'item stays pending');
+    // choose a face -> the grid becomes available but the centre still fails
+    app.setUploadFace(0, 'R');
+    assert.equal(item.face, 'R');
+    assert.equal(item.result.centerOk, false);
+    assert.equal(item.result.status, 'fail');
+    // adopting is allowed (the user can fix the centre cell in the main grid)
+    assert.equal(app.acceptUploadItem(0), true);
+    assert.equal(app.camera.faces.R.ok, false);
+    assert.equal(app.camera.faces.R.status, 'fail');
+    assert.equal(app.camera.activeFace, 'R', 'stays on the face that needs fixing');
+  }
+
+  // 5) bulk adopt (all detected faces) + drop
+  {
+    const app = makeApp();
+    app.openCamera();
+    const u = photoFor('U'), d = photoFor('D');
+    app.addUploadItem('u.png', null, u.fr.rgba, u.fr.width, u.fr.height);
+    app.addUploadItem('d.png', null, d.fr.rgba, d.fr.width, d.fr.height);
+    assert.equal(app.camera.faces.U, null);
+    assert.equal(app.camera.faces.D, null);
+    assert.equal(app.acceptAllUploads(), 2);
+    assert.equal(app.camera.uploads.length, 0);
+    assert.deepEqual(app.camera.faces.U.colors, flat('U'));
+    assert.deepEqual(app.camera.faces.D.colors, flat('D'));
+    assert.equal(app.camera.faces.U.source, 'upload');
+    assert.equal(app.camera.faces.D.source, 'upload');
+    // drop
+    app.addUploadItem('tmp.png', null, u.fr.rgba, u.fr.width, u.fr.height);
+    assert.equal(app.camera.uploads.length, 1);
+    assert.equal(app.dropUploadItem(0), true);
+    assert.equal(app.camera.uploads.length, 0);
+    assert.equal(app.el.cameraUploads.classList.contains('hidden'), true);
+    assert.equal(app.acceptAllUploads(), 0, 'nothing pending');
+  }
+
+  // 6) adopt-all keeps photos whose centre could not be identified
+  {
+    const app = makeApp();
+    app.openCamera();
+    const purple = [150, 0, 150];
+    const bad = CubeCamera.syntheticFrame([purple, purple, purple, purple, purple, purple, purple, purple, purple], { light0: 1, light1: 1 });
+    const r = photoFor('R');
+    app.addUploadItem('bad.png', null, bad.rgba, bad.width, bad.height);
+    app.addUploadItem('r.png', null, r.fr.rgba, r.fr.width, r.fr.height);
+    assert.equal(app.acceptAllUploads(), 1, 'only the photo with a detected face is adopted');
+    assert.equal(app.camera.uploads.length, 1, 'unidentified photo stays pending');
+    assert.ok(app.camera.uploads[0].name === 'bad.png');
+    assert.ok(/仍有 1 张/.test(app.camera.status), app.camera.status);
+    assert.equal(app.camera.faces.R.ok, true);
+  }
+
+  // 7) reset clears pending uploads too
+  {
+    const app = makeApp();
+    app.openCamera();
+    const u = photoFor('U');
+    app.addUploadItem('u.png', null, u.fr.rgba, u.fr.width, u.fr.height);
+    assert.equal(app.camera.uploads.length, 1);
+    app.resetCameraFaces();
+    assert.equal(app.camera.uploads.length, 0);
+    assert.equal(app.el.cameraUploads.classList.contains('hidden'), true);
+  }
+});
+
+test('camera UI: upload list click delegation dispatches rotate / face / accept / drop', () => {
+  const app = makeApp();
+  app.openCamera();
+  const rng = RandomState.mulberry32(55);
+  const draw = RandomState.scramble({ rng });
+  const cube = new CubeModel();
+  cube.applySequence(draw.moves);
+  const fl = cube.getFacelets();
+  const photo = CubeCamera.modelToPhotoGrid('F', fl.F, CubeCamera.GUIDE_UP.F);
+  const fr = CubeCamera.syntheticFrame(photo, { seed: 3 });
+  app.addUploadItem('f.png', null, fr.rgba, fr.width, fr.height);
+  const mkNode = (attrs, parent) => ({
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    parentNode: parent || app.el.cameraUploadList
+  });
+  // click on a child <span> inside the rotate button
+  const span = { getAttribute: () => null, parentNode: mkNode({ 'data-upload-rot': '0' }) };
+  app.onUploadListClick({ target: span, preventDefault() {} });
+  assert.equal(app.camera.uploads[0].rotation, 1, 'rotate delegated from nested child');
+  // face chip
+  app.onUploadListClick({ target: mkNode({ 'data-upload-face': 'F', 'data-upload-item': '0' }), preventDefault() {} });
+  assert.equal(app.camera.uploads[0].face, 'F');
+  // accept
+  app.onUploadListClick({ target: mkNode({ 'data-upload-accept': '0' }), preventDefault() {} });
+  assert.equal(app.camera.uploads.length, 0);
+  assert.ok(app.camera.faces.F, 'face stored after delegated accept');
+  // drop
+  app.addUploadItem('f2.png', null, fr.rgba, fr.width, fr.height);
+  app.onUploadListClick({ target: mkNode({ 'data-upload-drop': '0' }), preventDefault() {} });
+  assert.equal(app.camera.uploads.length, 0);
+  // clicks on the list background are ignored
+  app.addUploadItem('f3.png', null, fr.rgba, fr.width, fr.height);
+  app.onUploadListClick({ target: app.el.cameraUploadList, preventDefault() {} });
+  assert.equal(app.camera.uploads.length, 1);
 });

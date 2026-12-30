@@ -361,6 +361,29 @@
     return order[(idx + 1) % order.length];
   }
 
+  // Rotate an RGBA frame clockwise by `turns` quarter turns (0..3).  Used by
+  // the upload flow to correct a photo that was taken rotated relative to the
+  // guided orientation.  Returns { rgba, width, height } (turns % 4 === 0
+  // returns the input buffer unchanged).
+  function rotateRgba(rgba, width, height, turns) {
+    turns = ((Number(turns) | 0) % 4 + 4) % 4;
+    if (!turns) return { rgba: rgba, width: width, height: height };
+    var src = rgba, w = width, h = height;
+    for (var t = 0; t < turns; t++) {
+      var dst = new Uint8ClampedArray(w * h * 4);
+      var nw = h, nh = w;
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          var so = (y * w + x) * 4;
+          var d = ((x) * nw + (h - 1 - y)) * 4;   // clockwise: (x, y) -> (h-1-y, x)
+          dst[d] = src[so]; dst[d + 1] = src[so + 1]; dst[d + 2] = src[so + 2]; dst[d + 3] = src[so + 3];
+        }
+      }
+      src = dst; w = nw; h = nh;
+    }
+    return { rgba: src, width: w, height: h };
+  }
+
   // ---------------------------------------------------------------------
   // Frame sampling
   // ---------------------------------------------------------------------
@@ -1033,6 +1056,7 @@
     modelToPhotoGrid: modelToPhotoGrid,
     rotateGrid: rotateGrid,
     rotateGrid90: rotateGrid90,
+    rotateRgba: rotateRgba,
     cycleColor: cycleColor,
     flattenFace: flattenFace,
     quadFromRect: quadFromRect,

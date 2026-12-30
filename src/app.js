@@ -62,6 +62,7 @@
     this.camera = {
       open: false, stream: null, facing: 'environment', activeFace: 'U',
       faces: { U: null, D: null, F: null, B: null, L: null, R: null },
+      uploads: [], _uploadSeq: 0,
       whiteBalance: null, status: '', errors: [], source: null
     };
     this._lessonSeq = 0;
@@ -76,7 +77,8 @@
       'lessonTarget','lessonFormula','lessonGroups','lessonSteps','btnPrevStep',
       'btnCamera','cameraModal','btnCameraClose','cameraStatus','cameraVideo','cameraGuide',
       'cameraFaces','cameraGrid','cameraWarnings','cameraErrors','btnCameraShot','btnCameraRetake','cameraGuideBox',
-      'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','btnCameraConfirm','cameraFile'];
+      'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','btnCameraConfirm','cameraFile',
+      'cameraUploads','cameraUploadList','btnCameraAcceptAll'];
     for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
     this.bind();
     if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
@@ -122,6 +124,10 @@
     on('btnCameraUpload', function () { if (this.el.cameraFile) this.el.cameraFile.click(); });
     on('btnCameraDemo', function () { this.loadCameraDemo(); });
     on('btnCameraConfirm', function () { this.confirmCameraFace(); });
+    on('btnCameraAcceptAll', function () { this.acceptAllUploads(); });
+    if (this.el.cameraUploadList) this.el.cameraUploadList.addEventListener('click', function (ev) {
+      self.onUploadListClick(ev);
+    });
     on('btnCameraAssemble', function () { this.assembleCameraCube(); });
     on('btnCameraReset', function () { this.resetCameraFaces(); });
     if (this.el.cameraFile) this.el.cameraFile.addEventListener('change', function () {
@@ -1281,10 +1287,64 @@
   CubeApp.prototype.resetCameraFaces = function () {
     var cam = this.camera;
     cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+    cam.uploads = [];
     cam.whiteBalance = null;
     cam.errors = [];
     cam.activeFace = 'U';
-    this.cameraSetStatus('已清空六面识别结果，请重新采集。');
+    this.cameraSetStatus('已清空六面识别结果与待确认照片，请重新采集。');
+    this.renderCameraUI();
+  };
+
+  // Normalise one scanFrame() result into the per-face entry shape used by the
+  // scan UI (shared by camera captures and accepted upload photos).
+  CubeApp.prototype.cameraEntryFromScan = function (res, source) {
+    return {
+      colors: res.colors.slice(),
+      photoColors: res.photoColors.slice(),
+      ok: !!res.ok,
+      status: res.status || (res.ok ? 'ok' : 'fail'),
+      needsConfirm: !!res.needsConfirm,
+      lowConfidence: (res.lowConfidence || []).slice(),
+      centerOk: !!res.centerOk,
+      blurred: !!res.blurred,
+      warnings: (res.warnings || []).slice(),
+      confidences: (res.confidences || []).slice(),
+      uncertain: (res.uncertain || []).slice(),
+      source: source || 'camera'
+    };
+  };
+
+  // Store an entry into faces[face] and update the three-state status text
+  // (auto-accepted -> advance; review -> ask to confirm; fail -> ask to fix).
+  CubeApp.prototype.cameraStoreFace = function (face, entry, whiteBalance) {
+    var cam = this.camera;
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    cam.faces[face] = entry;
+    if (face === 'U' && whiteBalance && whiteBalance.length === 3) {
+      cam.whiteBalance = whiteBalance.slice();
+    }
+    cam.errors = [];
+    if (!entry.ok && (entry.status === 'review' || entry.needsConfirm)) {
+      // All nine cells have a colour, but at least one is below the
+      // confidence threshold: never auto-accept / auto-advance.
+      cam.activeFace = face;
+      var nlow = (entry.lowConfidence || []).length || 1;
+      this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）有 ' + nlow + ' 格置信度不足（已用红框标出）：本面不会自动通过，' +
+        '请点击「确认本面无误」或点击红框格改色后再继续。');
+    } else if (!entry.ok) {
+      cam.activeFace = face;
+      this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）未通过自动校验：' +
+        ((entry.warnings && entry.warnings[0]) || '存在无法识别的格子') + '。可点击下方网格改色，或重拍该面。');
+    } else {
+      var next = this.cameraNextFace(face);
+      if (next) {
+        cam.activeFace = next;
+        this.cameraSetStatus(face + ' 面已采集 ✓（' + (zh[face] || '') + '）。请继续拍摄 ' + next + ' 面：' +
+          ((CAMERA && CAMERA.GUIDE_TEXT && CAMERA.GUIDE_TEXT[next]) || ''));
+      } else {
+        this.cameraSetStatus('六面已采集完成 ✓：请点击「校验并载入 3D」检查合法性并载入魔方。');
+      }
+    }
     this.renderCameraUI();
   };
 
@@ -1306,48 +1366,8 @@
       this.cameraSetStatus('识别画面失败：' + ((e && e.message) || e));
       return false;
     }
-    var entry = {
-      colors: res.colors.slice(),
-      photoColors: res.photoColors.slice(),
-      ok: !!res.ok,
-      status: res.status || (res.ok ? 'ok' : 'fail'),
-      needsConfirm: !!res.needsConfirm,
-      lowConfidence: (res.lowConfidence || []).slice(),
-      centerOk: !!res.centerOk,
-      blurred: !!res.blurred,
-      warnings: (res.warnings || []).slice(),
-      confidences: (res.confidences || []).slice(),
-      uncertain: (res.uncertain || []).slice(),
-      source: source || 'camera'
-    };
-    cam.faces[face] = entry;
-    if (face === 'U' && res.whiteBalance && res.whiteBalance.length === 3) {
-      cam.whiteBalance = res.whiteBalance.slice();
-    }
-    cam.errors = [];
-    var zh = CAMERA.COLOR_ZH || {};
-    if (!res.ok && (res.status === 'review' || res.needsConfirm)) {
-      // All nine cells have a colour, but at least one is below the
-      // confidence threshold: never auto-accept / auto-advance.
-      cam.activeFace = face;
-      var nlow = (res.lowConfidence || []).length || 1;
-      this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）有 ' + nlow + ' 格置信度不足（已用红框标出）：本面不会自动通过，' +
-        '请点击「确认本面无误」或点击红框格改色后再继续。');
-    } else if (!res.ok) {
-      cam.activeFace = face;
-      this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）未通过自动校验：' +
-        ((res.warnings && res.warnings[0]) || '存在无法识别的格子') + '。可点击下方网格改色，或重拍该面。');
-    } else {
-      var next = this.cameraNextFace(face);
-      if (next) {
-        cam.activeFace = next;
-        this.cameraSetStatus(face + ' 面已采集 ✓（' + (zh[face] || '') + '）。请继续拍摄 ' + next + ' 面：' +
-          (CAMERA.GUIDE_TEXT[next] || ''));
-      } else {
-        this.cameraSetStatus('六面已采集完成 ✓：请点击「校验并载入 3D」检查合法性并载入魔方。');
-      }
-    }
-    this.renderCameraUI();
+    var entry = this.cameraEntryFromScan(res, source || 'camera');
+    this.cameraStoreFace(face, entry, res.whiteBalance);
     return true;
   };
 
@@ -1399,6 +1419,9 @@
     this.renderCameraUI();
     return next;
   };
+  // Read picked image files into pending upload items (Issue #4 P2: face
+  // identity is detected from the centre sticker instead of trusting the file
+  // order; each photo stays pending until the user confirms face + rotation).
   CubeApp.prototype.cameraFilesSelected = function (files) {
     var self = this;
     var list = [];
@@ -1409,32 +1432,12 @@
       this.cameraSetStatus('当前环境不支持本地图片读取，请改用「内置模拟样例」。');
       return;
     }
-    // Face assignment: 6+ files follow the documented order U,D,F,B,L,R;
-    // fewer files fill the first faces that have not been captured yet.
-    var cam = this.camera;
-    var targets = [];
-    if (list.length >= CAMERA_FACES.length) {
-      for (var t = 0; t < CAMERA_FACES.length; t++) targets.push(CAMERA_FACES[t]);
-    } else {
-      for (var q = 0; q < list.length; q++) {
-        var f = null;
-        for (var o = 0; o < CAMERA_FACES.length; o++) {
-          var cf = CAMERA_FACES[o];
-          if (targets.indexOf(cf) < 0 && !cam.faces[cf]) { f = cf; break; }
-        }
-        if (!f) {
-          for (var o2 = 0; o2 < CAMERA_FACES.length; o2++) {
-            if (targets.indexOf(CAMERA_FACES[o2]) < 0) { f = CAMERA_FACES[o2]; break; }
-          }
-        }
-        targets.push(f || CAMERA_FACES[q % CAMERA_FACES.length]);
-      }
-    }
-    this.cameraSetStatus('正在读取 ' + list.length + ' 张图片（识别顺序：' + targets.join('、') + '）…');
-    for (var k = 0; k < list.length && k < targets.length; k++) {
-      (function (file, face) {
+    this.cameraSetStatus('正在读取 ' + list.length + ' 张图片…读取后会按中心块识别面身份，请逐张核对朝向并点「采用此照片」。');
+    for (var k = 0; k < list.length; k++) {
+      (function (file) {
         var reader = new FileReader();
         reader.onload = function () {
+          var preview = typeof reader.result === 'string' ? reader.result : null;
           var img = new Image();
           img.onload = function () {
             var iw = img.naturalWidth || img.width || 1;
@@ -1450,15 +1453,222 @@
             try { data = ctx.getImageData(0, 0, w, h).data; } catch (e2) {
               self.cameraSetStatus('无法读取图片像素（可能跨域受限）：请改用「内置模拟样例」。'); return;
             }
-            self.applyCapturedFrame(face, data, w, h, 'upload', { detect: true });
+            self.addUploadItem(file && file.name ? file.name : '', preview, data, w, h);
           };
           img.onerror = function () { self.cameraSetStatus('图片解码失败：请更换图片（JPG/PNG）后重试。'); };
           img.src = reader.result;
         };
         reader.onerror = function () { self.cameraSetStatus('读取图片失败：请重试。'); };
         reader.readAsDataURL(file);
-      })(list[k], targets[k]);
+      })(list[k]);
     }
+  };
+
+  // ---------------------------------------------------------------------
+  // Upload review (Issue #4 P2): each uploaded photo is analysed with
+  // centre-colour face detection and kept in a pending list with a preview
+  // and a 3x3 grid.  The user can rotate the photo in 90° steps and
+  // (re)assign the face before explicitly adopting it into that face slot.
+  // Adopting reuses the same three-state entry / confirm / legality flow as
+  // camera captures.
+  // ---------------------------------------------------------------------
+  CubeApp.prototype.addUploadItem = function (name, preview, rgba, width, height) {
+    if (!CAMERA) return null;
+    var cam = this.camera;
+    if (!cam.uploads) cam.uploads = [];
+    var item = {
+      id: (cam._uploadSeq = (cam._uploadSeq || 0) + 1),
+      name: name || '',
+      preview: preview || null,
+      frame: { rgba: rgba, width: width, height: height },
+      rotation: 0, face: null, detectedFace: null, centerColor: null,
+      faceMismatch: false, result: null
+    };
+    this.analyzeUploadItem(item);
+    cam.uploads.push(item);
+    cam.errors = [];
+    var zh = CAMERA.COLOR_ZH || {};
+    this.cameraSetStatus('已读取照片' + (item.name ? '「' + item.name + '」' : '') + '：中心块识别为 ' +
+      (item.detectedFace ? item.detectedFace + '（' + (zh[item.detectedFace] || '') + '）' : '未知') +
+      (item.face ? ' → 建议作为 ' + item.face + ' 面' : ' → 请手动选择对应的面') +
+      '。请核对预览朝向（必要时点「旋转 90°」），再点「采用此照片」。');
+    this.renderCameraUI();
+    return item;
+  };
+
+  // Analyse a pending upload: rotate the stored pixels, detect the face from
+  // the centre sticker (face: 'auto') and rescan with the assigned face.
+  CubeApp.prototype.analyzeUploadItem = function (item) {
+    if (!CAMERA || !item || !item.frame) return item;
+    var cam = this.camera;
+    var f = item.frame;
+    var rot = ((item.rotation || 0) % 4 + 4) % 4;
+    var fr = rot ? CAMERA.rotateRgba(f.rgba, f.width, f.height, rot)
+      : { rgba: f.rgba, width: f.width, height: f.height };
+    var rect = CAMERA.defaultGuideRect(fr.width, fr.height);
+    var wb = (cam.whiteBalance && cam.whiteBalance.length === 3) ? cam.whiteBalance.slice() : null;
+    var auto = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
+      face: 'auto', fallbackRect: rect, whiteBalance: wb
+    });
+    item.detectedFace = auto.face || null;
+    item.centerColor = auto.centerColor || null;
+    if (!item.face && item.detectedFace) item.face = item.detectedFace;
+    var res = auto;
+    if (item.face) {
+      res = CAMERA.scanFrame(fr.rgba, fr.width, fr.height, {
+        face: item.face,
+        upFace: CAMERA.GUIDE_UP[item.face],
+        fallbackRect: rect,
+        whiteBalance: wb
+      });
+    }
+    item.result = {
+      colors: res.colors.slice(),
+      photoColors: res.photoColors.slice(),
+      ok: !!res.ok,
+      status: res.status || (res.ok ? 'ok' : 'fail'),
+      needsConfirm: !!res.needsConfirm,
+      lowConfidence: (res.lowConfidence || []).slice(),
+      centerOk: !!res.centerOk,
+      blurred: !!res.blurred,
+      warnings: (res.warnings || []).slice(),
+      confidences: (res.confidences || []).slice(),
+      uncertain: (res.uncertain || []).slice(),
+      minConfidence: res.minConfidence,
+      whiteBalance: (res.whiteBalance && res.whiteBalance.length === 3) ? res.whiteBalance.slice() : null
+    };
+    item.faceMismatch = !!(item.face && item.detectedFace && item.detectedFace !== item.face);
+    return item;
+  };
+
+  // Rotate a pending photo 90° clockwise and re-scan it.
+  CubeApp.prototype.rotateUploadItem = function (index) {
+    index = Number(index) | 0;
+    var cam = this.camera;
+    var item = cam.uploads && cam.uploads[index];
+    if (!item || !CAMERA) return false;
+    item.rotation = ((item.rotation || 0) + 1) % 4;
+    this.analyzeUploadItem(item);
+    var zh = CAMERA.COLOR_ZH || {};
+    cam.errors = [];
+    this.cameraSetStatus('照片' + (item.name ? '「' + item.name + '」' : '') + '已旋转 90°（当前 ' + (item.rotation * 90) + '°）：' +
+      (item.face
+        ? '按 ' + item.face + ' 面（' + (zh[item.face] || '') + '）采样，朝向要求：' + ((CAMERA.GUIDE_TEXT && CAMERA.GUIDE_TEXT[item.face]) || '')
+        : '仍无法识别中心块，请手动选择对应的面') + '。');
+    this.renderCameraUI();
+    return item.rotation;
+  };
+
+  // Assign (or correct) the face identity of a pending photo and re-scan it.
+  CubeApp.prototype.setUploadFace = function (index, face) {
+    index = Number(index) | 0;
+    if (CAMERA_FACES.indexOf(face) < 0) return false;
+    var cam = this.camera;
+    var item = cam.uploads && cam.uploads[index];
+    if (!item || !CAMERA) return false;
+    item.face = face;
+    this.analyzeUploadItem(item);
+    cam.errors = [];
+    var zh = CAMERA.COLOR_ZH || {};
+    var res = item.result || {};
+    var msg = '照片' + (item.name ? '「' + item.name + '」' : '') + '指定为 ' + face + ' 面（' + (zh[face] || '') + '）';
+    if (item.faceMismatch) {
+      msg += '：注意中心块识别为 ' + item.detectedFace + '（' + (zh[item.detectedFace] || '') + '），与所选面不一致，请核对或改选';
+    } else if (res.status === 'ok') {
+      msg += '：识别通过 ✓（' + ((CAMERA.GUIDE_TEXT && CAMERA.GUIDE_TEXT[face]) || '') + '）';
+    } else if (res.status === 'review') {
+      msg += '：有 ' + ((res.lowConfidence && res.lowConfidence.length) || 1) + ' 格置信度不足，采用后需确认本面';
+    } else {
+      msg += '：' + ((res.warnings && res.warnings[0]) || '未通过自动校验') + '，可旋转/改面，或采用后点击网格改色';
+    }
+    this.cameraSetStatus(msg + '。');
+    this.renderCameraUI();
+    return true;
+  };
+
+  CubeApp.prototype.dropUploadItem = function (index) {
+    index = Number(index) | 0;
+    var cam = this.camera;
+    if (!cam.uploads || !cam.uploads[index]) return false;
+    cam.uploads.splice(index, 1);
+    cam.errors = [];
+    this.cameraSetStatus('已丢弃该照片。' + (cam.uploads.length ? '还有 ' + cam.uploads.length + ' 张待确认。' : '没有待确认的上传照片了。'));
+    this.renderCameraUI();
+    return true;
+  };
+
+  CubeApp.prototype.acceptUploadItem = function (index) {
+    index = Number(index) | 0;
+    var cam = this.camera;
+    var item = cam.uploads && cam.uploads[index];
+    if (!item || !CAMERA) return false;
+    if (!item.face) {
+      cam.errors = ['照片' + (item.name ? '「' + item.name + '」' : '') +
+        '无法识别中心块：请先点击对应面的按钮（U/D/F/B/L/R）指定面身份，再采用。'];
+      this.cameraSetStatus('这张照片还没有指定对应的面：请先点击面按钮，再点「采用此照片」。');
+      this.renderCameraUI();
+      return false;
+    }
+    var entry = this.cameraEntryFromScan(item.result, 'upload');
+    cam.uploads.splice(index, 1);
+    this.cameraStoreFace(item.face, entry, item.result && item.result.whiteBalance);
+    if (item.faceMismatch) {
+      this.cameraSetStatus(this.camera.status + '（注意：照片中心块识别为 ' + item.detectedFace +
+        '，与所选 ' + item.face + ' 面不一致，请核对或点击网格改色）');
+      if (this.el && this.el.cameraStatus) this.el.cameraStatus.textContent = this.camera.status;
+    }
+    return true;
+  };
+
+  CubeApp.prototype.acceptAllUploads = function () {
+    var cam = this.camera;
+    var list = (cam.uploads || []).slice();
+    if (!list.length) { this.cameraSetStatus('没有待采用的上传照片。'); return 0; }
+    if (!CAMERA) return 0;
+    var remaining = [], accepted = 0, mismatched = 0;
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item.face) { remaining.push(item); continue; }
+      var entry = this.cameraEntryFromScan(item.result, 'upload');
+      if (item.faceMismatch) mismatched++;
+      this.cameraStoreFace(item.face, entry, item.result && item.result.whiteBalance);
+      accepted++;
+    }
+    cam.uploads = remaining;
+    if (accepted) {
+      this.cameraSetStatus('已采用 ' + accepted + ' 张上传照片' +
+        (mismatched ? '（其中 ' + mismatched + ' 张中心块与所选面不一致，请核对）' : '') +
+        (remaining.length ? '；仍有 ' + remaining.length + ' 张无法识别中心块，请手动选择对应的面。' : '。请检查六面状态（按提示确认/改色）后，再点「校验并载入 3D」。'));
+    } else {
+      this.cameraSetStatus('没有可自动采用的照片：' + remaining.length + ' 张无法识别中心块，请逐张点击对应面的按钮指定面身份后再采用。');
+    }
+    this.renderCameraUI();
+    return accepted;
+  };
+
+  // Event delegation for the dynamically rendered upload cards.
+  CubeApp.prototype.onUploadListClick = function (ev) {
+    var node = ev && ev.target;
+    var list = this.el && this.el.cameraUploadList;
+    var hit = null;
+    while (node && node !== list) {
+      if (node.getAttribute) {
+        if (node.getAttribute('data-upload-drop') != null) { hit = { act: 'drop', idx: node.getAttribute('data-upload-drop') }; break; }
+        if (node.getAttribute('data-upload-rot') != null) { hit = { act: 'rot', idx: node.getAttribute('data-upload-rot') }; break; }
+        if (node.getAttribute('data-upload-accept') != null) { hit = { act: 'accept', idx: node.getAttribute('data-upload-accept') }; break; }
+        if (node.getAttribute('data-upload-face') != null) {
+          hit = { act: 'face', face: node.getAttribute('data-upload-face'), idx: node.getAttribute('data-upload-item') };
+          break;
+        }
+      }
+      node = node.parentNode;
+    }
+    if (!hit) return;
+    if (ev.preventDefault) ev.preventDefault();
+    if (hit.act === 'drop') this.dropUploadItem(Number(hit.idx));
+    else if (hit.act === 'rot') this.rotateUploadItem(Number(hit.idx));
+    else if (hit.act === 'accept') this.acceptUploadItem(Number(hit.idx));
+    else if (hit.act === 'face') this.setUploadFace(Number(hit.idx), hit.face);
   };
 
   // Built-in offline sample: renders six synthetic faces of a fixed scramble
@@ -1621,6 +1831,7 @@
     if (this.mode !== 'solved') this.startTimer();
     cam.errors = [];
     cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+    cam.uploads = [];
     this.closeCamera();
     this.toast(this.mode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」');
     this.updateHUD();
@@ -1684,6 +1895,57 @@
           ev.preventDefault();
           self.cameraCellClick(Number(this.getAttribute('data-cam-cell')));
         });
+      }
+    }
+    if (el.cameraUploads || el.cameraUploadList) {
+      var uploads = cam.uploads || [];
+      if (el.cameraUploads) el.cameraUploads.classList.toggle('hidden', !uploads.length);
+      if (el.cameraUploadList) {
+        var uh = [];
+        var ucmin = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+        for (var u = 0; u < uploads.length; u++) {
+          var it = uploads[u];
+          var r = it.result || {};
+          var uf = it.face;
+          var ust = r.status || 'fail';
+          var utitle = '照片 ' + (u + 1) + (it.name ? '（' + escHtml(it.name) + '）' : '') + ' · 中心块：' +
+            (it.detectedFace ? it.detectedFace + '（' + (zh[it.detectedFace] || '') + '）' : '未识别') +
+            (uf ? ' → 指定 <b>' + uf + ' 面</b>（' + (zh[uf] || '') + '）' : ' → <b>请选择面</b>');
+          var ufaces = [];
+          for (var ufi = 0; ufi < CAMERA_FACES.length; ufi++) {
+            var ucf = CAMERA_FACES[ufi];
+            ufaces.push('<button type="button" class="cam-chip' + (ucf === uf ? ' active' : '') +
+              '" data-upload-face="' + ucf + '" data-upload-item="' + u + '">' + ucf + ' ' + (zh[ucf] || '') + '</button>');
+          }
+          var ucells = [];
+          var upmap = (CAMERA && uf) ? CAMERA.photoToModelIndex(uf, CAMERA.GUIDE_UP[uf]) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+          for (var uk2 = 0; uk2 < 9; uk2++) {
+            var utok = r.photoColors ? r.photoColors[uk2] : null;
+            var uhex = (utok && CAMERA && CAMERA.COLOR_HEX[utok]) ? CAMERA.COLOR_HEX[utok] : '#2a3445';
+            var umi = upmap[uk2];
+            var ulow = !!(utok && ((r.confidences && r.confidences[umi] < ucmin) || (r.uncertain && r.uncertain[umi])));
+            ucells.push('<span class="mini-cell' + (!utok ? ' miss' : (ulow ? ' low' : '')) +
+              '" style="background:' + uhex + '" title="' + (utok ? utok + ' ' + (zh[utok] || '') : '?') + '"></span>');
+          }
+          var uwl = (r.warnings || []).slice(0, 2).join('；');
+          var uhint = uf ? ((guide[uf] || '') + (it.faceMismatch ? ' · ⚠ 中心块识别为 ' + it.detectedFace + '，与所选 ' + uf + ' 面不一致' : '')) : '请先选择这张照片对应的面';
+          uh.push('<div class="upload-item status-' + ust + '" data-upload-index="' + u + '">' +
+            '<div class="upload-thumb-wrap">' +
+            (it.preview ? '<img class="upload-thumb" src="' + escHtml(it.preview) + '" alt="" style="transform:rotate(' + ((it.rotation || 0) * 90) + 'deg)">' : '') +
+            '</div><div class="upload-info">' +
+            '<div class="upload-title">' + utitle + '</div>' +
+            '<div class="upload-face-row">' + ufaces.join('') + '</div>' +
+            '<div class="upload-grid">' + ucells.join('') + '</div>' +
+            '<div class="upload-actions">' +
+            '<button type="button" class="btn" data-upload-rot="' + u + '">旋转 90°</button>' +
+            '<button type="button" class="btn primary" data-upload-accept="' + u + '">采用此照片</button>' +
+            '<button type="button" class="btn ghost" data-upload-drop="' + u + '">丢弃</button>' +
+            '</div>' +
+            '<div class="upload-warn' + (ust === 'fail' ? ' err' : '') + '">' +
+              escHtml(uhint) + (uwl ? ' · ' + escHtml(uwl) : '') +
+            '</div></div></div>');
+        }
+        el.cameraUploadList.innerHTML = uh.join('');
       }
     }
     if (el.cameraWarnings) {
