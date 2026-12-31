@@ -91,7 +91,7 @@ function entry(face, modelColors, photoColors, userEdited) {
   };
 }
 
-test('five correctly oriented uploaded faces + one manually filled 90-degree-rotated photo: assembly fails before correction, succeeds after explicit auto-rotate', () => {
+test('five correctly oriented uploaded faces + one manually filled 90-degree-rotated photo: one click on the rebuild entry auto-infers the unique orientation (Issue #4 P0)', () => {
   const truth = randomCube(20261231);
   const target = 'F';
   const app = makeApp();
@@ -112,17 +112,41 @@ test('five correctly oriented uploaded faces + one manually filled 90-degree-rot
   const wrongModelOrder = CubeCamera.photoToModelGrid(target, rotatedPhoto, CubeCamera.GUIDE_UP[target]);
   app.camera.faces[target] = entry(target, wrongModelOrder, rotatedPhoto, true);
 
-  // This is the current UI contract: assembly itself does not silently rotate.
-  assert.equal(app.assembleCameraCube(), false,
-    'without invoking the auto-rotate control, the rotated face must not be silently guessed');
-
-  // The user selects the sixth face and invokes the explicit auto-rotate action.
-  assert.equal(app.cameraAutoRotateFace(target), true, app.camera.errors.join('; '));
-  assert.equal(app.camera.faces[target].colors.join(''), flat(truth, target).join(''));
-  assert.equal(app.camera.faces[target].photoColors.join(''),
-    CubeCamera.modelToPhotoGrid(target, truth[target], CubeCamera.GUIDE_UP[target]).join(''));
-
-  // All six corrected faces must now assemble to exactly the source state.
+  // Issue #4 P0 contract (cc491d4): the rebuild entry itself infers the
+  // in-plane orientation - the user does NOT click the auto-rotate control.
+  // One click on assembleCameraCube() restores the rotated sixth face and
+  // loads the exact truth state.
   assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('; '));
+  assert.equal(app.lastOrientation.status, 'unique');
+  assert.equal(app.lastOrientation.autoApplied, true);
+  assert.deepEqual(app.lastOrientation.rotatedFaces, [target]);
+  assert.equal(app.lastOrientation.turns[target], 3, '90 deg CW photo -> 270 deg CW correction');
   assert.deepEqual(app.cube.getFacelets(), truth, 'assembled cube exactly matches the generated legal state');
+
+  // Atomic / idempotent rebuild (Issue #4 05:33Z): a repeated click after
+  // success is a silent no-op - no second rotation / load / error.
+  const faceletHash = CubeCamera.faceletString(app.cube.getFacelets());
+  assert.equal(app.assembleCameraCube(), false, 'duplicate click after success is blocked');
+  assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), faceletHash);
+  assert.deepEqual(app.camera.errors, []);
+
+  // The explicit auto-rotate control is still available as a diagnostic /
+  // manual override entry (covered on a separate app instance).
+  {
+    const app2 = makeApp();
+    for (const face of FACES) {
+      if (face === target) continue;
+      const model = flat(truth, face);
+      const photo = CubeCamera.modelToPhotoGrid(face, truth[face], CubeCamera.GUIDE_UP[face]);
+      app2.camera.faces[face] = entry(face, model, photo, false);
+    }
+    app2.camera.faces[target] = entry(target, wrongModelOrder, rotatedPhoto, true);
+    assert.equal(app2.cameraAutoRotateFace(target), true, app2.camera.errors.join('; '));
+    assert.equal(app2.camera.faces[target].colors.join(''), flat(truth, target).join(''));
+    assert.equal(app2.camera.faces[target].photoColors.join(''),
+      CubeCamera.modelToPhotoGrid(target, truth[target], CubeCamera.GUIDE_UP[target]).join(''));
+    assert.equal(app2.assembleCameraCube(), true, app2.camera.errors.join('; '));
+    assert.equal(app2.lastOrientation.status, 'as-is');
+    assert.deepEqual(app2.cube.getFacelets(), truth, 'assembled cube exactly matches the generated legal state');
+  }
 });
