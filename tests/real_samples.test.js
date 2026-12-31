@@ -337,8 +337,13 @@ for (const set of SETS) {
         assert.ok(app.camera.lastAssembly.lowConfidenceCells.some((c) => c.face === f), f + ': low-confidence cells recorded');
       }
       if (reviewFaces.length) assert.ok(/低置信度/.test(app.lastToast || ''), 'toast surfaces review faces: ' + app.lastToast);
-      assert.equal(app.lastOrientation.status, 'as-is', 'guide-oriented photos: orientation inference keeps them unchanged');
+      // Upload photos are orientation-untrusted: the rebuild entry always runs
+      // the joint orientation search (Issue #4 P0: legal as-is != unique); for
+      // these guide-oriented sets the unique legal state needs zero turns.
+      assert.equal(app.lastOrientation.status, 'unique', 'guide-oriented photos: unique orientation, no rotation');
       assert.equal(app.lastOrientation.autoApplied, false);
+      assert.deepEqual(app.lastOrientation.rotatedFaces, []);
+      assert.equal(app.lastOrientation.distinctStates, 1);
       assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), truthString(set), 'reconstructed 3D cube equals truth');
       assert.deepEqual(app.cube.getFacelets(), truthFacelets);
       const solve = CubeSolverCFOP.solve(app.cube);

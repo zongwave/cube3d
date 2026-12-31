@@ -8,7 +8,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="cube3d-build" content="a9c058ff11e5">
+<meta name="cube3d-build" content="3f9e2825bec1">
 <style>
 
 :root {
@@ -8552,6 +8552,7 @@ CubeApp.prototype.closeCamera = function () {
 this.camera.open = false;
 this.stopCameraStream();
 this.camera.lastDiagnostics = null;
+this.camera.asIsConfirmSig = null;
 if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
 if (this.el.cameraModal) this.el.cameraModal.classList.add('hidden');
 };
@@ -9245,6 +9246,7 @@ CubeApp.prototype.resetCameraFaces = function () {
 var cam = this.camera;
 cam.justAssembled = false;
 cam.assembling = false;
+cam.asIsConfirmSig = null;
 cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
 cam.uploads = [];
 cam.whiteBalance = null;
@@ -9283,8 +9285,17 @@ visualCenter: res.visualCenter || null,
 centerMismatch: !!res.centerMismatch,
 candidates: res.candidates || null,
 calibrationResolved: !!res.calibrationResolved,
-source: source || 'camera'
+source: source || 'camera',
+orientationSource: source || 'camera',
+orientationTrusted: (source === 'camera' || source === 'demo'),
+orientationVerified: false
 };
+};
+CubeApp.prototype.cameraFaceOrientationTrusted = function (entry) {
+if (!entry) return false;
+if (entry.orientationVerified) return true;
+var src = entry.orientationSource || entry.source || null;
+return src === 'camera' || src === 'demo';
 };
 CubeApp.prototype.cameraStoreFace = function (face, entry, whiteBalance) {
 var cam = this.camera;
@@ -10074,6 +10085,11 @@ this.renderCameraUI();
 return false;
 }
 e = cam.faces[face];
+if (e) {
+e.orientationVerified = true;
+e.orientationSource = 'verified';
+}
+cam.asIsConfirmSig = null;
 cam.errors = [];
 cam.activeFace = face;
 this.cameraSetStatus(face + ' 面已自动校正方向 ✓（顺时针旋转 ' + degrees + '°）：六面合法性校验通过' +
@@ -10262,12 +10278,32 @@ this.cameraSetStatus('校验过程出现内部错误，已保持输入数据与�
 this.renderCameraUI();
 return false;
 }
+var untrustedFaces = [];
+for (i = 0; i < CAMERA_FACES.length; i++) {
+f = CAMERA_FACES[i];
+if (!this.cameraFaceOrientationTrusted(rawEntries[f])) untrustedFaces.push(f);
+}
+var asIsSig = CAMERA.faceletString(modelFaces);
+var asIsConfirmed = !!(cam.asIsConfirmSig && cam.asIsConfirmSig === asIsSig);
+if (cam.asIsConfirmSig && cam.asIsConfirmSig !== asIsSig) cam.asIsConfirmSig = null;
 var orientationInfo = null;
 var plannedEntries = {};
-if (!out.ok) {
+if (out.ok && !untrustedFaces.length) {
+cam.asIsConfirmSig = null;
+orientationInfo = {
+status: 'as-is', complete: true, distinctStates: 1, legalCount: 1,
+totalCombos: 0, searchedCombos: 0, nodes: 0,
+autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false,
+unknownFaces: [], orientationTrusted: true
+};
+} else {
 var ori = null;
 try {
-if (CAMERA.resolveCubeOrientation) ori = CAMERA.resolveCubeOrientation(modelFaces);
+if (CAMERA.resolveCubeOrientation) {
+ori = untrustedFaces.length
+? CAMERA.resolveCubeOrientation(modelFaces, { unknownFaces: untrustedFaces })
+: CAMERA.resolveCubeOrientation(modelFaces);
+}
 } catch (err2) {
 cam.errors = ['方向自动推断出现内部错误：' + ((err2 && err2.message) || err2)];
 cam.lastAssembly = { ok: false, reason: 'exception', error: String((err2 && err2.message) || err2), orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
@@ -10286,13 +10322,17 @@ nodes: ori.nodes || 0,
 turns: ori.selected ? ori.selected.turns : null,
 rotatedFaces: ori.selected ? ori.selected.rotatedFaces.slice() : [],
 autoRotated: !!(ori.selected && ori.selected.autoRotated),
-autoApplied: false
+autoApplied: false,
+unknownFaces: untrustedFaces.slice(),
+orientationTrusted: false
 } : { status: 'unavailable', autoApplied: false };
 if (ori && ori.status === 'unique' && ori.selected) {
+var anyTurn = false;
 for (i = 0; i < CAMERA_FACES.length; i++) {
 f = CAMERA_FACES[i];
 var rturns = ori.selected.turns[f] || 0;
 if (!rturns) continue;
+anyTurn = true;
 var planned = this.cameraBuildRotatedFaceEntry(f, rawEntries[f], rturns, rturns * 90, {
 modelGrid: ori.selected.faces[f],
 warning: '已自动推断 ' + f + ' 面面内方向（顺时针旋转 ' + (rturns * 90) + '°），六面合法性校验通过'
@@ -10314,7 +10354,27 @@ faceletString: ori.selected.faceletString,
 state: ori.selected.state,
 model: ori.selected.model
 };
-orientationInfo.autoApplied = true;
+orientationInfo.autoApplied = anyTurn;
+cam.asIsConfirmSig = null;
+} else if (ori && ori.status === 'ambiguous' && out.ok) {
+if (asIsConfirmed) {
+orientationInfo.status = 'user-confirmed';
+orientationInfo.autoRotated = false;
+orientationInfo.rotatedFaces = [];
+orientationInfo.autoApplied = false;
+orientationInfo.confirmedAsIs = true;
+cam.asIsConfirmSig = null;
+} else {
+cam.asIsConfirmSig = asIsSig;
+this.lastOrientation = orientationInfo;
+cam.errors = ['方向存在歧义：联合搜索得到 ' + ori.distinctStates +
+' 个不同的合法魔方状态，当前方向（全部 0°）是其中之一，无法仅凭颜色唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
+'系统不会自动选择：请手动旋转/核对对应面后重试；若确认当前方向就是对的，请再次点击「校验并载入 3D」显式按当前方向载入。'];
+cam.lastAssembly = { ok: false, reason: 'ambiguous', ambiguousAsIs: true, orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+this.cameraSetStatus('方向存在 ' + ori.distinctStates + ' 个合法候选（含当前方向）：不会自动选择；再次点击「校验并载入 3D」将显式按当前方向载入。');
+this.renderCameraUI();
+return false;
+}
 } else {
 this.lastOrientation = orientationInfo;
 if (ori && ori.status === 'ambiguous') {
@@ -10349,12 +10409,14 @@ this.cameraSetStatus('识别结果未通过合法性校验：0°/90°/180°/270�
 this.renderCameraUI();
 return false;
 }
-} else {
-orientationInfo = { status: 'as-is', complete: true, distinctStates: 1, legalCount: 1, autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false };
 }
 var newCube = CM.fromState(out.state);
 var newMode = newCube.isSolved() ? 'solved' : 'manual';
 var toastMsg = newMode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」';
+if (orientationInfo && orientationInfo.confirmedAsIs) {
+toastMsg = '识别成功：已按你显式确认的当前方向载入 3D 魔方' +
+(newMode === 'solved' ? '（魔方已是复原状态）' : '，可点击「自动复原」');
+}
 if (orientationInfo && orientationInfo.autoApplied && orientationInfo.rotatedFaces && orientationInfo.rotatedFaces.length) {
 var rotText = [];
 for (var rti = 0; rti < orientationInfo.rotatedFaces.length; rti++) {
@@ -10367,6 +10429,7 @@ toastMsg = '识别成功：已自动推断 ' + rotText.join(' / ') + ' 面内方
 if (reviewFaces.length) {
 toastMsg += '（注意：' + reviewFaces.join('、') + ' 面含低置信度色块，已按整魔方合法性校验载入；如与实物不符请重新采集或改色）';
 }
+cam.asIsConfirmSig = null;
 this.lastOrientation = orientationInfo;
 for (i = 0; i < CAMERA_FACES.length; i++) {
 f = CAMERA_FACES[i];

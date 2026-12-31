@@ -417,7 +417,13 @@ test('camera app: 3x3 nested grids are accepted as 9-cell face colors (Issue #6)
     assert.deepEqual(e.colors, flat(truth, target));
     assert.deepEqual(e.photoColors, correctPhoto);
     assert.equal(appB.assembleCameraCube(), true, appB.camera.errors.join('; '));
-    assert.equal(appB.lastOrientation.status, 'as-is', 'already corrected -> accepted as-is');
+    // Upload-sourced faces are orientation-untrusted: even though the state is
+    // now legal as-is, the rebuild entry runs the joint orientation search
+    // (Issue #4 P0: legal as-is != uniquely determined) and accepts the unique
+    // state with zero turns.
+    assert.equal(appB.lastOrientation.status, 'unique', 'orientation search confirms the as-is state');
+    assert.equal(appB.lastOrientation.autoApplied, false, 'no rotation needed');
+    for (const f of FACE_ORDER) assert.equal(appB.lastOrientation.turns[f], 0, f + ': zero turns');
     assert.deepEqual(appB.cube.getFacelets(), truth, 'assembled cube equals truth');
   }
 

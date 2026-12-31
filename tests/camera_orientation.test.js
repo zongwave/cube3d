@@ -535,3 +535,118 @@ test('assembly is atomic + idempotent: failure leaves faces/cube untouched, fix+
     assert.ok(/低置信度/.test(app.lastToast || ''), app.lastToast);
   }
 });
+
+test('Issue #4 P0: legal as-is is not unique - untrusted faces run the orientation search; ambiguous as-is fails closed until an explicit second click', () => {
+  // State "L": legal as-is AND a second distinct legal orientation state exists
+  // (the reviewer's counterexample: legal != uniquely determined).
+  const model = new CubeModel();
+  model.applySequence(['L']);
+  const truthFaces = facesFromModel(model);
+  assert.equal(CubeCamera.assembleCube(truthFaces).ok, true, 'precondition: the as-is state is legal');
+  const pre = CubeCamera.resolveCubeOrientation(truthFaces);
+  assert.equal(pre.status, 'ambiguous', 'precondition: several distinct legal orientation states');
+  assert.ok(pre.distinctStates >= 2);
+  assert.equal(pre.complete, true);
+
+  function fillSource(app, faces, source) {
+    for (const f of FACE_ORDER) {
+      app.camera.faces[f] = {
+        colors: faces[f].slice(),
+        photoColors: CubeCamera.modelToPhotoGrid(f, faces[f], CubeCamera.GUIDE_UP[f]),
+        ok: true, status: 'ok', needsConfirm: false, lowConfidence: [],
+        centerOk: true, blurred: false, warnings: [],
+        confidences: new Array(9).fill(1), uncertain: new Array(9).fill(false),
+        centerFixed: true, source
+      };
+    }
+  }
+
+  // 1) uploaded photos (untrusted orientation): the first click must NOT load
+  //    the legal-as-is state silently - it fails closed with the ambiguity.
+  {
+    const app = makeApp();
+    fillSource(app, truthFaces, 'upload');
+    const beforeCube = JSON.stringify(app.cube.getFacelets());
+    const beforeFaces = JSON.stringify(FACE_ORDER.map((f) => app.camera.faces[f].colors));
+    assert.equal(app.assembleCameraCube(), false, 'ambiguous as-is must not auto-load');
+    assert.equal(app.lastOrientation.status, 'ambiguous');
+    assert.ok(app.lastOrientation.distinctStates >= 2);
+    assert.equal(app.lastOrientation.autoApplied, false);
+    assert.equal(app.lastOrientation.orientationTrusted, false);
+    assert.deepEqual(app.lastOrientation.unknownFaces, FACE_ORDER, 'every upload face is orientation-untrusted');
+    assert.equal(app.lastOrientation.totalCombos, 4096, 'full joint search ran although as-is was legal');
+    assert.equal(app.camera.lastAssembly.ok, false);
+    assert.equal(app.camera.lastAssembly.reason, 'ambiguous');
+    assert.equal(app.camera.lastAssembly.ambiguousAsIs, true);
+    assert.ok(app.camera.errors.some((e) => /歧义/.test(e) && /当前方向/.test(e)), app.camera.errors.join('|'));
+    assert.equal(JSON.stringify(app.cube.getFacelets()), beforeCube, 'cube untouched');
+    assert.equal(JSON.stringify(FACE_ORDER.map((f) => app.camera.faces[f].colors)), beforeFaces, 'faces untouched');
+
+    // 2) an explicit second click on the same face grids confirms the current
+    //    as-is orientation and loads it ('user-confirmed', not 'as-is').
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'user-confirmed');
+    assert.equal(app.lastOrientation.confirmedAsIs, true);
+    assert.equal(app.lastOrientation.autoApplied, false);
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets(), 'loaded cube equals the as-is state');
+    assert.ok(/显式确认/.test(app.lastToast || ''), app.lastToast);
+  }
+
+  // 3) the same state from trusted live-camera capture (guide-aligned) keeps
+  //    the as-is fast path; the demo sample is trusted as well.
+  for (const source of ['camera', 'demo']) {
+    const app = makeApp();
+    fillSource(app, truthFaces, source);
+    assert.equal(app.assembleCameraCube(), true, source + ': ' + app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'as-is', source + ': trusted fast path');
+    assert.equal(app.lastOrientation.orientationTrusted, true);
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
+  }
+
+  // 4) mixed trust: 5 trusted camera faces + 1 untrusted upload face -> the
+  //    search only varies the untrusted face (4 combos), unique state accepted.
+  {
+    const uniq = randomCubeModel(0x707001);
+    const app = makeApp();
+    fillFacesFromModel(app, uniq, null); // source 'camera' (trusted)
+    app.camera.faces.F.source = 'upload';
+    app.camera.faces.F.orientationSource = 'upload';
+    app.camera.faces.F.orientationTrusted = false;
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'unique');
+    assert.equal(app.lastOrientation.totalCombos, 4, 'only the untrusted face is searched');
+    assert.deepEqual(app.lastOrientation.unknownFaces, ['F']);
+    assert.equal(app.lastOrientation.autoApplied, false);
+    assert.deepEqual(app.cube.getFacelets(), uniq.getFacelets());
+  }
+
+  // 5) the pending "load as-is" confirmation is bound to the exact face grids:
+  //    changing the scanned colours invalidates it and the rebuild fails
+  //    closed again instead of confirming stale data.
+  {
+    const app = makeApp();
+    fillSource(app, truthFaces, 'upload');
+    assert.equal(app.assembleCameraCube(), false);
+    assert.equal(app.camera.lastAssembly.ambiguousAsIs, true);
+    app.camera.faces.U.colors = CubeCamera.rotateGrid(app.camera.faces.U.colors, 1);
+    const beforeCube = JSON.stringify(app.cube.getFacelets());
+    assert.equal(app.assembleCameraCube(), false, 'changed face data is not confirmed');
+    assert.equal(JSON.stringify(app.cube.getFacelets()), beforeCube, 'cube untouched');
+  }
+
+  // 6) untrusted, legal as-is, UNIQUE state: the search still runs (4096 combos)
+  //    and the unique as-is state is accepted with zero turns.
+  {
+    const uniq = randomCubeModel(0x707002);
+    const faces = facesFromModel(uniq);
+    assert.equal(CubeCamera.resolveCubeOrientation(faces).status, 'unique');
+    const app = makeApp();
+    fillSource(app, faces, 'upload');
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'unique');
+    assert.equal(app.lastOrientation.totalCombos, 4096, 'search ran although as-is was legal');
+    assert.equal(app.lastOrientation.autoApplied, false);
+    assert.deepEqual(app.lastOrientation.rotatedFaces, []);
+    assert.deepEqual(app.cube.getFacelets(), uniq.getFacelets());
+  }
+});

@@ -1356,6 +1356,7 @@
     this.camera.open = false;
     this.stopCameraStream();
     this.camera.lastDiagnostics = null;
+    this.camera.asIsConfirmSig = null;
     if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
     if (this.el.cameraModal) this.el.cameraModal.classList.add('hidden');
   };
@@ -2131,6 +2132,7 @@
     var cam = this.camera;
     cam.justAssembled = false;
     cam.assembling = false;
+    cam.asIsConfirmSig = null;
     cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
     cam.uploads = [];
     cam.whiteBalance = null;
@@ -2180,8 +2182,28 @@
       centerMismatch: !!res.centerMismatch,
       candidates: res.candidates || null,
       calibrationResolved: !!res.calibrationResolved,
-      source: source || 'camera'
+      source: source || 'camera',
+      // Orientation provenance (Issue #4 P0 2026-12-31 review):
+      //   'camera' (live capture with the Front/Up guide) and 'demo'
+      //   (built-in synthetic sample) are orientation-trusted -> the as-is
+      //   fast path is allowed; 'upload' photos (arbitrary in-plane photo
+      //   rotation), manual grids and unknown sources are NOT trusted -> the
+      //   joint orientation search must run even when the as-is state is
+      //   legal, and only a unique legal state may be auto-accepted.
+      orientationSource: source || 'camera',
+      orientationTrusted: (source === 'camera' || source === 'demo'),
+      orientationVerified: false
     };
+  };
+
+  // Is this face's in-plane orientation trusted (guide-aligned live capture
+  // or built-in demo sample, or an explicit unique-candidate correction via
+  // the 「自动校正方向」 control)?  Uploaded photos and manual grids are not.
+  CubeApp.prototype.cameraFaceOrientationTrusted = function (entry) {
+    if (!entry) return false;
+    if (entry.orientationVerified) return true;
+    var src = entry.orientationSource || entry.source || null;
+    return src === 'camera' || src === 'demo';
   };
 
   // Store an entry into faces[face] and update the three-state status text
@@ -3089,6 +3111,13 @@
       return false;
     }
     e = cam.faces[face];
+    if (e) {
+      // An explicit, unique-candidate single-face correction: this face's
+      // orientation is now verified (trusted for the rebuild entry).
+      e.orientationVerified = true;
+      e.orientationSource = 'verified';
+    }
+    cam.asIsConfirmSig = null;
     cam.errors = [];
     cam.activeFace = face;
     this.cameraSetStatus(face + ' 面已自动校正方向 ✓（顺时针旋转 ' + degrees + '°）：六面合法性校验通过' +
@@ -3307,19 +3336,50 @@
         this.renderCameraUI();
         return false;
       }
+      // Issue #4 P0 (2026-12-31 review): "legal as-is" is NOT "orientation
+      // uniquely determined".  A wrong in-plane rotation can still be a
+      // different legal cube state (e.g. a single face-turn state has two
+      // distinct legal orientation states), so the as-is fast path is only
+      // allowed when every face's orientation is trusted:
+      //   * trusted   = live camera capture with the Front/Up guide ('camera'),
+      //                 the built-in demo sample ('demo'), or a face whose
+      //                 orientation was explicitly verified by the unique
+      //                 candidate 「自动校正方向」 control;
+      //   * untrusted = uploaded photos ('upload', arbitrary in-plane photo
+      //                 rotation), manual grids and unknown sources.
+      // Untrusted faces always run the joint orientation search (even when
+      // the as-is state is legal) and only a unique legal state is accepted.
+      // If the as-is state is legal but several distinct legal states exist,
+      // the rebuild fails closed; a second explicit click on 「校验并载入 3D」
+      // for the exact same face grids confirms "load the current as-is
+      // orientation" (status 'user-confirmed').
+      var untrustedFaces = [];
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        if (!this.cameraFaceOrientationTrusted(rawEntries[f])) untrustedFaces.push(f);
+      }
+      var asIsSig = CAMERA.faceletString(modelFaces);
+      var asIsConfirmed = !!(cam.asIsConfirmSig && cam.asIsConfirmSig === asIsSig);
+      if (cam.asIsConfirmSig && cam.asIsConfirmSig !== asIsSig) cam.asIsConfirmSig = null;
       var orientationInfo = null;
       var plannedEntries = {};
-      if (!out.ok) {
-        // Issue #4 P0/P1: in-plane orientation inference is a black-box step
-        // of the rebuild entry.  The scanned faces are not legal as-is -> run
-        // the joint six-face orientation search (all six faces unknown,
-        // 0/90/180/270 each, topology-pruned, max 4^6 combos) and adopt ONLY a
-        // unique legal state.  Zero / multiple distinct legal states or an
-        // unfinished search fail closed.  Orientation search cannot repair a
-        // misclassified sticker colour.
+      if (out.ok && !untrustedFaces.length) {
+        // Guide-aligned live capture / demo sample: orientation is trusted.
+        cam.asIsConfirmSig = null;
+        orientationInfo = {
+          status: 'as-is', complete: true, distinctStates: 1, legalCount: 1,
+          totalCombos: 0, searchedCombos: 0, nodes: 0,
+          autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false,
+          unknownFaces: [], orientationTrusted: true
+        };
+      } else {
         var ori = null;
         try {
-          if (CAMERA.resolveCubeOrientation) ori = CAMERA.resolveCubeOrientation(modelFaces);
+          if (CAMERA.resolveCubeOrientation) {
+            ori = untrustedFaces.length
+              ? CAMERA.resolveCubeOrientation(modelFaces, { unknownFaces: untrustedFaces })
+              : CAMERA.resolveCubeOrientation(modelFaces);
+          }
         } catch (err2) {
           cam.errors = ['方向自动推断出现内部错误：' + ((err2 && err2.message) || err2)];
           cam.lastAssembly = { ok: false, reason: 'exception', error: String((err2 && err2.message) || err2), orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
@@ -3338,13 +3398,17 @@
           turns: ori.selected ? ori.selected.turns : null,
           rotatedFaces: ori.selected ? ori.selected.rotatedFaces.slice() : [],
           autoRotated: !!(ori.selected && ori.selected.autoRotated),
-          autoApplied: false
+          autoApplied: false,
+          unknownFaces: untrustedFaces.slice(),
+          orientationTrusted: false
         } : { status: 'unavailable', autoApplied: false };
         if (ori && ori.status === 'unique' && ori.selected) {
+          var anyTurn = false;
           for (i = 0; i < CAMERA_FACES.length; i++) {
             f = CAMERA_FACES[i];
             var rturns = ori.selected.turns[f] || 0;
             if (!rturns) continue;
+            anyTurn = true;
             var planned = this.cameraBuildRotatedFaceEntry(f, rawEntries[f], rturns, rturns * 90, {
               modelGrid: ori.selected.faces[f],
               warning: '已自动推断 ' + f + ' 面面内方向（顺时针旋转 ' + (rturns * 90) + '°），六面合法性校验通过'
@@ -3366,7 +3430,31 @@
             state: ori.selected.state,
             model: ori.selected.model
           };
-          orientationInfo.autoApplied = true;
+          orientationInfo.autoApplied = anyTurn;
+          cam.asIsConfirmSig = null;
+        } else if (ori && ori.status === 'ambiguous' && out.ok) {
+          // Legal as-is, but several distinct legal orientation states exist:
+          // never auto-accept.  The first click fails closed and remembers
+          // the exact face grids; a second explicit click on the same data
+          // loads the current (as-is) orientation as 'user-confirmed'.
+          if (asIsConfirmed) {
+            orientationInfo.status = 'user-confirmed';
+            orientationInfo.autoRotated = false;
+            orientationInfo.rotatedFaces = [];
+            orientationInfo.autoApplied = false;
+            orientationInfo.confirmedAsIs = true;
+            cam.asIsConfirmSig = null;
+          } else {
+            cam.asIsConfirmSig = asIsSig;
+            this.lastOrientation = orientationInfo;
+            cam.errors = ['方向存在歧义：联合搜索得到 ' + ori.distinctStates +
+              ' 个不同的合法魔方状态，当前方向（全部 0°）是其中之一，无法仅凭颜色唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
+              '系统不会自动选择：请手动旋转/核对对应面后重试；若确认当前方向就是对的，请再次点击「校验并载入 3D」显式按当前方向载入。'];
+            cam.lastAssembly = { ok: false, reason: 'ambiguous', ambiguousAsIs: true, orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+            this.cameraSetStatus('方向存在 ' + ori.distinctStates + ' 个合法候选（含当前方向）：不会自动选择；再次点击「校验并载入 3D」将显式按当前方向载入。');
+            this.renderCameraUI();
+            return false;
+          }
         } else {
           this.lastOrientation = orientationInfo;
           if (ori && ori.status === 'ambiguous') {
@@ -3401,13 +3489,15 @@
           this.renderCameraUI();
           return false;
         }
-      } else {
-        orientationInfo = { status: 'as-is', complete: true, distinctStates: 1, legalCount: 1, autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false };
       }
       // ---- 6) build the new model BEFORE committing anything ---------------
       var newCube = CM.fromState(out.state);
       var newMode = newCube.isSolved() ? 'solved' : 'manual';
       var toastMsg = newMode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」';
+      if (orientationInfo && orientationInfo.confirmedAsIs) {
+        toastMsg = '识别成功：已按你显式确认的当前方向载入 3D 魔方' +
+          (newMode === 'solved' ? '（魔方已是复原状态）' : '，可点击「自动复原」');
+      }
       if (orientationInfo && orientationInfo.autoApplied && orientationInfo.rotatedFaces && orientationInfo.rotatedFaces.length) {
         var rotText = [];
         for (var rti = 0; rti < orientationInfo.rotatedFaces.length; rti++) {
@@ -3421,6 +3511,7 @@
         toastMsg += '（注意：' + reviewFaces.join('、') + ' 面含低置信度色块，已按整魔方合法性校验载入；如与实物不符请重新采集或改色）';
       }
       // ---- 7) commit phase: plain assignments, no fallible work between ----
+      cam.asIsConfirmSig = null;
       this.lastOrientation = orientationInfo;
       for (i = 0; i < CAMERA_FACES.length; i++) {
         f = CAMERA_FACES[i];
