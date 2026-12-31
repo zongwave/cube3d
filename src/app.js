@@ -65,7 +65,15 @@
       uploads: [], _uploadSeq: 0,
       scheme: { front: 'F', up: 'U' }, schemeConfirm: null,
       whiteBalance: null, status: '', errors: [], source: null,
-      sound: true, feedbackLog: []
+      sound: true, feedbackLog: [],
+      autoCapture: {
+        enabled: true, state: 'idle', stableCount: 0, stableNeed: 6,
+        tickMs: 120, previewSide: 240, captureSide: 360, burst: 3, burstDelayMs: 0,
+        cooldownTicks: 8, cooldown: 0, unlockAfter: 4, awayTicks: 0,
+        lockedFace: null, stableCentre: null, triggerCount: 0, skipped: 0,
+        lastStatus: null, lastReport: null, lastCaptureAt: 0, history: []
+      },
+      capabilities: null, lastDiagnostics: null
     };
     this._lessonSeq = 0;
     this._lessonSig = '';
@@ -82,7 +90,8 @@
       'cameraFlash','btnCameraSound','btnCameraAutoRotate',
       'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','btnCameraConfirm','cameraFile',
       'cameraUploads','cameraUploadList','btnCameraAcceptAll',
-      'cameraSchemeFront','cameraSchemeUp','btnCameraSchemeApply','cameraSchemeInfo'];
+      'cameraSchemeFront','cameraSchemeUp','btnCameraSchemeApply','cameraSchemeInfo',
+      'btnCameraAuto','cameraLiveStatus'];
     for (var i = 0; i < ids.length; i++) this.el[ids[i]] = document.getElementById(ids[i]);
     this.bind();
     if (typeof window !== 'undefined' && window.innerWidth < 780 && this.el.hud) this.el.hud.classList.add('collapsed');
@@ -123,6 +132,7 @@
     on('btnCamera', function () { this.openCamera(); });
     on('btnCameraClose', function () { this.closeCamera(); });
     on('btnCameraShot', function () { this.captureFace(); });
+    on('btnCameraAuto', function () { this.toggleCameraAuto(); });
     on('btnCameraRetake', function () { this.retakeCameraFace(); });
     on('btnCameraSwitch', function () { this.switchCamera(); });
     on('btnCameraUpload', function () { if (this.el.cameraFile) this.el.cameraFile.click(); });
@@ -1226,6 +1236,7 @@
       } catch (e) {}
     }
     cam.stream = null;
+    this.cameraAutoStop();
     if (this.el.cameraVideo) {
       try { this.el.cameraVideo.pause(); } catch (e2) {}
       try { this.el.cameraVideo.srcObject = null; } catch (e3) {}
@@ -1244,6 +1255,7 @@
     cam.errors = [];
     cam.justAssembled = false;
     cam.assembling = false;
+    this.cameraAutoReset('open');
     if (this.el.cameraModal) this.el.cameraModal.classList.remove('hidden');
     if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
     this.renderCameraUI();
@@ -1292,6 +1304,7 @@
         return;
       }
       cam.stream = stream;
+      self.cameraAutoCapabilities(stream);
       var v = self.el.cameraVideo;
       if (v) {
         try {
@@ -1307,7 +1320,14 @@
       }
       if (self.el.btnCameraShot) self.el.btnCameraShot.disabled = false;
       self.cameraSetStatus('摄像头已开启（' + (cam.facing === 'user' ? '前置，预览未镜像（按引导摆正魔方即可）' : '后置') +
-        '）：请按引导依次展示 6 个面并点击「拍摄当前面」。可点「切换摄像头」切换前后镜头。');
+        '）：请按引导依次展示 6 个面；对准取景框并保持稳定会自动拍摄（也可点「拍摄当前面」手动拍摄）。可点「切换摄像头」切换前后镜头。');
+      self.cameraAutoReset('stream');
+      var ac0 = self.cameraAutoEnsure();
+      ac0.burstDelayMs = 45;
+      ac0.state = ac0.enabled ? 'armed' : 'idle';
+      if (!ac0.enabled) self.cameraAutoSetLive('disabled', CAMERA_AUTO_LIVE_TEXT.disabled, 'info');
+      else self.cameraAutoSetLive('searching', '自动拍摄已开启：' + CAMERA_AUTO_LIVE_TEXT.searching, 'info');
+      self.cameraAutoStart();
       self.renderCameraUI();
     }
     function onError(err, tried) {
@@ -1335,6 +1355,7 @@
   CubeApp.prototype.closeCamera = function () {
     this.camera.open = false;
     this.stopCameraStream();
+    this.camera.lastDiagnostics = null;
     if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
     if (this.el.cameraModal) this.el.cameraModal.classList.add('hidden');
   };
@@ -1368,6 +1389,532 @@
     }
     this.cameraSetStatus('正在切换摄像头（' + (this.camera.facing === 'environment' ? '后置' : '前置') + '）…');
     this.startCameraStream();
+  };
+﻿
+  // ---------------------------------------------------------------------
+  // Auto framing & quality-gated capture (Issue #7)
+  // ---------------------------------------------------------------------
+  // The live preview is analysed on every tick (CubeCamera.liveFrameReport):
+  // face detection, alignment against the same guide rectangle used for
+  // capture, perspective, sharpness, exposure, glare and occlusion.  Only a
+  // sustained run of `ready` frames (stableNeed, default 6) triggers a short
+  // burst (burst frames, best score selected - frames are never averaged),
+  // which then goes through the existing scanFrame three-state gate.  A
+  // software armed/triggered/cooldown/locked state machine prevents the same
+  // face from being captured twice in a row; presenting the next face (or
+  // moving the target away and back) re-arms.  Manual capture stays available
+  // as the recovery entry point.  All of this is device-agnostic; it has only
+  // been verified with synthetic frames / simulated video streams, not on a
+  // real phone camera.
+  var CAMERA_AUTO_LIVE_TEXT = {
+    idle: '等待摄像头画面…',
+    disabled: '自动拍摄已关闭：点击「自动拍摄：开」开启，或手动点「拍摄当前面」。',
+    searching: '寻找魔方：请把要采集的一个面放入取景框',
+    clipped: '魔方太靠边缘：请把整个面移到取景框内',
+    'move-closer': '离远一点：请靠近一些，让魔方面占满取景框',
+    'move-back': '太近了：请离远一些',
+    center: '请把魔方面移到取景框中央',
+    perspective: '角度太斜：请正对魔方面',
+    blur: '画面模糊：请保持手机稳定并稍等对焦',
+    dark: '光线太暗：请增加照明或换到明亮处',
+    bright: '光线过亮/过曝：请避开强光或降低曝光',
+    occluded: '有遮挡或反光：请移开手指/调整角度',
+    glare: '反光过强：请调整角度避开反光',
+    'wrong-face': '当前画面中心色与要采集的面不符：请确认展示的面（或调整 Front/Up 配色方案）',
+    ready: '可拍摄：请保持稳定',
+    capturing: '已就绪，正在自动拍摄…',
+    captured: '已自动采集 ✓',
+    review: '已采集但置信度不足：请在下方确认或重拍',
+    locked: '本面已采集：请移开并展示下一面',
+    cooldown: '已拍摄，请稍候…',
+    done: '六面已采集完成 ✓：请点击「校验并载入 3D」',
+    'no-frame': '无法读取预览帧：请检查摄像头画面，或手动点「拍摄当前面」'
+  };
+  var CAMERA_AUTO_LEVEL = {
+    idle: 'info', disabled: 'info', searching: 'info', 'no-frame': 'warn',
+    clipped: 'warn', 'move-closer': 'warn', 'move-back': 'warn', center: 'warn', perspective: 'warn',
+    blur: 'warn', dark: 'warn', bright: 'warn', occluded: 'warn', glare: 'warn', 'wrong-face': 'bad',
+    ready: 'ready', capturing: 'ready', captured: 'ready', review: 'warn', locked: 'ready',
+    cooldown: 'info', done: 'ready', unstable: 'warn'
+  };
+
+  CubeApp.prototype.cameraAutoEnsure = function () {
+    var cam = this.camera;
+    if (!cam) return null;
+    var ac = cam.autoCapture;
+    if (!ac || typeof ac !== 'object') ac = cam.autoCapture = {};
+    if (ac.enabled == null) ac.enabled = true;
+    if (ac.state == null) ac.state = 'idle';
+    if (ac.stableCount == null) ac.stableCount = 0;
+    if (ac.stableNeed == null) ac.stableNeed = 6;
+    if (ac.tickMs == null) ac.tickMs = 120;
+    if (ac.previewSide == null) ac.previewSide = 240;
+    if (ac.captureSide == null) ac.captureSide = 360;
+    if (ac.burst == null) ac.burst = 3;
+    if (ac.burstDelayMs == null) ac.burstDelayMs = 0;
+    if (ac.cooldownTicks == null) ac.cooldownTicks = 8;
+    if (ac.cooldown == null) ac.cooldown = 0;
+    if (ac.unlockAfter == null) ac.unlockAfter = 4;
+    if (ac.awayTicks == null) ac.awayTicks = 0;
+    if (ac.lockedFace === undefined) ac.lockedFace = null;
+    if (ac.stableCentre === undefined) ac.stableCentre = null;
+    if (ac.triggerCount == null) ac.triggerCount = 0;
+    if (ac.skipped == null) ac.skipped = 0;
+    if (!ac.history) ac.history = [];
+    return ac;
+  };
+
+  // Feature-detect camera track capabilities (never assume support): focus /
+  // exposure / white-balance continuous modes are only requested when the
+  // track reports them; failures (sync throw or rejected promise) are
+  // swallowed and recorded in cam.capabilities.errors.
+  CubeApp.prototype.cameraAutoCapabilities = function (stream) {
+    var cam = this.camera;
+    var out = {
+      hasCapabilities: false, focusMode: null, exposureMode: null, whiteBalanceMode: null,
+      zoom: null, wanted: {}, applied: [], errors: []
+    };
+    try {
+      var tracks = stream && stream.getVideoTracks ? stream.getVideoTracks() : (stream && stream.getTracks ? stream.getTracks() : []);
+      var track = tracks && tracks.length ? tracks[0] : null;
+      if (track && typeof track.getCapabilities === 'function') {
+        var caps = track.getCapabilities() || {};
+        out.hasCapabilities = true;
+        out.focusMode = caps.focusMode ? caps.focusMode.slice() : null;
+        out.exposureMode = caps.exposureMode ? caps.exposureMode.slice() : null;
+        out.whiteBalanceMode = caps.whiteBalanceMode ? caps.whiteBalanceMode.slice() : null;
+        out.zoom = caps.zoom ? { min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step } : null;
+        var want = {};
+        if (out.focusMode && out.focusMode.indexOf('continuous') >= 0) want.focusMode = 'continuous';
+        if (out.exposureMode && out.exposureMode.indexOf('continuous') >= 0) want.exposureMode = 'continuous';
+        if (out.whiteBalanceMode && out.whiteBalanceMode.indexOf('continuous') >= 0) want.whiteBalanceMode = 'continuous';
+        out.wanted = want;
+        var keys = Object.keys(want);
+        if (keys.length && typeof track.applyConstraints === 'function') {
+          try {
+            var p = track.applyConstraints({ advanced: [want] });
+            if (p && typeof p.catch === 'function') {
+              p.catch(function (e) { out.errors.push(String((e && e.name) || e)); });
+            }
+            out.applied = keys;
+          } catch (e2) { out.errors.push(String((e2 && e2.name) || e2)); }
+        }
+      }
+    } catch (e) { out.errors.push(String((e && e.name) || e)); }
+    cam.capabilities = out;
+    return out;
+  };
+
+  CubeApp.prototype.cameraAutoSetLive = function (code, text, level) {
+    var ac = this.cameraAutoEnsure();
+    if (!ac) return;
+    ac.lastStatus = { code: code || '', text: text || '', level: level || 'info', at: Date.now() };
+    var el = this.el || {};
+    if (el.cameraLiveStatus) {
+      if (el.cameraLiveStatus.textContent !== text) {
+        try { el.cameraLiveStatus.textContent = text || ''; } catch (e) {}
+      }
+      if (el.cameraLiveStatus.classList) {
+        var lv = ['live-ready', 'live-warn', 'live-bad', 'live-info'];
+        for (var i = 0; i < lv.length; i++) el.cameraLiveStatus.classList.remove(lv[i]);
+        el.cameraLiveStatus.classList.add('live-' + (level || 'info'));
+      }
+    }
+    var box = el.cameraGuideBox;
+    if (box && box.classList) {
+      var bc = ['live-ready', 'live-warn', 'live-bad'];
+      for (var j = 0; j < bc.length; j++) box.classList.remove(bc[j]);
+      if (level === 'ready') box.classList.add('live-ready');
+      else if (level === 'bad') box.classList.add('live-bad');
+      else if (level === 'warn') box.classList.add('live-warn');
+    }
+  };
+
+  CubeApp.prototype.cameraAutoReset = function (reason) {
+    var ac = this.cameraAutoEnsure();
+    if (!ac) return;
+    ac.stableCount = 0;
+    ac.stableCentre = null;
+    ac.lockedFace = null;
+    ac.awayTicks = 0;
+    ac.cooldown = 0;
+    ac.state = (this.camera && this.camera.stream && ac.enabled) ? 'armed' : 'idle';
+    ac.lastResetReason = reason || '';
+  };
+
+  CubeApp.prototype.cameraAutoStart = function () {
+    var self = this;
+    var ac = this.cameraAutoEnsure();
+    if (!ac || this._camAutoTimer) return;
+    if (typeof setInterval !== 'function') return;
+    var interval = ac.tickMs || 120;
+    this._camAutoTimer = setInterval(function () {
+      try { self.cameraAutoTick(); } catch (e) {}
+    }, interval);
+    if (this._camAutoTimer && this._camAutoTimer.unref) this._camAutoTimer.unref();
+  };
+
+  CubeApp.prototype.cameraAutoStop = function () {
+    if (this._camAutoTimer) {
+      try { clearInterval(this._camAutoTimer); } catch (e) {}
+      this._camAutoTimer = null;
+    }
+    var ac = this.cameraAutoEnsure();
+    if (!ac) return;
+    ac.state = 'idle';
+    ac.stableCount = 0;
+    ac.stableCentre = null;
+    ac.awayTicks = 0;
+    ac.cooldown = 0;
+    ac.lastReport = null;
+    if (ac.enabled && ac.lastStatus) ac.lastStatus = null;
+    var el = this.el || {};
+    if (el.cameraGuideBox && el.cameraGuideBox.classList) {
+      el.cameraGuideBox.classList.remove('live-ready', 'live-warn', 'live-bad');
+    }
+    if (el.cameraLiveStatus) {
+      if (el.cameraLiveStatus.classList) {
+        var lv = ['live-ready', 'live-warn', 'live-bad', 'live-info'];
+        for (var i = 0; i < lv.length; i++) el.cameraLiveStatus.classList.remove(lv[i]);
+      }
+      if (!ac.enabled) el.cameraLiveStatus.textContent = CAMERA_AUTO_LIVE_TEXT.disabled;
+      else el.cameraLiveStatus.textContent = '';
+    }
+  };
+
+  CubeApp.prototype.toggleCameraAuto = function () {
+    var ac = this.cameraAutoEnsure();
+    if (!ac) return false;
+    ac.enabled = !ac.enabled;
+    ac.stableCount = 0;
+    ac.stableCentre = null;
+    ac.lockedFace = null;
+    ac.awayTicks = 0;
+    ac.cooldown = 0;
+    ac.state = ac.enabled && this.camera.stream ? 'armed' : 'idle';
+    if (!ac.enabled) this.cameraAutoSetLive('disabled', CAMERA_AUTO_LIVE_TEXT.disabled, 'info');
+    else if (this.camera.stream) this.cameraAutoSetLive('searching', '自动拍摄已开启：' + CAMERA_AUTO_LIVE_TEXT.searching, 'info');
+    else this.cameraAutoSetLive('idle', CAMERA_AUTO_LIVE_TEXT.idle, 'info');
+    this.renderCameraUI();
+    return ac.enabled;
+  };
+
+  // One preview analysis + state machine step.  Deterministic and synchronous
+  // except for the optional burst delay (burstDelayMs > 0 in the browser).
+  CubeApp.prototype.cameraAutoTick = function () {
+    var cam = this.camera;
+    if (!cam) return null;
+    var ac = this.cameraAutoEnsure();
+    if (!ac) return null;
+    ac.ticks = (ac.ticks || 0) + 1;
+    if (ac.cooldown > 0) ac.cooldown--;
+    var v = this.el && this.el.cameraVideo;
+    var hasStream = !!(cam.stream && v && v.videoWidth > 0 && v.videoHeight > 0);
+    if (!ac.enabled) {
+      ac.state = 'idle';
+      ac.stableCount = 0;
+      this.cameraAutoSetLive('disabled', CAMERA_AUTO_LIVE_TEXT.disabled, 'info');
+      return { state: 'idle', report: null, triggered: false, stored: false, enabled: false };
+    }
+    if (!cam.open || !hasStream) {
+      ac.state = 'idle';
+      ac.stableCount = 0;
+      this.cameraAutoSetLive('idle', CAMERA_AUTO_LIVE_TEXT.idle, 'info');
+      return { state: 'idle', report: null, triggered: false, stored: false };
+    }
+    var face = cam.activeFace;
+    var missing = [];
+    for (var i = 0; i < CAMERA_FACES.length; i++) if (!cam.faces[CAMERA_FACES[i]]) missing.push(CAMERA_FACES[i]);
+    if (!missing.length) {
+      ac.state = 'locked';
+      ac.stableCount = 0;
+      this.cameraAutoSetLive('done', CAMERA_AUTO_LIVE_TEXT.done, 'ready');
+      return { state: 'locked', report: null, triggered: false, stored: false, done: true };
+    }
+    if (ac.lockedFace && ac.lockedFace !== face) {
+      ac.lockedFace = null;
+      ac.awayTicks = 0;
+      ac.stableCount = 0;
+      ac.stableCentre = null;
+    }
+    if (ac.cooldown > 0) {
+      ac.state = 'cooldown';
+      this.cameraAutoSetLive('cooldown', CAMERA_AUTO_LIVE_TEXT.cooldown, 'info');
+      return { state: 'cooldown', report: null, triggered: false, stored: false };
+    }
+    var frame = this.cameraGrabFrame(ac.previewSide);
+    if (!frame.ok) {
+      ac.state = 'idle';
+      ac.stableCount = 0;
+      this.cameraAutoSetLive('no-frame', CAMERA_AUTO_LIVE_TEXT['no-frame'], 'warn');
+      return { state: 'idle', report: null, triggered: false, stored: false, error: frame.error };
+    }
+    if (!CAMERA || !CAMERA.liveFrameReport) return null;
+    var report = CAMERA.liveFrameReport(frame.data, frame.width, frame.height, {
+      face: face, whiteBalance: cam.whiteBalance || null
+    });
+    ac.lastReport = report;
+    var wrongFace = !!(report.centreColor && report.centreColor !== face &&
+      report.centreConfidence >= 0.6 && report.unknownCells === 0 && !report.blurred);
+    if (ac.lockedFace === face) {
+      if (!report.ready && !wrongFace) ac.awayTicks++; else ac.awayTicks = 0;
+      if (ac.awayTicks >= ac.unlockAfter) {
+        ac.lockedFace = null;
+        ac.awayTicks = 0;
+        ac.stableCount = 0;
+        ac.stableCentre = null;
+        ac.state = 'armed';
+        return { state: 'armed', report: report, triggered: false, stored: false, unlocked: true };
+      }
+      ac.state = 'locked';
+      var lentry = cam.faces[face];
+      var isReview = !!(lentry && (lentry.status === 'review' || lentry.needsConfirm));
+      var lcode = isReview ? 'review' : 'locked';
+      this.cameraAutoSetLive(lcode, CAMERA_AUTO_LIVE_TEXT[lcode], isReview ? 'warn' : 'ready');
+      return { state: 'locked', report: report, triggered: false, stored: false, code: lcode };
+    }
+    if (!report.ready || wrongFace) {
+      var code = wrongFace ? 'wrong-face' : report.status;
+      var level = CAMERA_AUTO_LEVEL[code] || 'info';
+      var text = CAMERA_AUTO_LIVE_TEXT[code] || ('当前状态：' + code);
+      if (code === 'wrong-face') {
+        var zhW = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+        text = '当前画面中心色识别为 ' + report.centreColor + '（' + (zhW[report.centreColor] || '') +
+          '），与要采集的 ' + face + ' 面（' + (zhW[face] || '') + '）不符：请换面或调整 Front/Up 配色方案';
+      } else if (code === 'occluded') {
+        text += '（未识别 ' + report.unknownCells + ' 格 / 混合 ' + report.mixedCells + ' 格）';
+      } else if (code === 'glare') {
+        text += '（反光 ' + report.glareCells + ' 格）';
+      }
+      ac.stableCount = 0;
+      ac.stableCentre = null;
+      ac.state = 'armed';
+      this.cameraAutoSetLive(code, text, level);
+      return { state: 'armed', report: report, triggered: false, stored: false, code: code, stableCount: 0 };
+    }
+    var ctr = report.centreColor || face;
+    if (ac.stableCentre == null) ac.stableCentre = ctr;
+    if (ac.stableCentre === ctr) ac.stableCount++;
+    else { ac.stableCentre = ctr; ac.stableCount = 1; }
+    ac.state = 'armed';
+    var need = ac.stableNeed || 6;
+    if (ac.stableCount < need) {
+      this.cameraAutoSetLive('ready', '可拍摄：请保持稳定（' + ac.stableCount + '/' + need + '）…', 'ready');
+      return { state: 'armed', report: report, triggered: false, stored: false, code: 'ready', stableCount: ac.stableCount };
+    }
+    ac.state = 'triggered';
+    ac.stableCount = 0;
+    this.cameraAutoSetLive('capturing', CAMERA_AUTO_LIVE_TEXT.capturing, 'ready');
+    ac.lastTriggerResult = null;
+    var res = this.cameraAutoCapture(face, report, frame);
+    return res || { state: ac.state, report: report, triggered: true, stored: false, pending: ac.state === 'triggered' };
+  };
+
+  // Short burst around the trigger point: grab up to `burst` frames, analyse
+  // each independently and keep the best-scoring READY frame (frames are never
+  // averaged).  If none of the burst frames is ready the capture is aborted
+  // (nothing is stored) and the loop cools down before re-arming.
+  CubeApp.prototype.cameraAutoCapture = function (face, previewReport, previewFrame) {
+    var self = this;
+    var cam = this.camera;
+    var ac = this.cameraAutoEnsure();
+    ac.state = 'triggered';
+    var burstN = Math.max(1, Math.min(5, ac.burst | 0 || 3));
+    var frames = [];
+    var attempts = 0;
+    function step() {
+      attempts++;
+      var f = self.cameraGrabFrame(ac.captureSide || 360);
+      if (f.ok) {
+        var rep = (CAMERA && CAMERA.liveFrameReport)
+          ? CAMERA.liveFrameReport(f.data, f.width, f.height, { face: face, whiteBalance: cam.whiteBalance || null }) : null;
+        if (rep) frames.push({ frame: f, report: rep });
+      }
+      if (attempts < burstN) {
+        if (ac.burstDelayMs > 0 && typeof setTimeout === 'function') {
+          var t = setTimeout(step, ac.burstDelayMs);
+          if (t && t.unref) t.unref();
+          return;
+        }
+        step();
+        return;
+      }
+      self.cameraAutoFinalize(face, previewReport, previewFrame, frames);
+    }
+    step();
+    if (ac.lastTriggerResult) return ac.lastTriggerResult;
+    return { state: ac.state, triggered: true, stored: false, pending: ac.state === 'triggered' };
+  };
+
+  CubeApp.prototype.cameraAutoFailureStage = function (report, scan, entry) {
+    if (entry && entry.ok) return null;
+    if (scan && (scan.status === 'review' || scan.needsConfirm)) return 'colour-confidence';
+    if (!report) return 'frame';
+    if (report.status === 'searching') return 'face-detect';
+    if (report.status === 'clipped' || report.status === 'move-closer' || report.status === 'move-back' ||
+        report.status === 'center' || report.status === 'perspective') return 'geometry';
+    if (report.status === 'blur') return 'focus';
+    if (report.status === 'dark' || report.status === 'bright') return 'exposure';
+    if (report.status === 'occluded' || report.status === 'glare') return 'occlusion-glare';
+    if (scan && scan.centerMismatch) return 'orientation-face-id';
+    if (scan && scan.warnings && scan.warnings.length) return 'colour-classification';
+    if (report.unknownCells > 0 || report.mixedCells > 0) return 'sampling';
+    if (entry && !entry.centerOk) return 'orientation-face-id';
+    return 'cubie-assembly';
+  };
+
+  CubeApp.prototype.cameraAutoRecordDiagnostics = function (diag, framesKeep) {
+    var cam = this.camera;
+    var ac = this.cameraAutoEnsure();
+    cam.lastDiagnostics = {
+      face: diag.face, at: diag.at, source: 'auto', burst: diag.burst,
+      selectedIndex: diag.selectedIndex, preview: diag.preview, captured: diag.captured,
+      scan: diag.scan || null, stored: diag.stored, failureStage: diag.failureStage,
+      frames: framesKeep
+    };
+    var scores = [];
+    for (var i = 0; i < diag.burst.length; i++) scores.push(diag.burst[i].score);
+    ac.history.push({
+      face: diag.face, at: diag.at, selectedIndex: diag.selectedIndex, burstScores: scores,
+      previewStatus: diag.preview ? diag.preview.status : null,
+      capturedStatus: diag.captured ? diag.captured.status : null,
+      stored: diag.stored, failureStage: diag.failureStage
+    });
+    if (ac.history.length > 12) ac.history.shift();
+  };
+
+  CubeApp.prototype.cameraAutoFinalize = function (face, previewReport, previewFrame, frames) {
+    var cam = this.camera;
+    var ac = this.cameraAutoEnsure();
+    var best = null, bestIdx = -1;
+    var burstSummary = [];
+    for (var b = 0; b < frames.length; b++) {
+      var rp = frames[b].report;
+      burstSummary.push({
+        score: rp ? rp.score : null,
+        status: rp ? rp.status : 'no-frame',
+        ready: !!(rp && rp.ready),
+        sharpness: rp ? rp.sharpness.ratio : null
+      });
+      if (!rp || !rp.ready) continue;
+      if (!best || rp.score > best.report.score) { best = frames[b]; bestIdx = b; }
+    }
+    var diag = {
+      face: face, at: Date.now(), source: 'auto', burst: burstSummary, selectedIndex: bestIdx,
+      preview: previewReport ? {
+        status: previewReport.status, score: previewReport.score, sizeRatio: previewReport.sizeRatio,
+        offset: previewReport.offset, aspect: previewReport.aspect, sharpness: previewReport.sharpness,
+        meanLuma: previewReport.meanLuma, overexposed: previewReport.overexposed,
+        unknownCells: previewReport.unknownCells, mixedCells: previewReport.mixedCells,
+        glareCells: previewReport.glareCells, centreColor: previewReport.centreColor,
+        centreConfidence: previewReport.centreConfidence, colors: previewReport.colors,
+        samples: previewReport.samples, quad: previewReport.quad, rect: previewReport.rect
+      } : null,
+      captured: null,
+      scan: null,
+      stored: null,
+      failureStage: null
+    };
+    var framesKeep = {
+      preview: previewFrame ? { width: previewFrame.width, height: previewFrame.height, bytes: previewFrame.data.length } : null,
+      captured: best ? { width: best.frame.width, height: best.frame.height, bytes: best.frame.data.length } : null,
+      previewData: previewFrame || null,
+      capturedData: best ? best.frame : null
+    };
+    if (!best) {
+      ac.state = 'cooldown';
+      ac.cooldown = ac.cooldownTicks;
+      ac.lockedFace = null;
+      ac.stableCount = 0;
+      ac.stableCentre = null;
+      ac.skipped++;
+      diag.failureStage = 'stability';
+      diag.stored = { ok: false, status: 'aborted', reason: 'burst-no-ready' };
+      this.cameraAutoRecordDiagnostics(diag, framesKeep);
+      this.cameraAutoSetLive('cooldown', '自动拍摄已取消：触发瞬间画面变化或不够清晰，请保持稳定后重试。', 'warn');
+      ac.lastTriggerResult = { state: ac.state, triggered: true, stored: false, reason: 'burst-no-ready', face: face, report: previewReport, diag: diag };
+      return ac.lastTriggerResult;
+    }
+    diag.captured = {
+      status: best.report.status, score: best.report.score, ready: best.report.ready,
+      sizeRatio: best.report.sizeRatio, offset: best.report.offset, aspect: best.report.aspect,
+      sharpness: best.report.sharpness, meanLuma: best.report.meanLuma, overexposed: best.report.overexposed,
+      unknownCells: best.report.unknownCells, mixedCells: best.report.mixedCells, glareCells: best.report.glareCells,
+      centreColor: best.report.centreColor, centreConfidence: best.report.centreConfidence,
+      colors: best.report.colors, samples: best.report.samples, quad: best.report.quad, rect: best.report.rect
+    };
+    ac.triggerCount++;
+    ac.lastCaptureAt = diag.at;
+    cam.lastScanEntry = null;
+    this.applyCapturedFrame(face, best.frame.data, best.frame.width, best.frame.height, 'camera', {
+      quad: best.report.quad, auto: true, rejectFail: true
+    });
+    var entry = cam.faces[face] || null;
+    var se = cam.lastScanEntry || null;
+    diag.scan = se ? {
+      ok: !!se.ok, status: se.status,
+      colors: se.colors ? se.colors.slice() : null,
+      confidences: se.confidences ? se.confidences.slice() : null,
+      uncertain: se.uncertain ? se.uncertain.slice() : null,
+      lowConfidence: (se.lowConfidence || []).slice(),
+      centerMismatch: !!se.centerMismatch,
+      warnings: (se.warnings || []).slice()
+    } : null;
+    diag.stored = entry ? { ok: !!entry.ok, status: entry.status, source: entry.source }
+      : { ok: false, status: 'rejected', reason: cam.lastFeedback ? (cam.lastFeedback.reason || 'scan-fail') : 'scan-fail' };
+    diag.failureStage = this.cameraAutoFailureStage(best.report, diag.scan, entry);
+    ac.stableCount = 0;
+    ac.stableCentre = null;
+    ac.cooldown = ac.cooldownTicks;
+    if (entry && entry.ok) {
+      ac.state = cam.stream ? 'armed' : 'idle';
+      ac.lockedFace = null;
+      var nextFace = this.cameraNextFace(face);
+      this.cameraAutoSetLive('captured', face + ' 面已自动采集 ✓ ' +
+        (nextFace ? ('请展示下一面 ' + nextFace + '…') : '六面已齐：请点击「校验并载入 3D」'), 'ready');
+      ac.lastTriggerResult = { state: ac.state, triggered: true, stored: true, ok: true, face: face, report: best.report, diag: diag };
+    } else if (entry) {
+      var isRev = entry.status === 'review' || !!entry.needsConfirm;
+      ac.state = 'locked';
+      ac.lockedFace = face;
+      this.cameraAutoSetLive(isRev ? 'review' : 'locked', CAMERA_AUTO_LIVE_TEXT[isRev ? 'review' : 'locked'], isRev ? 'warn' : 'ready');
+      ac.lastTriggerResult = { state: ac.state, triggered: true, stored: true, ok: false, review: isRev, face: face, report: best.report, diag: diag };
+    } else {
+      ac.state = 'cooldown';
+      ac.lockedFace = null;
+      ac.lastTriggerResult = { state: ac.state, triggered: true, stored: false, ok: false, face: face, report: best.report, diag: diag };
+    }
+    this.cameraAutoRecordDiagnostics(diag, framesKeep);
+    return ac.lastTriggerResult;
+  };
+
+  // Read-only summary of the latest auto capture (per-stage diagnostics) and
+  // the in-memory pipeline artifacts kept for the most recent capture
+  // (preview frame, captured frame, samples, per-cell colours/confidence).
+  CubeApp.prototype.cameraDiagnostics = function () {
+    var cam = this.camera;
+    var ac = this.cameraAutoEnsure();
+    var d = cam.lastDiagnostics || null;
+    var out = {
+      auto: {
+        enabled: ac.enabled, state: ac.state, stableCount: ac.stableCount, stableNeed: ac.stableNeed,
+        triggerCount: ac.triggerCount, skipped: ac.skipped, cooldown: ac.cooldown,
+        lockedFace: ac.lockedFace,
+        lastStatus: ac.lastStatus ? { code: ac.lastStatus.code, text: ac.lastStatus.text } : null
+      },
+      capabilities: cam.capabilities || null,
+      last: null,
+      history: (ac.history || []).slice(-6)
+    };
+    if (d) {
+      out.last = {
+        face: d.face, at: d.at, source: d.source, burst: d.burst, selectedIndex: d.selectedIndex,
+        preview: d.preview, captured: d.captured, scan: d.scan, stored: d.stored,
+        failureStage: d.failureStage,
+        frames: d.frames ? { preview: d.frames.preview, captured: d.frames.captured } : null
+      };
+    }
+    return out;
   };
 
   // ---------------------------------------------------------------------
@@ -1473,6 +2020,7 @@
     }
     var st = this.cameraSchemeState();
     cam.activeFace = st.centers.U;
+    this.cameraAutoReset('scheme');
     var planText = [];
     for (var i = 0; i < CAMERA_FACES.length; i++) {
       var slot = CAMERA_FACES[i];
@@ -1497,6 +2045,10 @@
     if (CAMERA_FACES.indexOf(face) < 0) return;
     this.camera.activeFace = face;
     this.camera.errors = [];
+    this.cameraAutoReset('face');
+    // Selecting a face that already has a result starts locked (no accidental
+    // overwrite); moving the target away re-arms it for an explicit re-capture.
+    if (this.camera.faces[face]) this.cameraAutoEnsure().lockedFace = face;
     this.renderCameraUI();
   };
 
@@ -1511,31 +2063,56 @@
     return null;
   };
 
-  CubeApp.prototype.captureFace = function () {
+  // Read one frame from the live <video> into a canvas at `maxSide` (longest
+  // side capped; the full frame aspect ratio is preserved, never the CSS
+  // display size).  Shared by manual captureFace() and the Issue #7 auto
+  // framing loop so preview analysis and capture agree on geometry.
+  CubeApp.prototype.cameraGrabFrame = function (maxSide) {
     var cam = this.camera;
-    var v = this.el.cameraVideo;
-    if (!cam.stream || !v || !v.videoWidth || !v.videoHeight) {
-      this.cameraSetStatus('摄像头画面尚未就绪：请确认已授权并等待预览出现；也可改用「上传 6 张照片」或「内置模拟样例」。');
-      this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'video-not-ready' });
-      return false;
-    }
-    if (typeof document === 'undefined' || !document.createElement) {
-      this.cameraSetStatus('当前环境无法读取视频帧，请改用「上传 6 张照片」。');
-      this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'no-document' });
-      return false;
-    }
+    var v = this.el && this.el.cameraVideo;
+    if (!cam || !cam.stream || !v || !v.videoWidth || !v.videoHeight) return { ok: false, error: 'video-not-ready' };
+    if (typeof document === 'undefined' || !document.createElement) return { ok: false, error: 'no-document' };
     var sw = v.videoWidth, sh = v.videoHeight;
-    var scale = Math.min(1, 360 / Math.max(sw, sh));
+    var scale = Math.min(1, (maxSide || 360) / Math.max(sw, sh));
     var w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
     var cv = document.createElement('canvas');
-    if (!cv || !cv.getContext) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'no-canvas' }); return false; }
+    if (!cv || !cv.getContext) return { ok: false, error: 'no-canvas' };
     cv.width = w; cv.height = h;
     var ctx = cv.getContext('2d');
-    if (!ctx) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'no-2d-context' }); return false; }
-    try { ctx.drawImage(v, 0, 0, w, h); } catch (e) { this.cameraSetStatus('无法绘制视频帧，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'draw-failed' }); return false; }
+    if (!ctx) return { ok: false, error: 'no-2d-context' };
+    try { ctx.drawImage(v, 0, 0, w, h); } catch (e) { return { ok: false, error: 'draw-failed' }; }
     var img;
-    try { img = ctx.getImageData(0, 0, w, h); } catch (e2) { this.cameraSetStatus('无法读取视频像素，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'getimagedata-failed' }); return false; }
-    return this.applyCapturedFrame(cam.activeFace, img.data, w, h, 'camera', { detect: false });
+    try { img = ctx.getImageData(0, 0, w, h); } catch (e2) { return { ok: false, error: 'getimagedata-failed' }; }
+    return { ok: true, data: img.data, width: w, height: h };
+  };
+
+  var CAMERA_FRAME_ERROR_TEXT = {
+    'video-not-ready': '摄像头画面尚未就绪：请确认已授权并等待预览出现；也可改用「上传 6 张照片」或「内置模拟样例」。',
+    'no-document': '当前环境无法读取视频帧，请改用「上传 6 张照片」。',
+    'no-canvas': '当前浏览器无法读取视频帧，请改用「上传 6 张照片」。',
+    'no-2d-context': '当前浏览器无法读取视频帧，请改用「上传 6 张照片」。',
+    'draw-failed': '无法绘制视频帧，请改用「上传 6 张照片」。',
+    'getimagedata-failed': '无法读取视频像素，请改用「上传 6 张照片」。'
+  };
+
+  CubeApp.prototype.captureFace = function () {
+    var cam = this.camera;
+    var face = cam.activeFace;
+    var f = this.cameraGrabFrame(360);
+    if (!f.ok) {
+      this.cameraSetStatus(CAMERA_FRAME_ERROR_TEXT[f.error] || '无法读取视频帧，请改用「上传 6 张照片」。');
+      this.cameraCaptureFeedback(face, 'fail', { reason: f.error });
+      return false;
+    }
+    var ok = this.applyCapturedFrame(face, f.data, f.width, f.height, 'camera', { detect: false });
+    var ac = this.cameraAutoEnsure();
+    ac.stableCount = 0;
+    ac.stableCentre = null;
+    ac.cooldown = ac.cooldownTicks;
+    var entry = cam.faces[face];
+    ac.lockedFace = (entry && !entry.ok) ? face : null;
+    ac.state = ac.enabled && cam.stream ? 'armed' : 'idle';
+    return ok;
   };
 
   CubeApp.prototype.retakeCameraFace = function () {
@@ -1544,6 +2121,7 @@
     var f = cam.activeFace;
     cam.faces[f] = null;
     cam.errors = [];
+    this.cameraAutoReset('retake');
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
     this.cameraSetStatus('已清除 ' + f + ' 面：请重新展示 ' + f + ' 面（' + (zh[f] || '') + '）并拍摄，或上传图片 / 使用模拟样例。');
     this.renderCameraUI();
@@ -1559,6 +2137,8 @@
     cam.errors = [];
     cam.schemeConfirm = null;
     cam.activeFace = this.cameraSchemeState().centers.U;
+    cam.lastDiagnostics = null;
+    this.cameraAutoReset('reset');
     this.cameraSetStatus('已清空六面识别结果与待确认照片，请重新采集（当前配色方案保持不变）。');
     this.renderCameraUI();
   };
@@ -1662,6 +2242,14 @@
     }
     var fbKind = entry.ok ? 'ok' : ((entry.status === 'review' || entry.needsConfirm) ? 'review' : 'fail');
     if (entry.source === 'camera') this.cameraCaptureFeedback(face, fbKind, { covered: wasCovered });
+    if (entry.source !== 'camera') {
+      var acS = this.cameraAutoEnsure();
+      if (acS) {
+        acS.stableCount = 0;
+        acS.stableCentre = null;
+        if (entry.ok && acS.lockedFace === face) acS.lockedFace = null;
+      }
+    }
     this.renderCameraUI();
   };
 
@@ -1676,7 +2264,8 @@
       knownCenter: face,
       whiteBalance: cam.whiteBalance || null
     };
-    if (opts.detect) scanOpts.fallbackRect = CAMERA.defaultGuideRect(w, h);
+    if (opts.quad && opts.quad.length === 4) scanOpts.quad = opts.quad;
+    else if (opts.detect) scanOpts.fallbackRect = CAMERA.defaultGuideRect(w, h);
     else scanOpts.rect = CAMERA.defaultGuideRect(w, h);
     var res;
     try {
@@ -1687,6 +2276,7 @@
       return false;
     }
     var entry = this.cameraEntryFromScan(res, source || 'camera');
+    cam.lastScanEntry = entry;
     // Issue #5: the scheme centre is fixed and never depends on visual
     // classification.  A clearly readable, different physical centre is
     // still a strong signal that the wrong face is on camera, so flag it
@@ -1706,6 +2296,17 @@
       entry.needsConfirm = false;
       entry.warnings = ['中心块视觉识别为 ' + vc + '（' + (zh[vc] || '') + '），与配色方案指定的 ' +
         face + ' 面（' + (zh[face] || '') + '）不符：请确认展示的面或调整 Front/Up 配色方案（中心格仍按方案固定）'].concat(entry.warnings || []);
+    }
+    // Issue #7: automatic captures never write a failed recognition into the
+    // formal six-face state; the live quality gate already rejects low-quality
+    // frames, so a residual fail here (e.g. centre mismatch / occluded cell)
+    // is reported as a readable retry reason instead of being stored.
+    if (opts.rejectFail && entry.status === 'fail') {
+      this.cameraSetStatus(face + ' 面（' + (zh[face] || '') + '）自动采集未通过识别校验：' +
+        ((entry.warnings && entry.warnings[0]) || '画面质量不足') +
+        '。本次结果不会写入六面状态，请调整后重试（或手动点「拍摄当前面」）。');
+      this.cameraCaptureFeedback(face, 'fail', { reason: entry.centerMismatch ? 'center-mismatch' : 'scan-fail' });
+      return false;
     }
     this.cameraStoreFace(face, entry, res.whiteBalance);
     return true;
@@ -2291,6 +2892,8 @@
       if (!res.ok) allOk = false;
     }
     cam.activeFace = stDemo.centers.U;
+    cam.lastDiagnostics = null;
+    this.cameraAutoReset('demo');
     this.cameraSetStatus(allOk
       ? '已载入内置模拟样例（离线合成的六面 3×3 图像，用于无摄像头时体验完整流程）。点击「校验并载入 3D」写入魔方并可直接自动复原。'
       : '内置模拟样例识别存在告警：可点击网格手动改色，或重新载入。');
@@ -2333,6 +2936,7 @@
     e.needsConfirm = false;
     e.status = 'ok';
     cam.errors = [];
+    this.cameraAutoReset('confirm');
     var next = this.cameraNextFace(f);
     if (next) {
       cam.activeFace = next;
@@ -2538,6 +3142,28 @@
         if (pendingByFace[pit.face]) { pendingConflict.push(pit.face); continue; }
         pendingByFace[pit.face] = pit;
       }
+      // Pending uploads were analysed at import time, possibly before the
+      // U-face white balance existed.  Assembling from pending photos is one
+      // whole-cube operation, so re-scan them with the best available session
+      // white balance (the adopted one, otherwise the pending U photo's own):
+      // pure - item.result and cam.faces are not modified here.
+      var pendingWb = (cam.whiteBalance && cam.whiteBalance.length === 3) ? cam.whiteBalance : null;
+      if (!pendingWb && pendingByFace.U && pendingByFace.U.result &&
+          pendingByFace.U.result.whiteBalance && pendingByFace.U.result.whiteBalance.length === 3) {
+        pendingWb = pendingByFace.U.result.whiteBalance.slice();
+      }
+      var pendingRescan = {};
+      if (pendingWb) {
+        for (var pf in pendingByFace) {
+          if (!Object.prototype.hasOwnProperty.call(pendingByFace, pf)) continue;
+          var pit2 = pendingByFace[pf];
+          var sc2 = null;
+          try {
+            sc2 = this.scanUploadPhoto(pit2.frame, pit2.rotation, pf, pendingWb);
+          } catch (eSc) { sc2 = null; }
+          if (sc2 && sc2.res && this.cameraFlatGrid(sc2.res.colors)) pendingRescan[pf] = sc2.res;
+        }
+      }
       for (i = 0; i < CAMERA_FACES.length; i++) {
         f = CAMERA_FACES[i];
         var e = cam.faces[f];
@@ -2546,7 +3172,7 @@
         if (e && eFlat) {
           srcEntry = e;
         } else if (pendingByFace[f]) {
-          var pr = pendingByFace[f].result;
+          var pr = pendingRescan[f] || pendingByFace[f].result;
           var pFlat = pr ? this.cameraFlatGrid(pr.colors) : null;
           if (pFlat) {
             srcEntry = {
@@ -2882,6 +3508,10 @@
     if (el.btnCameraShot) el.btnCameraShot.disabled = !cam.stream;
     if (el.btnCameraAssemble) el.btnCameraAssemble.disabled = !!(cam.assembling || cam.justAssembled);
     if (el.btnCameraSound) el.btnCameraSound.textContent = (cam.sound === false) ? '拍摄音：关' : '拍摄音：开';
+    if (el.btnCameraAuto) {
+      var acBtn = this.cameraAutoEnsure();
+      el.btnCameraAuto.textContent = acBtn.enabled ? '自动拍摄：开' : '自动拍摄：关';
+    }
     var self = this;
     if (el.cameraFaces) {
       var chips = [];

@@ -43,7 +43,7 @@
 // Supported image formats (no external libraries):
 //   JPEG baseline (SOF0, 8-bit, Huffman, no restart interval; 1/3 components,
 //        4:4:4 / 4:2:2 / 4:2:0) via tools/jpeg_decode.js - covers the real
-//        camera photos in tests/samples/
+//        camera photos in tests/samples/set1/ or tests/samples/set2/
 //   PNG  8-bit gray / gray+alpha / RGB / RGBA, non-interlaced
 //   BMP  24/32-bit uncompressed (BI_RGB), bottom-up or top-down
 //   PPM  P6 binary RGB (P3 ASCII RGB also accepted)

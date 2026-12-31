@@ -1,8 +1,8 @@
 {
-  "name": "real-camera-6faces-1536x864",
+  "name": "real-camera-6faces-set1-1536x864",
   "calibrationProfile": "general",
   "uploadMaxSide": 360,
-  "notes": "Six real camera photos of a physical cube (tests/samples/cube-*.jpg, all 1536x864, standard guide orientation 0 deg). Truth facelets hand-labelled from the photos in U,D,F,B,L,R row-major model chart order.",
+  "notes": "Set 1: six real camera photos of a physical cube (tests/samples/set1/cube-*.jpg, all 1536x864, standard guide orientation 0 deg). Truth facelets were hand-labelled from the photos in U,D,F,B,L,R row-major model chart order.",
   "cubes": [
     {
       "id": "real-cube-1",
@@ -22,7 +22,14 @@
         "L": "cube-orange.jpg",
         "R": "cube-red.jpg"
       },
-      "rotations": { "U": 0, "D": 0, "F": 0, "B": 0, "L": 0, "R": 0 }
+      "rotations": {
+        "U": 0,
+        "D": 0,
+        "F": 0,
+        "B": 0,
+        "L": 0,
+        "R": 0
+      }
     }
   ]
 }

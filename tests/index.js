@@ -25,3 +25,4 @@ require('./camera_rotation.test.js');
 require('./real_samples.test.js');
 require('./camera_orientation.test.js');
 require('./golden_reference.test.js');
+require('./auto_capture.test.js');

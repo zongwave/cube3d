@@ -22,7 +22,7 @@
 //   * golden high-confidence subset (confidence >= 0.8) coverage / accuracy / wrong
 //
 // Usage:
-//   node tools/golden_shadow_eval.js --manifest tests/samples/real-cube-1.manifest.json
+//   node tools/golden_shadow_eval.js --manifest tests/samples/set1/real-cube-1.manifest.json
 //   node tools/golden_shadow_eval.js --manifest ... --json [--out result.json]
 //   node tools/golden_shadow_eval.js --manifest ... --perturb   # + controlled
 //       brightness / colour-temperature perturbations of the real photos

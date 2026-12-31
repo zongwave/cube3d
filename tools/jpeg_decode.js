@@ -3,7 +3,7 @@
 // used by the offline real-photo evaluation harness and the real-photo Node
 // regression tests.  No external dependencies.  Supports 1 or 3 components
 // (grayscale / YCbCr), arbitrary 4:4:4 / 4:2:2 / 4:2:0 sampling and a single
-// interleaved scan - which covers the camera JPEGs in tests/samples/.
+// interleaved scan - which covers the camera JPEGs in tests/samples/set1/ and tests/samples/set2/.
 //
 // Returns { rgba: Uint8ClampedArray, width, height }.
 // Throws a descriptive Error for progressive (SOF2), restart intervals,

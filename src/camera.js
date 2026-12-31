@@ -146,13 +146,21 @@
 
   // The 6 sticker colours as (hue band, minimum saturation, confidence centre).
   // Bands wrap around 360 degrees for red.
+  // Hue bands.  D (yellow) extends to 110 deg and accepts low-saturation
+  // pale yellows: real sticker prints include light "lemon" yellow whose
+  // photographed hue sits at ~60-95 deg (s 0.20-0.75) with green stickers at
+  // ~140-155 deg, so a boundary at 72 deg splits the yellow stickers
+  // themselves.  The green band starts at 110 deg (still far from both the
+  // synthetic nominal green 149 deg and real green prints 140-155 deg).
   var HUE_BANDS = {
-    R: { lo: 338, hi: 8, minS: 0.50, center: 354, half: 20 },
-    L: { lo: 8, hi: 40, minS: 0.52, center: 24, half: 16 },
-    D: { lo: 40, hi: 72, minS: 0.50, center: 54, half: 18 },
-    F: { lo: 72, hi: 170, minS: 0.32, center: 140, half: 55 },
+    R: { lo: 338, hi: 6, minS: 0.50, center: 354, half: 20 },
+    L: { lo: 6, hi: 40, minS: 0.34, center: 24, half: 16 },
+    D: { lo: 40, hi: 110, minS: 0.18, center: 66, half: 44 },
+    F: { lo: 110, hi: 170, minS: 0.32, center: 148, half: 40 },
     B: { lo: 170, hi: 265, minS: 0.32, center: 215, half: 55 }
   };
+  var PALE_YELLOW_MIN_S = 0.16;
+  var WHITE_MIN_V = 0.62;
   function inBand(h, lo, hi) {
     if (lo <= hi) return h >= lo && h < hi;
     return h >= lo || h < hi;
@@ -169,13 +177,27 @@
     var h = hsv.h, s = hsv.s, v = hsv.v;
     if (v < 0.10) return { color: null, confidence: 0 };          // too dark
     if (s <= 0.26) {
-      if (v >= 0.72) {
-        var wc = clamp(1 - s / 0.26, 0, 1) * 0.6 + clamp((v - 0.72) / 0.26, 0, 1) * 0.4;
-        return { color: 'U', confidence: clamp(0.35 + 0.65 * wc, 0, 1) };
+      // A pale lemon-yellow sticker can have s down to ~0.20 with a clear
+      // yellow hue; keep it for the yellow band below instead of calling it
+      // white.  Neutral / cool-tinted whites (s <= 0.26, not yellow-hued)
+      // stay white when bright enough (shadowed white stickers can sit at
+      // v ~ 0.7).
+      var paleYellow = s >= PALE_YELLOW_MIN_S && h >= 40 && h < 110;
+      if (!paleYellow) {
+        if (v >= WHITE_MIN_V) {
+          var wc = clamp(1 - s / 0.26, 0, 1) * 0.5 + clamp((v - WHITE_MIN_V) / 0.20, 0, 1) * 0.5;
+          // A low-saturation neutral or cool-blue tint is the usual white
+          // sticker under indoor LED light; a warm / pink tint at low
+          // saturation is ambiguous (washed-out colour, skin/finger), so it
+          // keeps a low confidence instead of auto-passing.
+          var coolTint = (h >= 170 && h < 280) || s <= 0.12;
+          if (!coolTint) wc *= 0.40;
+          return { color: 'U', confidence: clamp(0.35 + 0.65 * wc, 0, 1) };
+        }
+        return { color: null, confidence: 0 };                     // grey / dim neutral
       }
-      return { color: null, confidence: 0 };                       // grey / dim neutral
     }
-    if (s < 0.30) return { color: null, confidence: 0 };           // washed out grey-ish
+    if (s < PALE_YELLOW_MIN_S) return { color: null, confidence: 0 }; // washed out grey-ish
     for (var k in HUE_BANDS) {
       if (!Object.prototype.hasOwnProperty.call(HUE_BANDS, k)) continue;
       var b = HUE_BANDS[k];
@@ -441,6 +463,16 @@
   // produce high-cost/unclassified cells (>0.95).  The gates therefore refuse
   // risky glare-like faces without turning every low-light photo into review.
   var CALIB_FIT_MAX = 0.30;
+  // Session white-balance guard: when the white balance measured from the
+  // white U-face centre of the same capture session already explains a face
+  // completely and confidently (fit residual within CALIB_WB_LOCK_FIT_MAX),
+  // a different gain is only allowed to win when its fit is clearly better
+  // (more than CALIB_WB_LOCK_MARGIN).  Real sticker prints can have hues
+  // shifted from the nominal palette (e.g. a lemon-yellow), which lets a
+  // slightly wrong gain fit the nominal swatches marginally better; the
+  // measured session white balance is the physical anchor.
+  var CALIB_WB_LOCK_FIT_MAX = 0.35;
+  var CALIB_WB_LOCK_MARGIN = 0.15;
   var CALIB_CELL_MAX = 0.95;
   // Weight of the illumination-anchor prior in candidate ranking.  Any
   // chromatic gain can shift one sticker colour into a neighbouring nominal
@@ -553,6 +585,12 @@
 
   // Normalise the adjusted sticker to max channel 255 before perceptual
   // comparison so exposure gradients do not dominate colour-cast fit.
+  function sameGain3(a, b) {
+    if (!a || !b || a.length !== 3 || b.length !== 3) return false;
+    var la = logGainNormalized(a), lb = logGainNormalized(b);
+    return Math.abs(la[0] - lb[0]) < 1e-3 && Math.abs(la[1] - lb[1]) < 1e-3 && Math.abs(la[2] - lb[2]) < 1e-3;
+  }
+
   function normalizedAdjustedRgb(sample, gain) {
     var adj = applyGain(sample, gain);
     var mx = Math.max(adj.r, adj.g, adj.b) || 1;
@@ -572,7 +610,23 @@
     if (!color) return 1.2;
     var rgb = normalizedAdjustedRgb(sample, gain);
     var lab = rgbToLab(rgb[0], rgb[1], rgb[2]);
-    var de = deltaE76(lab, NOMINAL_LAB[color]);
+    var nomLab = NOMINAL_LAB[color];
+    var de;
+    if (color === 'U') {
+      de = deltaE76(lab, nomLab);
+    } else {
+      // Saturation-tolerant perceptual fit: real sticker prints include
+      // pastel / light colours (e.g. a lemon-yellow whose photographed Lab
+      // chroma is much lower than the saturated nominal swatch) that still
+      // have the right hue.  Scale the nominal chroma down to the sample's
+      // chroma level (never up) so a desaturated print with the correct hue
+      // is not penalised as if it were a different colour, while a hue shift
+      // and lightness error still cost a full dE.
+      var sc = Math.sqrt(lab[1] * lab[1] + lab[2] * lab[2]);
+      var nc = Math.sqrt(nomLab[1] * nomLab[1] + nomLab[2] * nomLab[2]);
+      var k = nc > 1e-6 ? Math.min(1, sc / nc) : 1;
+      de = deltaE76(lab, [nomLab[0], nomLab[1] * k, nomLab[2] * k]);
+    }
     var hsv = rgbToHsv(rgb[0], rgb[1], rgb[2]);
     var nh = NOMINAL_HSV[color];
     var hsvPart;
@@ -910,6 +964,33 @@
     if (profile !== 'legacy' && opts.refine !== false) {
       best = refineCalibration(samples, faceName, best, profile, priorCtx);
     }
+    // Session white-balance guard (see CALIB_WB_LOCK_FIT_MAX above).
+    if (profile !== 'legacy' && opts.whiteBalance && opts.whiteBalance.length === 3 && best) {
+      var wbCls = classifyFace(samples, faceName, { whiteBalance: opts.whiteBalance });
+      var wbQ = scoreClassification(samples, wbCls, profile, priorCtx);
+      var wbComplete = true, wbMinC = 1, wbList = normalizeSamples(samples), wbCellOk = true;
+      for (var wgi = 0; wgi < 9; wgi++) {
+        if (!wbCls.colors[wgi]) { wbComplete = false; continue; }
+        var wcf = (wbCls.confidences && wbCls.confidences[wgi]) || 0;
+        if (wcf < wbMinC) wbMinC = wcf;
+        if (cellFitCost(wbList[wgi], wbCls.gain, wbCls.colors[wgi]) > CALIB_CELL_MAX) wbCellOk = false;
+      }
+      var wbIsBest = best.cls && best.cls.gain && sameGain3(best.cls.gain, opts.whiteBalance);
+      var wbDiffers = false;
+      if (best.cls && best.cls.colors) {
+        for (var wdj = 0; wdj < 9; wdj++) if (best.cls.colors[wdj] !== wbCls.colors[wdj]) { wbDiffers = true; break; }
+      }
+      // Only a clean (auto-ok) white-balance classification is allowed to
+      // override a different, marginally better-fitting candidate.
+      if (wbDiffers && !wbIsBest && wbComplete && wbMinC >= CONF_MIN && wbCls.centerOk && wbQ.status === 'ok' && wbCellOk &&
+          wbQ.fitResidual <= CALIB_WB_LOCK_FIT_MAX &&
+          wbQ.fitResidual - best.quality.fitResidual <= CALIB_WB_LOCK_MARGIN) {
+        best = {
+          face: faceName || null, source: 'whiteBalance',
+          whiteBalance: opts.whiteBalance.slice(), cls: wbCls, quality: wbQ
+        };
+      }
+    }
     if (opts.collectCandidates && best && best.cls && profile !== 'legacy') {
       evaluated.push({ source: best.source, colors: best.cls.colors.slice(), quality: best.quality, cls: best.cls });
     }
@@ -959,6 +1040,68 @@
   function detectFaceBest(samples, opts) {
     opts = opts || {};
     var profile = opts.calibrationProfile || 'general';
+    // With a session white balance (measured from the white U-face centre of
+    // the same capture session), identify the face from the centre sticker
+    // under that balance first: this stops the per-face gain search from
+    // pushing an orange centre into the red band (or similar) and calling a
+    // face by its neighbour's name.  Falls back to the six-hypothesis screen
+    // when the centre is unreadable / low confidence under the session WB.
+    if (profile !== 'legacy' && opts.refine !== false &&
+        opts.whiteBalance && opts.whiteBalance.length === 3) {
+      var wbScreenCls = classifyFace(samples, null, { whiteBalance: opts.whiteBalance });
+      var wbCenter = wbScreenCls ? wbScreenCls.colors[4] : null;
+      var wbCenterConf = (wbScreenCls && wbScreenCls.confidences) ? wbScreenCls.confidences[4] : 0;
+      var wbCenterUnc = !!(wbScreenCls && wbScreenCls.uncertain && wbScreenCls.uncertain[4]);
+      if (wbCenter && COLORS.indexOf(wbCenter) >= 0 && wbCenterConf >= CONF_MIN && !wbCenterUnc) {
+        var wbPick = classifyFaceBest(samples, wbCenter, opts);
+        if (wbPick && wbPick.cls && wbPick.cls.centerOk) return wbPick;
+      }
+    }
+    // Centre-sticker anchor screen (no session white balance yet): the face
+    // identity is a physical property of the centre sticker.  Before the free
+    // per-face gain search may choose the identity, classify the centre under
+    // physical anchors: a brightness-only (hue-preserving) neutral gain and,
+    // when the photo actually contains a neutral bright sticker (low
+    // saturation), the white-patch gain measured from it.  A strongly
+    // chromatic gain from the lattice can turn an orange centre into red (or
+    // red into orange) while fitting the saturated palette marginally better;
+    // trusting the centre under a physical anchor stops that drift.  When
+    // neither anchor yields a confident centre the six-hypothesis residual
+    // screen below decides as before.
+    if (profile !== 'legacy' && opts.refine !== false &&
+        !(opts.whiteBalance && opts.whiteBalance.length === 3)) {
+      function anchorCentre(gainOpts) {
+        var aCls = classifyFace(samples, null, gainOpts);
+        var aCol = aCls ? aCls.colors[4] : null;
+        var aConf = (aCls && aCls.confidences) ? aCls.confidences[4] : 0;
+        var aUnc = !!(aCls && aCls.uncertain && aCls.uncertain[4]);
+        if (!aCol || COLORS.indexOf(aCol) < 0 || aConf < CONF_MIN || aUnc) return null;
+        return aCol;
+      }
+      var anchorCol = null;
+      var wpGain = whitePatchGain(samples);
+      if (wpGain) {
+        // Only trust the bright patch as a white reference when it is
+        // actually close to neutral; on faces without a white sticker the
+        // brightest cell can be a bright yellow/green sticker, and using it
+        // would inject a strong false cast.
+        var wpList = normalizeSamples(samples);
+        var wpBest = null, wpMin = -1;
+        for (var wpi = 0; wpi < 9; wpi++) {
+          var wps = wpList[wpi];
+          if (!wps || wps.n === 0) continue;
+          var wpm = Math.min(wps.r, wps.g, wps.b);
+          if (wpm > wpMin) { wpMin = wpm; wpBest = wps; }
+        }
+        var wpSat = wpBest ? rgbToHsv(wpBest.r, wpBest.g, wpBest.b).s : 1;
+        if (wpBest && wpMin >= 35 && wpSat <= 0.30) anchorCol = anchorCentre({ whiteBalance: wpGain });
+      }
+      if (!anchorCol) anchorCol = anchorCentre({});
+      if (anchorCol) {
+        var anchorBest = classifyFaceBest(samples, anchorCol, opts);
+        if (anchorBest && anchorBest.cls && anchorBest.cls.centerOk) return anchorBest;
+      }
+    }
     var screenOpts = {};
     for (var k in opts) {
       if (Object.prototype.hasOwnProperty.call(opts, k)) screenOpts[k] = opts[k];
@@ -2003,6 +2146,212 @@
   // or near-white, with at least two distinct hue/white bins).  Pure JS,
   // works on the down-sampled grid; this never replaces a plausible hull
   // detection (see detectFaceRect below).
+
+  // Fallback #2 for busy photos where the cube's dark plastic frame touches
+  // another dark object (e.g. a mouse right next to the cube): the dark
+  // connected component merges with that object and the frame-based detector
+  // above rejects it (non-square aspect).  A cube face is still a 3x3 lattice
+  // of bright stickers ENCLOSED by dark plastic, so flood-fill the non-dark
+  // area from the image border: any non-dark region that cannot be reached
+  // from the border is a sticker cell (a hole in the dark mask).  Nine
+  // similar-sized hole blobs forming a 3x3 lattice define the face quad; the
+  // cell pitch comes from the lattice spacing so the quad aligns with the cell
+  // boundaries (not just the sticker edges).  Purely geometric, no colour
+  // assumptions beyond the same "sticker-like" check used above.
+  function latticeFromHoleBlobs(blobs) {
+    if (blobs.length < 9) return null;
+    var maxCount = blobs[0].count;
+    var cand = [];
+    for (var i = 0; i < blobs.length; i++) {
+      if (blobs[i].count < maxCount * 0.30) break;
+      cand.push(blobs[i]);
+    }
+    if (cand.length < 9) return null;
+    function verify(list) {
+      var byY = list.slice().sort(function (a, b) { return a.cy - b.cy; });
+      var gaps = [];
+      for (var k = 0; k < byY.length - 1; k++) gaps.push({ i: k, g: byY[k + 1].cy - byY[k].cy });
+      gaps.sort(function (a, b) { return b.g - a.g; });
+      if (gaps.length < 2 || gaps[0].g <= 0 || gaps[1].g <= 0) return null;
+      var cut = [Math.min(gaps[0].i, gaps[1].i), Math.max(gaps[0].i, gaps[1].i)].sort(function (a, b) { return a - b; });
+      var rows = [byY.slice(0, cut[0] + 1), byY.slice(cut[0] + 1, cut[1] + 1), byY.slice(cut[1] + 1)];
+      if (rows[0].length !== 3 || rows[1].length !== 3 || rows[2].length !== 3) return null;
+      var cols = rows.map(function (r) { return r.slice().sort(function (a, b) { return a.cx - b.cx; }); });
+      var colX = [], rowY = [];
+      for (var c = 0; c < 3; c++) colX.push((cols[0][c].cx + cols[1][c].cx + cols[2][c].cx) / 3);
+      for (var r2 = 0; r2 < 3; r2++) rowY.push((cols[r2][0].cy + cols[r2][1].cy + cols[r2][2].cy) / 3);
+      var pitchX = (colX[2] - colX[0]) / 2, pitchY = (rowY[2] - rowY[0]) / 2;
+      if (!(pitchX > 0) || !(pitchY > 0)) return null;
+      var asp = Math.max(pitchX, pitchY) / Math.min(pitchX, pitchY);
+      if (asp > 1.38) return null;
+      for (var rr = 0; rr < 3; rr++) {
+        for (var cc = 0; cc < 3; cc++) {
+          if (Math.abs(cols[rr][cc].cx - colX[cc]) > pitchX * 0.32) return null;
+          if (Math.abs(cols[rr][cc].cy - rowY[rr]) > pitchY * 0.32) return null;
+        }
+      }
+      return { grid: cols, colX: colX, rowY: rowY, pitchX: pitchX, pitchY: pitchY, aspect: asp };
+    }
+    var top = verify(cand.slice(0, 9));
+    if (top) return top;
+    for (var a = 0; a < cand.length; a++) {
+      var ac = cand[a].count;
+      var sub = [];
+      for (var b = 0; b < cand.length; b++) {
+        if (cand[b].count >= ac * 0.55 && cand[b].count <= ac * 1.8) sub.push(cand[b]);
+      }
+      if (sub.length < 9) continue;
+      sub.sort(function (x, y) { return Math.abs(y.count - ac) - Math.abs(x.count - ac); });
+      var r = verify(sub.slice(0, 9));
+      if (r) return r;
+    }
+    return null;
+  }
+
+  function detectStickerCellsByHoles(rgba, width, height, opts) {
+    opts = opts || {};
+    if (!rgba || width < 16 || height < 16) return null;
+    var maxDim = opts.stickerMaxDim || 160;
+    var step = Math.max(1, Math.floor(Math.max(width, height) / maxDim));
+    var gw = Math.max(1, Math.floor(width / step));
+    var gh = Math.max(1, Math.floor(height / step));
+    var darkT = opts.darkThreshold || 65;
+    var n = gw * gh;
+    var dark = new Uint8Array(n);
+    var gy, gx, dy, dx;
+    for (gy = 0; gy < gh; gy++) {
+      for (gx = 0; gx < gw; gx++) {
+        var mnMax = 255;
+        for (dy = 0; dy < step; dy++) {
+          var py = Math.min(height - 1, gy * step + dy);
+          for (dx = 0; dx < step; dx++) {
+            var px = Math.min(width - 1, gx * step + dx);
+            var o = (py * width + px) * 4;
+            var m = Math.max(rgba[o], rgba[o + 1], rgba[o + 2]);
+            if (m < mnMax) mnMax = m;
+          }
+        }
+        if (mnMax < darkT) dark[gy * gw + gx] = 1;
+      }
+    }
+    // 1-cell dilation closes thin anti-aliased gaps in the plastic grid.
+    var dil = new Uint8Array(n);
+    for (gy = 0; gy < gh; gy++) {
+      for (gx = 0; gx < gw; gx++) {
+        var i = gy * gw + gx;
+        if (dark[i] || (gx > 0 && dark[i - 1]) || (gx < gw - 1 && dark[i + 1]) ||
+            (gy > 0 && dark[i - gw]) || (gy < gh - 1 && dark[i + gw])) dil[i] = 1;
+      }
+    }
+    dark = dil;
+    // Flood-fill non-dark pixels from the image border.
+    var outside = new Uint8Array(n);
+    var stack = new Int32Array(n);
+    var sp = 0;
+    function push(idx) { if (idx >= 0 && idx < n && !dark[idx] && !outside[idx]) { outside[idx] = 1; stack[sp++] = idx; } }
+    for (gx = 0; gx < gw; gx++) { push(gx); push((gh - 1) * gw + gx); }
+    for (gy = 0; gy < gh; gy++) { push(gy * gw); push(gy * gw + gw - 1); }
+    while (sp) {
+      var q = stack[--sp];
+      var qx = q % gw, qy = (q / gw) | 0;
+      if (qx > 0) push(q - 1);
+      if (qx < gw - 1) push(q + 1);
+      if (qy > 0) push(q - gw);
+      if (qy < gh - 1) push(q + gw);
+    }
+    // Connected components of enclosed non-dark regions (sticker holes).
+    var seen = new Uint8Array(n);
+    var blobs = [];
+    for (var s = 0; s < n; s++) {
+      if (dark[s] || outside[s] || seen[s]) continue;
+      var sp2 = 0;
+      stack[sp2++] = s; seen[s] = 1;
+      var count = 0, x0 = gw, x1 = -1, y0 = gh, y1 = -1;
+      while (sp2) {
+        var t = stack[--sp2];
+        var tx = t % gw, ty = (t / gw) | 0;
+        count++;
+        if (tx < x0) x0 = tx;
+        if (tx > x1) x1 = tx;
+        if (ty < y0) y0 = ty;
+        if (ty > y1) y1 = ty;
+        if (tx > 0 && !dark[t - 1] && !outside[t - 1] && !seen[t - 1]) { seen[t - 1] = 1; stack[sp2++] = t - 1; }
+        if (tx < gw - 1 && !dark[t + 1] && !outside[t + 1] && !seen[t + 1]) { seen[t + 1] = 1; stack[sp2++] = t + 1; }
+        if (ty > 0 && !dark[t - gw] && !outside[t - gw] && !seen[t - gw]) { seen[t - gw] = 1; stack[sp2++] = t - gw; }
+        if (ty < gh - 1 && !dark[t + gw] && !outside[t + gw] && !seen[t + gw]) { seen[t + gw] = 1; stack[sp2++] = t + gw; }
+      }
+      if (count < 6) continue;
+      var bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      var aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      var fill = count / Math.max(1, bw * bh);
+      if (aspect > 1.7 || fill < 0.45) continue;
+      blobs.push({
+        count: count, x0: x0, y0: y0, x1: x1, y1: y1,
+        cx: (x0 + x1 + 1) / 2, cy: (y0 + y1 + 1) / 2, w: bw, h: bh
+      });
+    }
+    blobs.sort(function (a, b) { return b.count - a.count; });
+    var lat = latticeFromHoleBlobs(blobs);
+    if (!lat) return null;
+    var pitchXp = lat.pitchX * step, pitchYp = lat.pitchY * step;
+    if (pitchXp < 4 || pitchYp < 4) return null;
+    // Verify the 9 lattice cells look like stickers (same criterion as the
+    // frame-based detector): bright + saturated or near-white, at least two
+    // distinct hue/white bins.
+    var okCount = 0, bins = {}, binCount = 0;
+    for (var rr = 0; rr < 3; rr++) {
+      for (var cc = 0; cc < 3; cc++) {
+        var bl = lat.grid[rr][cc];
+        var ccx = bl.cx * step + (step >> 1), ccy = bl.cy * step + (step >> 1);
+        var ax0 = Math.max(0, Math.round(ccx - 0.16 * pitchXp)), ax1 = Math.min(width - 1, Math.round(ccx + 0.16 * pitchXp));
+        var ay0 = Math.max(0, Math.round(ccy - 0.16 * pitchYp)), ay1 = Math.min(height - 1, Math.round(ccy + 0.16 * pitchYp));
+        var sr = 0, sg = 0, sb = 0, cnt = 0;
+        for (var yy = ay0; yy <= ay1; yy++) {
+          for (var xx = ax0; xx <= ax1; xx++) {
+            var oo = (yy * width + xx) * 4;
+            sr += rgba[oo]; sg += rgba[oo + 1]; sb += rgba[oo + 2]; cnt++;
+          }
+        }
+        if (!cnt) continue;
+        var mr = sr / cnt, mg = sg / cnt, mb = sb / cnt;
+        var mx = Math.max(mr, mg, mb), mn = Math.min(mr, mg, mb);
+        var sat = mx > 0 ? (mx - mn) / mx : 0;
+        if (!(mx >= 95 && (sat >= 0.24 || mn >= 105))) continue;
+        okCount++;
+        var bin;
+        if (sat < 0.20) bin = 'W';
+        else {
+          var hv;
+          if (mx === mr) hv = ((mg - mb) / Math.max(1e-6, mx - mn)) % 6;
+          else if (mx === mg) hv = (mb - mr) / Math.max(1e-6, mx - mn) + 2;
+          else hv = (mr - mg) / Math.max(1e-6, mx - mn) + 4;
+          hv = ((hv * 60) + 360) % 360;
+          bin = Math.floor(hv / 40);
+        }
+        if (!bins[bin]) { bins[bin] = 1; binCount++; }
+      }
+    }
+    if (okCount < 7 || binCount < 2) return null;
+    var cxPix = lat.colX[1] * step + (step >> 1), cyPix = lat.rowY[1] * step + (step >> 1);
+    var hx = 1.5 * pitchXp, hy = 1.5 * pitchYp;
+    var quad = [
+      [cxPix - hx, cyPix - hy], [cxPix + hx, cyPix - hy],
+      [cxPix + hx, cyPix + hy], [cxPix - hx, cyPix + hy]
+    ];
+    return {
+      found: true,
+      quad: quad,
+      rect: bboxOfQuad(quad),
+      coverage: 0.9,
+      aspect: lat.aspect,
+      angle: 0,
+      source: 'sticker-holes',
+      score: okCount * 10 + binCount,
+      okCount: okCount,
+      bins: binCount
+    };
+  }
+
   function detectStickerGridRect(rgba, width, height, opts) {
     opts = opts || {};
     if (!rgba || width < 16 || height < 16) return { found: false, quad: null, rect: null, reason: 'bad image' };
@@ -2116,6 +2465,8 @@
       }
     }
     if (best) return best;
+    var hole = detectStickerCellsByHoles(rgba, width, height, opts);
+    if (hole) return hole;
     return { found: false, quad: null, rect: null, reason: 'no-sticker-grid' };
   }
 
@@ -2434,6 +2785,123 @@
       blurred: blurred,
       warnings: warnings
     };
+  }
+
+  // ---------------------------------------------------------------------
+  // Live auto-capture quality report (Issue #7)
+  // ---------------------------------------------------------------------
+  // Lightweight per-frame analysis of a preview/capture frame: locate the
+  // cube face, check its geometry against the SAME guide rectangle used for
+  // capture (defaultGuideRect in source-pixel space) and judge sharpness /
+  // exposure / glare / occlusion.  All geometry is computed in normalised
+  // frame coordinates, so a downscaled preview analysis copy (derived from
+  // videoWidth/videoHeight) and the full-resolution capture frame give the
+  // same verdict.
+  // status: searching | clipped | move-closer | move-back | center |
+  //         perspective | blur | dark | bright | occluded | glare | ready
+  var LIVE_LUMA_DARK = 55;
+  var LIVE_LUMA_BRIGHT = 235;
+  var LIVE_OVEREXPOSED = 0.25;
+  function liveFrameReport(rgba, width, height, opts) {
+    opts = opts || {};
+    var out = {
+      found: false, quad: null, rect: null, source: null, status: 'searching', ready: false, reason: 'no-face',
+      guide: null, sizeRatio: 0, offset: { x: 0, y: 0 }, aspect: 0, clipped: false,
+      sharpness: { edge: 0, range: 0, ratio: 0 }, blurred: false,
+      meanLuma: 0, overexposed: 0, unknownCells: 0, mixedCells: 0, glareCells: 0,
+      centreColor: null, centreConfidence: 0, score: 0, samples: null, colors: null
+    };
+    if (!rgba || width < 16 || height < 16) { out.reason = 'bad-image'; return out; }
+    var guide = opts.guideRect || defaultGuideRect(width, height);
+    out.guide = guide;
+    var det = opts.rect ? { found: true, quad: quadFromRect(opts.rect), rect: opts.rect, source: 'given' }
+      : detectFaceRect(rgba, width, height, opts);
+    if (!det.found || !det.quad || !det.rect) { out.reason = 'no-face'; return out; }
+    out.found = true;
+    out.quad = det.quad;
+    out.rect = det.rect;
+    out.source = det.source || null;
+    var w = det.rect.w, h = det.rect.h;
+    var faceSide = (w + h) / 2;
+    var guideSide = (guide.w + guide.h) / 2;
+    out.sizeRatio = Math.round((faceSide / Math.max(1, guideSide)) * 1000) / 1000;
+    var cx = det.rect.x + w / 2, cy = det.rect.y + h / 2;
+    var gx = guide.x + guide.w / 2, gy = guide.y + guide.h / 2;
+    out.offset = {
+      x: Math.round(((cx - gx) / Math.max(1, guide.w)) * 1000) / 1000,
+      y: Math.round(((cy - gy) / Math.max(1, guide.h)) * 1000) / 1000
+    };
+    out.aspect = Math.round((Math.max(w, h) / Math.max(1, Math.min(w, h))) * 1000) / 1000;
+    out.clipped = det.rect.x <= 1 || det.rect.y <= 1 ||
+      det.rect.x + det.rect.w >= width - 1 || det.rect.y + det.rect.h >= height - 1;
+    var samples = sampleFaceQuad(rgba, width, height, det.quad);
+    out.samples = samples;
+    var focus = frameSharpness(rgba, width, height, det.quad);
+    out.sharpness = {
+      edge: Math.round(focus.edge * 10) / 10,
+      range: Math.round(focus.range * 10) / 10,
+      ratio: Math.round(focus.ratio * 100) / 100
+    };
+    out.blurred = focus.range > 30 && focus.ratio < 0.10;
+    var wantFace = (opts.face && COLORS.indexOf(opts.face) >= 0) ? opts.face : null;
+    var cls = classifyFace(samples, wantFace, { whiteBalance: opts.whiteBalance || null });
+    out.colors = cls.colors ? cls.colors.slice() : null;
+    out.centreColor = cls.centerColor || null;
+    out.centreConfidence = cls.confidences ? Math.round((cls.confidences[4] || 0) * 100) / 100 : 0;
+    var lumaSum = 0, unknown = 0, mixed = 0, glare = 0, i;
+    for (i = 0; i < 9; i++) {
+      var sp = samples[i] || { r: 0, g: 0, b: 0, n: 0, spread: 0 };
+      lumaSum += 0.299 * sp.r + 0.587 * sp.g + 0.114 * sp.b;
+      if (sp.spread > 26) mixed++;
+      if (sp.spread >= 20 && Math.max(sp.r, sp.g, sp.b) >= 245) glare++;
+      if (!cls.colors[i]) unknown++;
+    }
+    out.meanLuma = Math.round(lumaSum / 9);
+    out.unknownCells = unknown;
+    out.mixedCells = mixed;
+    out.glareCells = glare;
+    // Over-exposure: fraction of the face interior whose pixel has at least
+    // two channels pinned near 255 (channel clipping).  A normally lit face
+    // (even an all-white one) sits at 0; blown-out frames where colour
+    // classification is no longer trustworthy cross LIVE_OVEREXPOSED.
+    var satN = 0, satC = 0;
+    for (var ov = 0.08; ov < 0.92; ov += 0.04) {
+      for (var ou = 0.08; ou < 0.92; ou += 0.04) {
+        var ox = Math.round(bilerp(det.quad, ou, ov, 0));
+        var oy = Math.round(bilerp(det.quad, ou, ov, 1));
+        if (ox < 0 || oy < 0 || ox >= width || oy >= height) continue;
+        var oo = (oy * width + ox) * 4;
+        if (rgba[oo + 3] < 128) continue;
+        var satCh = (rgba[oo] >= 250 ? 1 : 0) + (rgba[oo + 1] >= 250 ? 1 : 0) + (rgba[oo + 2] >= 250 ? 1 : 0);
+        satN++;
+        if (satCh >= 2) satC++;
+      }
+    }
+    out.overexposed = satN ? Math.round((satC / satN) * 1000) / 1000 : 0;
+    var sizeMin = opts.sizeMin != null ? opts.sizeMin : 0.62;
+    var sizeMax = opts.sizeMax != null ? opts.sizeMax : 1.55;
+    var offMax = opts.offsetMax != null ? opts.offsetMax : 0.16;
+    var aspectMax = opts.aspectMax != null ? opts.aspectMax : 1.32;
+    var status;
+    if (out.clipped) status = 'clipped';
+    else if (out.sizeRatio < sizeMin) status = 'move-closer';
+    else if (out.sizeRatio > sizeMax) status = 'move-back';
+    else if (Math.abs(out.offset.x) > offMax || Math.abs(out.offset.y) > offMax) status = 'center';
+    else if (out.aspect > aspectMax) status = 'perspective';
+    else if (out.blurred) status = 'blur';
+    else if (out.meanLuma < LIVE_LUMA_DARK) status = 'dark';
+    else if (out.meanLuma > LIVE_LUMA_BRIGHT || out.overexposed >= LIVE_OVEREXPOSED) status = 'bright';
+    else if (out.glareCells >= 2 || (out.glareCells >= 1 && out.unknownCells + out.mixedCells <= 2)) status = 'glare';
+    else if (out.unknownCells >= 1 || out.mixedCells >= 2) status = 'occluded';
+    else status = 'ready';
+    out.status = status;
+    out.ready = status === 'ready';
+    out.reason = status;
+    // Quality score for burst frame selection (higher is better).
+    out.score = Math.round(((out.ready ? 1000 : 0) + focus.ratio * 240 -
+      Math.abs(out.offset.x) * 200 - Math.abs(out.offset.y) * 200 -
+      Math.abs(out.sizeRatio - 1) * 150 - mixed * 40 - glare * 60 - unknown * 80) * 10) / 10;
+    return out;
   }
 
   // ---------------------------------------------------------------------
@@ -2831,6 +3299,7 @@
     sampleFaceGrid: sampleFaceGrid,
     detectFaceRect: detectFaceRect,
     detectStickerGridRect: detectStickerGridRect,
+    liveFrameReport: liveFrameReport,
     frameSharpness: frameSharpness,
     scanFrame: scanFrame,
     syntheticFrame: syntheticFrame,

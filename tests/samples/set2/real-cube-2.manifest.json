@@ -1,0 +1,35 @@
+{
+  "name": "real-camera-6faces-set2-960x720",
+  "calibrationProfile": "general",
+  "uploadMaxSide": 360,
+  "notes": "Set 2: six real camera photos of a second physical cube state (tests/samples/set2/cube-*.jpg, all 960x720 4:3). Hand-labelled from the photos; the U and D photos were shot 90 deg rotated relative to the guide orientation (rotations U=1, D=1 clockwise quarter turns restore the guide orientation), the four side photos are at 0 deg. Truth facelets are the physical cube state in U,D,F,B,L,R row-major model chart order (after the rotation correction).",
+  "cubes": [
+    {
+      "id": "real-cube-2",
+      "truthFaces": {
+        "U": "RRUUUBFRB",
+        "D": "UFUUDBBFL",
+        "F": "DBBUFRRLD",
+        "B": "RDLRBDLDR",
+        "L": "DLFLLBFFD",
+        "R": "LLUFRUBDF"
+      },
+      "faces": {
+        "U": "cube-white.jpg",
+        "D": "cube-yellow.jpg",
+        "F": "cube-green.jpg",
+        "B": "cube-blue.jpg",
+        "L": "cube-orange.jpg",
+        "R": "cube-red.jpg"
+      },
+      "rotations": {
+        "U": 1,
+        "D": 1,
+        "F": 0,
+        "B": 0,
+        "L": 0,
+        "R": 0
+      }
+    }
+  ]
+}
