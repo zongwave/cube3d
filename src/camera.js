@@ -147,8 +147,8 @@
   // The 6 sticker colours as (hue band, minimum saturation, confidence centre).
   // Bands wrap around 360 degrees for red.
   var HUE_BANDS = {
-    R: { lo: 338, hi: 16, minS: 0.50, center: 357, half: 19 },
-    L: { lo: 16, hi: 40, minS: 0.52, center: 28, half: 12 },
+    R: { lo: 338, hi: 8, minS: 0.50, center: 354, half: 20 },
+    L: { lo: 8, hi: 40, minS: 0.52, center: 24, half: 16 },
     D: { lo: 40, hi: 72, minS: 0.50, center: 54, half: 18 },
     F: { lo: 72, hi: 170, minS: 0.32, center: 140, half: 55 },
     B: { lo: 170, hi: 265, minS: 0.32, center: 215, half: 55 }
@@ -456,6 +456,14 @@
   // but self-consistent" gain winning by a hair (the reviewer's warning about
   // candidate search optimising a high-confidence misclassification).
   var CALIB_AMBIG_MARGIN = 0.04;
+  // Adjacent-hue confusion (red/orange/yellow) is much easier to trigger with
+  // lighting/cast/white-balance shifts than other label changes, so a
+  // candidate that differs from the best grid only in those colours needs a
+  // larger residual margin before it may auto-accept.  Real sticker orange
+  // under cool light sits at hue ~8-20 degrees (between nominal red and
+  // nominal orange), so this keeps the original safety invariant for
+  // self-consistent-but-wrong gains in magenta/lowlight captures.
+  var CALIB_AMBIG_MARGIN_ADJACENT = 0.08;
   // A face hypothesis whose best palette fit is this poor is not trusted as
   // an automatic face identity (e.g. a uniform purple/gray non-sticker
   // colour must stay "unreadable" rather than being gain-mapped to a face).
@@ -681,6 +689,12 @@
     };
   }
 
+  function confusableWarmPair(a, b) {
+    if (!a || !b || a === b) return false;
+    var warm = { R: 1, L: 1, D: 1 };
+    return !!(warm[a] && warm[b]);
+  }
+
   function betterClassification(a, b) {
     if (a.rank !== b.rank) return a.rank > b.rank;
     if (a.centerOk !== b.centerOk) return a.centerOk > b.centerOk;
@@ -753,7 +767,7 @@
   // cells with poor individual perceptual fit, or every cell of a face whose
   // mean fit is poor, become uncertain so scanFrame marks the face 'review'
   // instead of auto-accepting a plausible but mis-calibrated classification.
-  function applyCalibrationSafety(samples, pick) {
+  function applyCalibrationSafety(samples, pick, opts) {
     if (!pick || !pick.cls) return pick;
     var cls = pick.cls;
     var list = normalizeSamples(samples);
@@ -770,7 +784,12 @@
       for (var j = 0; j < 9; j++) if (cls.colors[j]) uncertain[j] = true;
     }
     var ambiguous = false;
-    if (pick.margin != null && isFinite(pick.margin) && pick.margin > -CALIB_AMBIG_MARGIN && pick.altColors) {
+    // Without a global white-balance anchor, adjacent warm-hue confusions
+    // (red/orange/yellow) are much more likely to come from a self-consistent
+    // wrong gain; require a wider residual margin before auto-accepting.
+    var hasGlobalWb = !!(opts && opts.whiteBalance && opts.whiteBalance.length === 3);
+    var ambigMargin = (pick.altConfusable && !hasGlobalWb) ? Math.max(CALIB_AMBIG_MARGIN, CALIB_AMBIG_MARGIN_ADJACENT) : CALIB_AMBIG_MARGIN;
+    if (pick.margin != null && isFinite(pick.margin) && pick.margin > -ambigMargin && pick.altColors) {
       for (var a = 0; a < 9; a++) {
         if (cls.colors[a] && pick.altColors[a] !== cls.colors[a]) uncertain[a] = true;
       }
@@ -913,11 +932,19 @@
         best.margin = best.quality.residual - alt.quality.residual;
         best.altColors = alt.colors;
         best.altResidual = alt.quality.residual;
+        var confusable = false;
+        for (var ca = 0; ca < 9; ca++) {
+          if (best.cls.colors[ca] !== alt.colors[ca] && confusableWarmPair(best.cls.colors[ca], alt.colors[ca])) {
+            confusable = true;
+            break;
+          }
+        }
+        best.altConfusable = confusable;
       } else {
         best.margin = Infinity;
       }
     }
-    if (profile !== 'legacy') applyCalibrationSafety(samples, best);
+    if (profile !== 'legacy') applyCalibrationSafety(samples, best, opts);
     if (opts.collectCandidates && best && profile !== 'legacy') {
       best.candidates = collectFaceCandidates(samples, evaluated, best, priorCtx);
       if (best.cls) best.cls.candidates = best.candidates;
@@ -1115,6 +1142,157 @@
   }
 
   // ---------------------------------------------------------------------
+  // Golden Reference: centre-anchored colour profiles (Issue #4 06:08Z)
+  // ---------------------------------------------------------------------
+  // P0/P1 (SHADOW MODE): the six centre stickers are known-label samples
+  // (one per colour, identified by the face identity / centre detection).
+  // From their CALIBRATED samples (after the existing white balance / gain
+  // calibration; raw samples are kept for diagnostics) we build a labelled
+  // prototype per colour - CIELAB, HSV, RGB, sample count, cell spread and a
+  // 0..1 quality weight - and score every non-centre sticker against those
+  // six prototypes.  This is an extra evidence channel recorded in parallel
+  // with the existing HSV/Lab classifier: it does NOT alter white balance,
+  // the classifier, the three-state gate or candidate resolution until a
+  // real-photo holdout shows a gain without raising wrong auto-accepts.
+  //
+  // Regularisation: a single centre patch cannot give a reliable covariance,
+  // so the distance uses diagonal floors (GOLDEN_LAB_SIGMA / HUE / SAT) that
+  // widen when the centre sample quality is low (noisy / occluded / tiny).
+  var GOLDEN_LAB_SIGMA = 9;
+  var GOLDEN_HUE_SIGMA = 14;
+  var GOLDEN_SAT_SIGMA = 0.20;
+  var GOLDEN_TEMP = 1.0;
+  var GOLDEN_SAMPLE_PIXELS = 40; // ~7x7 inner patch samples
+
+  function goldenCentreSample(sample, gain) {
+    if (!sample || !sample.n) return null;
+    var adj = applyGain(sample, gain || [1, 1, 1]);
+    var hsv = rgbToHsv(adj.r, adj.g, adj.b);
+    var lab = rgbToLab(adj.r, adj.g, adj.b);
+    var n = sample.n || 0;
+    var spread = sample.spread || 0;
+    var q = 0.5 * clamp(n / GOLDEN_SAMPLE_PIXELS, 0, 1) + 0.5 * clamp(1 - spread / 40, 0, 1);
+    return {
+      rgb: [adj.r, adj.g, adj.b],
+      raw: [sample.r, sample.g, sample.b],
+      lab: [Math.round(lab[0] * 100) / 100, Math.round(lab[1] * 100) / 100, Math.round(lab[2] * 100) / 100],
+      hsv: [Math.round(hsv.h * 10) / 10, Math.round(hsv.s * 1000) / 1000, Math.round(hsv.v * 1000) / 1000],
+      n: n,
+      spread: spread,
+      quality: Math.round(clamp(0.15 + 0.85 * q, 0.05, 1) * 1000) / 1000
+    };
+  }
+
+  // centres: { U: { sample, gain }, ... } or [{ color, sample, gain }, ...]
+  function goldenBuildProfile(centres) {
+    var list = [];
+    var i;
+    if (centres && !Array.isArray(centres)) {
+      for (var k in centres) {
+        if (Object.prototype.hasOwnProperty.call(centres, k)) {
+          list.push({ color: k, sample: centres[k] && centres[k].sample, gain: centres[k] && centres[k].gain });
+        }
+      }
+    } else if (centres) {
+      list = centres.slice();
+    }
+    var colours = {};
+    var total = 0, weightSum = 0, minQ = 1;
+    for (i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (!c || COLORS.indexOf(c.color) < 0 || colours[c.color]) continue;
+      var cs = goldenCentreSample(c.sample, c.gain);
+      if (!cs) continue;
+      colours[c.color] = cs;
+      total++;
+      weightSum += cs.quality;
+      if (cs.quality < minQ) minQ = cs.quality;
+    }
+    if (total < 2) return null;
+    return {
+      colours: colours,
+      count: total,
+      quality: { mean: Math.round((weightSum / total) * 1000) / 1000, min: minQ },
+      sigma: { lab: GOLDEN_LAB_SIGMA, hue: GOLDEN_HUE_SIGMA, sat: GOLDEN_SAT_SIGMA }
+    };
+  }
+
+  // Score one calibrated sample against the golden prototypes.
+  // Returns { top, second, confidence, margin, scores, ranked } or null.
+  function goldenScoreSample(sample, gain, profile) {
+    if (!profile || !profile.colours || !sample || !sample.n) return null;
+    var cs = goldenCentreSample(sample, gain);
+    if (!cs) return null;
+    var names = [], ds = [];
+    for (var i = 0; i < COLORS.length; i++) {
+      var c = COLORS[i];
+      var proto = profile.colours[c];
+      if (!proto) continue;
+      var dLab = deltaE76(cs.lab, proto.lab);
+      var dHue = (cs.hsv[1] > 0.25 && proto.hsv[1] > 0.25) ? hueDistance(cs.hsv[0], proto.hsv[0]) : 0;
+      var dSat = Math.abs(cs.hsv[1] - proto.hsv[1]);
+      var dVal = Math.abs(cs.hsv[2] - proto.hsv[2]) * 0.5;
+      var labSig = profile.sigma.lab * (2 - proto.quality);
+      var d2 = Math.pow(dLab / labSig, 2) + Math.pow(dHue / profile.sigma.hue, 2) +
+        Math.pow(dSat / profile.sigma.sat, 2) + Math.pow(dVal / profile.sigma.sat, 2);
+      names.push(c); ds.push(d2);
+    }
+    if (ds.length < 2) return null;
+    var best = Infinity;
+    for (i = 0; i < ds.length; i++) if (ds[i] < best) best = ds[i];
+    var ws = [], sum = 0;
+    for (i = 0; i < ds.length; i++) {
+      var w = Math.exp(-(ds[i] - best) / (2 * GOLDEN_TEMP));
+      ws.push(w); sum += w;
+    }
+    var ranked = [];
+    for (i = 0; i < names.length; i++) {
+      ranked.push({ color: names[i], score: Math.round((ws[i] / sum) * 10000) / 10000, distance: Math.round(Math.sqrt(ds[i]) * 100) / 100 });
+    }
+    ranked.sort(function (a, b) { return b.score - a.score || a.color.localeCompare(b.color); });
+    var scores = {};
+    for (i = 0; i < ranked.length; i++) scores[ranked[i].color] = ranked[i].score;
+    return {
+      top: ranked[0].color,
+      second: ranked[1].color,
+      confidence: ranked[0].score,
+      margin: Math.round((ranked[0].score - ranked[1].score) * 10000) / 10000,
+      scores: scores,
+      ranked: ranked
+    };
+  }
+
+  // Shadow-mode helper over the six scanned faces: build the golden profile
+  // from the six centres (labelled by the recognised / fixed centre colour)
+  // and score every non-centre cell.  Pure diagnostics; nothing is modified.
+  function goldenShadowScores(faceResults) {
+    var centres = {};
+    var i, k, f, res;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      res = faceResults && faceResults[f];
+      if (!res || !res.samples || !res.gain) continue;
+      var label = res.centerColor || (res.colors ? res.colors[4] : null);
+      if (!label || COLORS.indexOf(label) < 0 || centres[label]) continue;
+      centres[label] = { sample: res.samples[4], gain: res.gain };
+    }
+    var profile = goldenBuildProfile(centres);
+    if (!profile) return { profile: null, faces: null };
+    var faces = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      res = faceResults[f];
+      if (!res || !res.samples || !res.gain) { faces[f] = null; continue; }
+      var cells = new Array(9);
+      for (k = 0; k < 9; k++) {
+        cells[k] = (k === 4) ? null : goldenScoreSample(res.samples[k], res.gain, profile);
+      }
+      faces[f] = cells;
+    }
+    return { profile: profile, faces: faces };
+  }
+
+  // ---------------------------------------------------------------------
   // Single-face orientation inference (Issue #4 follow-up B)
   // ---------------------------------------------------------------------
   // Five faces are fixed and one face is tried in all four in-plane
@@ -1169,6 +1347,272 @@
       errors: status === 'none'
         ? ['0°/90°/180°/270° 四种面内旋转均无法构成合法魔方']
         : (status === 'ambiguous' ? ['0°/90°/180°/270° 中有 ' + legal.length + ' 种旋转都合法，无法唯一确定方向'] : [])
+    };
+  }
+
+  // ---------------------------------------------------------------------
+  // Six-face joint orientation inference (Issue #4 P0/P1/P2)
+  // ---------------------------------------------------------------------
+  // Each face grid may have been scanned in any of four in-plane rotations
+  // (0/90/180/270 degrees clockwise).  resolveCubeOrientation() enumerates
+  // the orientation combinations over a set of "unknown" faces (default:
+  // all six -> at most 4^6 = 4096) with edge/corner topology pruning, and
+  // runs every surviving combination through the same full assembleCube
+  // legality gate (colour counts, centres, piece identity + uniqueness,
+  // twist/flip sums, parity and Cubie rebuild readback).
+  //
+  // Decision contract (fail closed):
+  //   * exactly one distinct legal cube state -> 'unique' (selected)
+  //   * zero legal states                     -> 'none'
+  //   * two or more distinct legal states     -> 'ambiguous' (never pick one)
+  //   * budget (maxCombos / maxNodes) hit before the search finished
+  //                                            -> 'incomplete' (never claim unique)
+  //   * missing / malformed face grids        -> 'incomplete'
+  // Turn combinations that rebuild the same 54-facelet state (uniform or
+  // symmetric faces) count as ONE state; the representative with the fewest
+  // turns (DFS order 0,1,2,3) is kept.
+  //
+  // Orientation inference is orthogonal to colour calibration: it can only
+  // relabel the nine stickers within each face.  A misclassified sticker
+  // colour cannot be repaired by rotating faces and ends up 'none' /
+  // 'ambiguous' rather than a legal-but-wrong orientation.
+  function resolveCubeOrientation(faces, opts) {
+    opts = opts || {};
+    var i, k, f;
+    var base = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var arr = flattenFace(faces && faces[f]);
+      if (!arr || arr.length !== 9) {
+        return {
+          ok: false, status: 'incomplete', selected: null, legal: [], legalCount: 0,
+          distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: false,
+          unknownFaces: [], maxCombos: 0, maxNodes: 0,
+          errors: ['六面未齐或 ' + f + ' 面格数不是 9，无法推断面内方向']
+        };
+      }
+      base[f] = arr.slice();
+    }
+    // Which faces may be rotated?  Default: all six (4^6 = 4096 combos).
+    var unknown = [];
+    var allowed = (opts.unknownFaces && opts.unknownFaces.length) ? opts.unknownFaces : FACE_ORDER;
+    for (i = 0; i < allowed.length; i++) {
+      if (FACE_ORDER.indexOf(allowed[i]) >= 0 && unknown.indexOf(allowed[i]) < 0) unknown.push(allowed[i]);
+    }
+    if (!unknown.length) unknown = FACE_ORDER.slice();
+    var unknownSet = {};
+    for (i = 0; i < unknown.length; i++) unknownSet[unknown[i]] = true;
+    var fixedTurns = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var ft = (opts.fixedTurns && opts.fixedTurns[f] != null) ? Number(opts.fixedTurns[f]) : 0;
+      if (!isFinite(ft) || ft % 1 !== 0) ft = 0;
+      fixedTurns[f] = ((ft % 4) + 4) % 4;
+    }
+    var maxCombos = (opts.maxCombos != null) ? Number(opts.maxCombos) : 4096;
+    if (!isFinite(maxCombos) || maxCombos < 1) maxCombos = 4096;
+    var maxNodes = (opts.maxNodes != null) ? Number(opts.maxNodes) : 200000;
+    if (!isFinite(maxNodes) || maxNodes < 1) maxNodes = 200000;
+    var maxLegal = (opts.maxLegal != null) ? Number(opts.maxLegal) : 16;
+    if (!isFinite(maxLegal) || maxLegal < 1) maxLegal = 16;
+
+    // Rotation-invariant pre-checks: centres stay in the centre cell and the
+    // global colour histogram does not change under in-plane rotations.
+    var centreErr = [];
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      if (base[f][4] !== f) centreErr.push('中心块颜色与面不符：' + f + ' 面中心为 ' + base[f][4] + '，应为 ' + f);
+    }
+    var counts = {};
+    for (i = 0; i < COLORS.length; i++) counts[COLORS[i]] = 0;
+    var badCells = 0;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      for (k = 0; k < 9; k++) {
+        var c = base[FACE_ORDER[i]][k];
+        if (counts.hasOwnProperty(c)) counts[c]++;
+        else badCells++;
+      }
+    }
+    var countErr = [];
+    if (badCells) countErr.push('有 ' + badCells + ' 格颜色未识别或非法');
+    for (i = 0; i < COLORS.length; i++) {
+      if (counts[COLORS[i]] !== 9) countErr.push('颜色 ' + COLORS[i] + ' 出现 ' + counts[COLORS[i]] + ' 次（应为 9 次）');
+    }
+    if (centreErr.length || countErr.length) {
+      return {
+        ok: false, status: 'none', selected: null, legal: [], legalCount: 0,
+        distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: true,
+        unknownFaces: unknown.slice(), maxCombos: maxCombos, maxNodes: maxNodes,
+        errors: centreErr.concat(countErr),
+        reason: centreErr.length ? 'centre' : 'colour-count'
+      };
+    }
+
+    var rot = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      rot[f] = [
+        base[f].slice(),
+        rotateGrid(base[f], 1),
+        rotateGrid(base[f], 2),
+        rotateGrid(base[f], 3)
+      ];
+    }
+    var FACE_INDEX = {};
+    for (i = 0; i < FACE_ORDER.length; i++) FACE_INDEX[FACE_ORDER[i]] = i;
+
+    // Topology pruning: a piece (edge / corner) can only be evaluated once
+    // all faces it touches have been assigned.  A piece whose colour set is
+    // not one of the 12 edges / 8 corners - or that repeats a piece already
+    // placed - prunes the whole subtree.
+    var readyAt = [];
+    for (i = 0; i <= FACE_ORDER.length; i++) readyAt.push([]);
+    for (i = 0; i < EDGES.length; i++) {
+      var ed = EDGES[i];
+      var edmax = 0;
+      for (k = 0; k < ed.faces.length; k++) edmax = Math.max(edmax, FACE_INDEX[ed.faces[k]]);
+      readyAt[edmax].push({ kind: 'edge', name: ed.name, faces: ed.faces, rcs: ed.rc, home: EDGE_HOME });
+    }
+    for (i = 0; i < CORNERS.length; i++) {
+      var cn = CORNERS[i];
+      var cnmax = 0;
+      for (k = 0; k < cn.faces.length; k++) cnmax = Math.max(cnmax, FACE_INDEX[cn.faces[k]]);
+      readyAt[cnmax].push({ kind: 'corner', name: cn.name, faces: cn.faces, rcs: cn.rc, home: CORNER_HOME });
+    }
+
+    var totalCombos = 1;
+    for (i = 0; i < FACE_ORDER.length; i++) if (unknownSet[FACE_ORDER[i]]) totalCombos *= 4;
+
+    var nodes = 0, searchedCombos = 0, complete = true;
+    var seenEdges = {}, seenCorners = {};
+    var distinct = {}, distinctCount = 0, legalCount = 0, legalList = [];
+    var curTurns = [0, 0, 0, 0, 0, 0];
+    var curGrids = [null, null, null, null, null, null];
+
+    function checkReady(depth, addedE, addedC) {
+      var rp = readyAt[depth];
+      for (var pi = 0; pi < rp.length; pi++) {
+        var pc = rp[pi];
+        var cols = [];
+        for (var ci = 0; ci < pc.faces.length; ci++) {
+          var fi2 = FACE_INDEX[pc.faces[ci]];
+          var grid = curGrids[fi2];
+          cols.push(grid[pc.rcs[ci][0] * 3 + pc.rcs[ci][1]]);
+        }
+        cols.sort();
+        var key = cols.join('');
+        if (pc.home[key] === undefined) return false;
+        if (pc.kind === 'edge') {
+          if (seenEdges[key]) return false;
+          seenEdges[key] = true; addedE.push(key);
+        } else {
+          if (seenCorners[key]) return false;
+          seenCorners[key] = true; addedC.push(key);
+        }
+      }
+      return true;
+    }
+
+    function dfs(depth) {
+      if (!complete) return;
+      if (depth === FACE_ORDER.length) {
+        if (searchedCombos >= maxCombos) { complete = false; return; }
+        searchedCombos++;
+        var cand = {};
+        var q;
+        for (q = 0; q < FACE_ORDER.length; q++) cand[FACE_ORDER[q]] = curGrids[q];
+        var out = assembleCube(cand);
+        if (out.ok) {
+          legalCount++;
+          if (!distinct[out.faceletString]) {
+            var rec = {
+              turns: {}, degrees: {},
+              faces: out.faces, faceletString: out.faceletString,
+              state: out.state, model: out.model
+            };
+            var nonzero = 0;
+            for (q = 0; q < FACE_ORDER.length; q++) {
+              var t = curTurns[q];
+              rec.turns[FACE_ORDER[q]] = t;
+              rec.degrees[FACE_ORDER[q]] = t * 90;
+              if (t) nonzero++;
+            }
+            rec.rotatedFaceCount = nonzero;
+            distinct[out.faceletString] = rec;
+            distinctCount++;
+            if (legalList.length < maxLegal) {
+              legalList.push({
+                turns: rec.turns, degrees: rec.degrees,
+                faceletString: rec.faceletString, rotatedFaceCount: nonzero
+              });
+            }
+          }
+        }
+        return;
+      }
+      nodes++;
+      if (nodes > maxNodes) { complete = false; return; }
+      var ff = FACE_ORDER[depth];
+      var tlist = unknownSet[ff] ? [0, 1, 2, 3] : [fixedTurns[ff]];
+      for (var ti = 0; ti < tlist.length; ti++) {
+        var t2 = tlist[ti];
+        curTurns[depth] = t2;
+        curGrids[depth] = rot[ff][t2];
+        var addedE = [], addedC = [];
+        var okd = checkReady(depth, addedE, addedC);
+        if (okd) dfs(depth + 1);
+        for (var ei = 0; ei < addedE.length; ei++) delete seenEdges[addedE[ei]];
+        for (var ci2 = 0; ci2 < addedC.length; ci2++) delete seenCorners[addedC[ci2]];
+        if (!complete) break;
+      }
+    }
+    dfs(0);
+
+    var status;
+    var errors = [];
+    if (!complete) {
+      status = 'incomplete';
+      errors.push('方向联合推断未完成（达到搜索资源上限：nodes=' + nodes + '/' + maxNodes +
+        '，combos=' + searchedCombos + '/' + maxCombos + '），无法证明唯一合法解，已拒绝载入。');
+    } else if (distinctCount === 1) {
+      status = 'unique';
+    } else if (distinctCount === 0) {
+      status = 'none';
+      errors.push('0°/90°/180°/270° 面内方向联合搜索（' + searchedCombos + ' 个组合）没有任何合法魔方：请检查颜色录入、面身份或重拍。');
+    } else {
+      status = 'ambiguous';
+      errors.push('方向联合推断存在歧义：' + distinctCount + ' 个不同的合法魔方状态（共 ' + legalCount +
+        ' 个合法旋转组合），无法唯一确定六面面内方向（合法 ≠ 唯一正确），系统不会任选其一。');
+    }
+    var selected = null;
+    if (status === 'unique') {
+      for (var key2 in distinct) {
+        if (Object.prototype.hasOwnProperty.call(distinct, key2)) { selected = distinct[key2]; break; }
+      }
+      if (selected) {
+        selected.ok = true;
+        selected.autoRotated = selected.rotatedFaceCount > 0;
+        selected.rotatedFaces = [];
+        for (i = 0; i < FACE_ORDER.length; i++) {
+          if (selected.turns[FACE_ORDER[i]]) selected.rotatedFaces.push(FACE_ORDER[i]);
+        }
+      }
+    }
+    return {
+      ok: status === 'unique',
+      status: status,
+      unknownFaces: unknown.slice(),
+      totalCombos: totalCombos,
+      searchedCombos: searchedCombos,
+      nodes: nodes,
+      complete: complete,
+      maxCombos: maxCombos,
+      maxNodes: maxNodes,
+      legalCount: legalCount,
+      distinctStates: distinctCount,
+      legal: legalList,
+      selected: selected,
+      errors: errors
     };
   }
 
@@ -1484,7 +1928,7 @@
 
   // Locate the cube face in an RGBA frame.  Returns { found, quad, rect,
   // coverage, angle, aspect } — quad = [TL, TR, BR, BL] in pixel coords.
-  function detectFaceRect(rgba, width, height, opts) {
+  function detectFaceRectHull(rgba, width, height, opts) {
     opts = opts || {};
     if (!rgba || width < 16 || height < 16) return { found: false, quad: null, rect: null, reason: 'bad image' };
     var maxDim = opts.maxDim || 120;
@@ -1547,6 +1991,150 @@
       found: true, quad: quad, rect: bboxOfQuad(quad),
       coverage: fill, aspect: aspect, angle: Math.atan2(rect.uy, rect.ux)
     };
+  }
+
+  // Fallback detector for full-frame photos with a busy background / other
+  // objects (e.g. a wooden desk and a mouse): the hull detector above can
+  // fail or return a near-whole-frame rectangle when foreground pixels span
+  // the scene.  A real cube face has a compact, roughly square dark plastic
+  // frame with 3x3 bright/vivid stickers inside.  Find connected components
+  // of dark pixels, keep square-ish components with plausible size/fill, and
+  // verify that their 3x3 cell centres look like stickers (bright, saturated
+  // or near-white, with at least two distinct hue/white bins).  Pure JS,
+  // works on the down-sampled grid; this never replaces a plausible hull
+  // detection (see detectFaceRect below).
+  function detectStickerGridRect(rgba, width, height, opts) {
+    opts = opts || {};
+    if (!rgba || width < 16 || height < 16) return { found: false, quad: null, rect: null, reason: 'bad image' };
+    var maxDim = opts.stickerMaxDim || 160;
+    var step = Math.max(1, Math.floor(Math.max(width, height) / maxDim));
+    var gw = Math.max(1, Math.floor(width / step));
+    var gh = Math.max(1, Math.floor(height / step));
+    var darkT = opts.darkThreshold || 65;
+    var dark = new Uint8Array(gw * gh);
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        var sx = Math.min(width - 1, gx * step + (step >> 1));
+        var sy = Math.min(height - 1, gy * step + (step >> 1));
+        var so = (sy * width + sx) * 4;
+        var dmx = Math.max(rgba[so], rgba[so + 1], rgba[so + 2]);
+        if (dmx < darkT) dark[gy * gw + gx] = 1;
+      }
+    }
+    var seen = new Uint8Array(gw * gh);
+    var stack = new Int32Array(gw * gh);
+    var minCount = Math.max(16, Math.round(0.002 * gw * gh));
+    var best = null;
+    for (var start = 0; start < gw * gh; start++) {
+      if (!dark[start] || seen[start]) continue;
+      var sp = 0;
+      stack[sp++] = start;
+      seen[start] = 1;
+      var count = 0, x0 = gw, x1 = -1, y0 = gh, y1 = -1;
+      while (sp) {
+        var idx = stack[--sp];
+        var cy = (idx / gw) | 0, cx = idx % gw;
+        count++;
+        if (cx < x0) x0 = cx;
+        if (cx > x1) x1 = cx;
+        if (cy < y0) y0 = cy;
+        if (cy > y1) y1 = cy;
+        if (cx > 0 && dark[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = 1; stack[sp++] = idx - 1; }
+        if (cx < gw - 1 && dark[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = 1; stack[sp++] = idx + 1; }
+        if (cy > 0 && dark[idx - gw] && !seen[idx - gw]) { seen[idx - gw] = 1; stack[sp++] = idx - gw; }
+        if (cy < gh - 1 && dark[idx + gw] && !seen[idx + gw]) { seen[idx + gw] = 1; stack[sp++] = idx + gw; }
+      }
+      if (count < minCount) continue;
+      var bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      var aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      var bpx = (x1 - x0) * step + 1, bpy = (y1 - y0) * step + 1;
+      var areaFrac = (bpx * bpy) / (width * height);
+      var fill = count / (bw * bh);
+      if (aspect < 0.72 || aspect > 1.38) continue;
+      if (areaFrac < 0.02 || areaFrac > 0.70) continue;
+      if (fill < 0.12 || fill > 0.80) continue;
+      var px0 = Math.max(0, x0 * step + (step >> 1));
+      var py0 = Math.max(0, y0 * step + (step >> 1));
+      var px1 = Math.min(width - 1, x1 * step + (step >> 1));
+      var py1 = Math.min(height - 1, y1 * step + (step >> 1));
+      var rw = px1 - px0, rh = py1 - py0;
+      if (rw < 12 || rh < 12) continue;
+      var cw = rw / 3, ch = rh / 3;
+      var okCount = 0;
+      var bins = {};
+      var binCount = 0;
+      for (var r = 0; r < 3; r++) {
+        for (var c = 0; c < 3; c++) {
+          var ccx = px0 + (c + 0.5) * cw;
+          var ccy = py0 + (r + 0.5) * ch;
+          var ax0 = Math.max(0, Math.round(ccx - 0.16 * cw));
+          var ax1 = Math.min(width - 1, Math.round(ccx + 0.16 * cw));
+          var ay0 = Math.max(0, Math.round(ccy - 0.16 * ch));
+          var ay1 = Math.min(height - 1, Math.round(ccy + 0.16 * ch));
+          var sr = 0, sg = 0, sb = 0, n = 0;
+          for (var yy = ay0; yy <= ay1; yy++) {
+            for (var xx = ax0; xx <= ax1; xx++) {
+              var oo = (yy * width + xx) * 4;
+              sr += rgba[oo]; sg += rgba[oo + 1]; sb += rgba[oo + 2]; n++;
+            }
+          }
+          if (!n) continue;
+          var mr = sr / n, mg = sg / n, mb = sb / n;
+          var mx = Math.max(mr, mg, mb), mn = Math.min(mr, mg, mb);
+          var sat = mx > 0 ? (mx - mn) / mx : 0;
+          var stickerLike = mx >= 95 && (sat >= 0.24 || mn >= 105);
+          if (!stickerLike) continue;
+          okCount++;
+          var bin;
+          if (sat < 0.20) bin = 'W';
+          else {
+            var hv;
+            if (mx === mr) hv = ((mg - mb) / (mx - mn)) % 6;
+            else if (mx === mg) hv = (mb - mr) / (mx - mn) + 2;
+            else hv = (mr - mg) / (mx - mn) + 4;
+            hv = ((hv * 60) + 360) % 360;
+            bin = Math.floor(hv / 40);
+          }
+          if (!bins[bin]) { bins[bin] = 1; binCount++; }
+        }
+      }
+      if (okCount < 7 || binCount < 2) continue;
+      var score = okCount * 10 + binCount;
+      if (!best || score > best.score) {
+        best = {
+          found: true,
+          quad: [[px0, py0], [px1, py0], [px1, py1], [px0, py1]],
+          rect: { x: px0, y: py0, w: rw, h: rh },
+          coverage: fill,
+          aspect: aspect,
+          angle: 0,
+          source: 'sticker-grid',
+          score: score,
+          okCount: okCount,
+          bins: binCount
+        };
+      }
+    }
+    if (best) return best;
+    return { found: false, quad: null, rect: null, reason: 'no-sticker-grid' };
+  }
+
+  // Detector entry point: try the existing hull/min-area-rect detector first
+  // (it is precise for clean / centered / rotated faces and all synthetic
+  // benchmarks), and fall back to the sticker-grid detector only when the
+  // hull fails or returns an almost-whole-frame rectangle (busy background,
+  // multiple foreground objects).  A failed sticker-grid fallback on an
+  // almost-whole-frame hull is reported as not found so scanFrame uses its
+  // explicit centered fallback/warnings instead of sampling the whole photo.
+  function detectFaceRect(rgba, width, height, opts) {
+    var primary = detectFaceRectHull(rgba, width, height, opts);
+    var almostWhole = !!(primary.found && primary.rect &&
+      primary.rect.w > 0.9 * width && primary.rect.h > 0.9 * height);
+    if (primary.found && !almostWhole) return primary;
+    var alt = detectStickerGridRect(rgba, width, height, opts);
+    if (alt && alt.found) return alt;
+    if (almostWhole) return { found: false, quad: null, rect: null, reason: primary.reason || 'shape', coverage: primary.coverage, aspect: primary.aspect };
+    return primary;
   }
 
   // Focus / blur metric inside a quad: after a 3x3 luminance box filter, the
@@ -2219,7 +2807,11 @@
     classifyFaceBest: classifyFaceBest,
     detectFaceBest: detectFaceBest,
     resolveCubeCandidates: resolveCubeCandidates,
+    goldenBuildProfile: goldenBuildProfile,
+    goldenScoreSample: goldenScoreSample,
+    goldenShadowScores: goldenShadowScores,
     resolveFaceRotation: resolveFaceRotation,
+    resolveCubeOrientation: resolveCubeOrientation,
     CUBE_RESOLVE_MARGIN: CUBE_RESOLVE_MARGIN,
     CALIB_GRID: CALIB_GRID,
     CALIB_GRID_LEGACY: CALIB_GRID_LEGACY,
@@ -2238,6 +2830,7 @@
     sampleFaceQuad: sampleFaceQuad,
     sampleFaceGrid: sampleFaceGrid,
     detectFaceRect: detectFaceRect,
+    detectStickerGridRect: detectStickerGridRect,
     frameSharpness: frameSharpness,
     scanFrame: scanFrame,
     syntheticFrame: syntheticFrame,

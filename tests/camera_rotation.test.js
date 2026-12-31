@@ -340,3 +340,113 @@ test('camera app: zero legal candidates / incomplete / invalid face are refused 
     }
   });
 });
+test('camera app: 3x3 nested grids are accepted as 9-cell face colors (Issue #6) and assembly auto-infers the unique orientation (Issue #4 P0)', () => {
+  const truth = randomCube(20261231);
+  const target = 'F';
+  const app = makeApp();
+  for (const face of FACE_ORDER) {
+    if (face === target) continue;
+    app.camera.faces[face] = {
+      colors: flat(truth, face).slice(),
+      photoColors: CubeCamera.modelToPhotoGrid(face, truth[face], CubeCamera.GUIDE_UP[face]),
+      ok: true, status: 'ok', needsConfirm: false, lowConfidence: [],
+      centerOk: true, blurred: false, warnings: [],
+      confidences: new Array(9).fill(1), uncertain: new Array(9).fill(false),
+      centerFixed: true, source: 'upload'
+    };
+  }
+  const correctPhoto = CubeCamera.modelToPhotoGrid(target, truth[target], CubeCamera.GUIDE_UP[target]);
+  const rotatedPhoto = CubeCamera.rotateGrid(correctPhoto, 1);
+  // Nested 3x3 model grid (same shape as CubeCamera.photoToModelGrid /
+  // getFacelets()) used directly as entry.colors, as an external harness might:
+  // the app must flatten it instead of treating the face as missing.
+  const nestedWrong = CubeCamera.photoToModelGrid(target, rotatedPhoto, CubeCamera.GUIDE_UP[target]);
+  assert.equal(nestedWrong.length, 3, 'harness supplied a 3x3 nested grid');
+  assert.equal(CubeCamera.flattenFace(nestedWrong).length, 9);
+  app.camera.faces[target] = {
+    colors: nestedWrong,
+    photoColors: rotatedPhoto.slice(),
+    ok: true, status: 'ok', needsConfirm: false, lowConfidence: [],
+    centerOk: true, blurred: false, warnings: [],
+    confidences: new Array(9).fill(1), uncertain: new Array(9).fill(false),
+    centerFixed: true, source: 'upload', userEdited: true
+  };
+
+  // 1) Issue #4 P0: one click on the rebuild entry (assembleCameraCube) infers
+  //    the unique in-plane orientation as a black-box step - the user does
+  //    NOT have to press the explicit auto-rotate control.  The nested F grid
+  //    is flattened (never reported as missing) and the rotated F face is
+  //    restored, so the loaded cube equals the truth state.
+  assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+  assert.ok(app.lastOrientation, 'orientation inference summary recorded');
+  assert.equal(app.lastOrientation.status, 'unique');
+  assert.equal(app.lastOrientation.autoApplied, true, 'auto-inferred, not as-is');
+  assert.equal(app.lastOrientation.autoRotated, true);
+  assert.deepEqual(app.lastOrientation.rotatedFaces, [target]);
+  assert.equal(app.lastOrientation.turns[target], 3, '90 deg CW photo -> 270 deg CW correction');
+  assert.deepEqual(app.cube.getFacelets(), truth, 'assembled cube equals truth');
+  assert.ok(/自动推断/.test(app.lastToast || ''), app.lastToast);
+
+  // 2) the explicit auto-rotate control remains as a diagnostic / manual
+  //    override entry: it restores the grid immediately and the same cube
+  //    then assembles as-is.
+  {
+    const appB = makeApp();
+    for (const face of FACE_ORDER) {
+      if (face === target) continue;
+      appB.camera.faces[face] = {
+        colors: flat(truth, face).slice(),
+        photoColors: CubeCamera.modelToPhotoGrid(face, truth[face], CubeCamera.GUIDE_UP[face]),
+        ok: true, status: 'ok', needsConfirm: false, lowConfidence: [],
+        centerOk: true, blurred: false, warnings: [],
+        confidences: new Array(9).fill(1), uncertain: new Array(9).fill(false),
+        centerFixed: true, source: 'upload'
+      };
+    }
+    appB.camera.faces[target] = {
+      colors: CubeCamera.photoToModelGrid(target, rotatedPhoto, CubeCamera.GUIDE_UP[target]),
+      photoColors: rotatedPhoto.slice(),
+      ok: true, status: 'ok', needsConfirm: false, lowConfidence: [],
+      centerOk: true, blurred: false, warnings: [],
+      confidences: new Array(9).fill(1), uncertain: new Array(9).fill(false),
+      centerFixed: true, source: 'upload', userEdited: true
+    };
+    assert.equal(appB.cameraAutoRotateFace(target), true, appB.camera.errors.join('; '));
+    const e = appB.camera.faces[target];
+    assert.equal(e.colors.length, 9, 'colors normalised to flat 9');
+    assert.deepEqual(e.colors, flat(truth, target));
+    assert.deepEqual(e.photoColors, correctPhoto);
+    assert.equal(appB.assembleCameraCube(), true, appB.camera.errors.join('; '));
+    assert.equal(appB.lastOrientation.status, 'as-is', 'already corrected -> accepted as-is');
+    assert.deepEqual(appB.cube.getFacelets(), truth, 'assembled cube equals truth');
+  }
+
+  // 3) cameraStoreFace normalises nested colors / photoColors from external entries
+  const app2 = makeApp();
+  app2.camera.activeFace = 'U';
+  const truthPhotoU = CubeCamera.modelToPhotoGrid('U', truth.U, CubeCamera.GUIDE_UP.U);
+  app2.cameraStoreFace('U', {
+    colors: CubeCamera.photoToModelGrid('U', truthPhotoU, CubeCamera.GUIDE_UP.U),
+    photoColors: truthPhotoU,
+    ok: true, status: 'ok', needsConfirm: false, lowConfidence: [],
+    centerOk: true, blurred: false, warnings: [],
+    confidences: new Array(9).fill(1), uncertain: new Array(9).fill(false),
+    centerFixed: true, source: 'upload'
+  }, null);
+  assert.equal(app2.camera.faces.U.colors.length, 9);
+  assert.deepEqual(app2.camera.faces.U.colors, flat(truth, 'U'));
+
+  // 4) manual cell edit and explicit confirm also accept a nested grid
+  const app3 = makeApp();
+  app3.camera.activeFace = 'U';
+  app3.camera.faces.U = {
+    colors: CubeCamera.photoToModelGrid('U', truthPhotoU, CubeCamera.GUIDE_UP.U),
+    photoColors: truthPhotoU.slice(),
+    ok: false, status: 'review', needsConfirm: true, lowConfidence: [],
+    centerOk: true, blurred: false, warnings: [], centerFixed: true, source: 'upload',
+    confidences: new Array(9).fill(0.9), uncertain: new Array(9).fill(false)
+  };
+  assert.equal(app3.confirmCameraFace(), true);
+  assert.equal(app3.camera.faces.U.colors.length, 9);
+  assert.deepEqual(app3.camera.faces.U.colors, flat(truth, 'U'));
+});

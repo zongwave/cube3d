@@ -41,18 +41,24 @@
 // saving or list the number of clockwise 90-degree turns in "rotations".
 //
 // Supported image formats (no external libraries):
+//   JPEG baseline (SOF0, 8-bit, Huffman, no restart interval; 1/3 components,
+//        4:4:4 / 4:2:2 / 4:2:0) via tools/jpeg_decode.js - covers the real
+//        camera photos in tests/samples/
 //   PNG  8-bit gray / gray+alpha / RGB / RGBA, non-interlaced
 //   BMP  24/32-bit uncompressed (BI_RGB), bottom-up or top-down
 //   PPM  P6 binary RGB (P3 ASCII RGB also accepted)
 //   JSON { "width": W, "height": H, "data": [r,g,b,a,...] } (or base64)
 //
-// Convert JPEG/HEIC photos to PNG (or PPM) first; browser/canvas screenshots
-// are usually PNG already.
+// HEIC / progressive JPEG still need conversion to PNG/PPM first.
+// Set "uploadMaxSide": 360 (manifest level or per cube) to mirror the web
+// upload path, which downscales every picked photo to max side 360 px before
+// analysis.  Omit / 0 to scan the full-resolution photo.
 
 var fs = require('fs');
 var path = require('path');
 var zlib = require('zlib');
 
+var jpegDecode = require(path.join(__dirname, 'jpeg_decode.js'));
 var CubeModel = require(path.join(__dirname, '..', 'src', 'model.js')).CubeModel;
 var CubeCamera = require(path.join(__dirname, '..', 'src', 'camera.js')).CubeCamera;
 var CubeSolverCFOP = require(path.join(__dirname, '..', 'src', 'solver_cfop.js')).CubeSolverCFOP;
@@ -260,15 +266,17 @@ function loadFrame(filePath) {
   if (!fs.existsSync(filePath)) fail('photo not found: ' + filePath);
   var buf = fs.readFileSync(filePath);
   var ext = path.extname(filePath).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return jpegDecode.decodeJpeg(buf);
   if (ext === '.png') return decodePng(buf);
   if (ext === '.bmp') return decodeBmp(buf);
   if (ext === '.ppm' || ext === '.pnm') return decodePpm(buf);
   if (ext === '.json') return decodeRawJson(buf);
   // Sniff magic bytes when the extension is unusual.
+  if (buf.length > 2 && buf[0] === 0xFF && buf[1] === 0xD8) return jpegDecode.decodeJpeg(buf);
   if (buf.length > 8 && buf[0] === 137 && buf[1] === 80 && buf[2] === 78 && buf[3] === 71) return decodePng(buf);
   if (buf.length > 2 && buf.toString('ascii', 0, 2) === 'BM') return decodeBmp(buf);
   if (buf.length > 2 && buf.toString('ascii', 0, 2) === 'P6') return decodePpm(buf);
-  fail('unsupported image format for ' + filePath + ' (use PNG, BMP, PPM or RGBA JSON)');
+  fail('unsupported image format for ' + filePath + ' (use JPEG, PNG, BMP, PPM or RGBA JSON)');
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +319,8 @@ function loadManifest(manifestPath) {
   catch (e) { fail('manifest is not valid JSON: ' + e.message); }
   if (!obj || !Array.isArray(obj.cubes) || !obj.cubes.length) fail('manifest: "cubes" must be a non-empty array');
   var baseDir = path.dirname(abs);
+  var manifestMaxSide = (obj.uploadMaxSide != null) ? Number(obj.uploadMaxSide) : 0;
+  if (!isFinite(manifestMaxSide) || manifestMaxSide < 0) fail('manifest: "uploadMaxSide" must be a non-negative number');
   var cubes = [];
   for (var ci = 0; ci < obj.cubes.length; ci++) {
     var c = obj.cubes[ci];
@@ -338,11 +348,14 @@ function loadManifest(manifestPath) {
       if (!isFinite(r) || r % 1 !== 0) fail(label + ': rotations.' + f + ' must be an integer 0..3');
       rotations[f] = ((r % 4) + 4) % 4;
     }
-    cubes.push({ id: id, truthString: truth.string, truthFaces: truth.faces, faces: faces, rotations: rotations });
+    var cubeMaxSide = (c.uploadMaxSide != null) ? Number(c.uploadMaxSide) : manifestMaxSide;
+    if (!isFinite(cubeMaxSide) || cubeMaxSide < 0) fail(label + ': "uploadMaxSide" must be a non-negative number');
+    cubes.push({ id: id, truthString: truth.string, truthFaces: truth.faces, faces: faces, rotations: rotations, uploadMaxSide: cubeMaxSide });
   }
   return {
     name: obj.name ? String(obj.name) : path.basename(abs, path.extname(abs)),
     calibrationProfile: obj.calibrationProfile || 'general',
+    uploadMaxSide: manifestMaxSide,
     notes: obj.notes || '',
     baseDir: baseDir,
     manifestPath: abs,
@@ -384,11 +397,18 @@ function scanOpts(width, height, face, whiteBalance, profile) {
 
 function evaluateCube(cube, options, solverCache) {
   var profile = options.calibrationProfile || 'general';
+  var maxSide = (options.uploadMaxSide != null) ? Number(options.uploadMaxSide)
+    : (cube.uploadMaxSide != null ? Number(cube.uploadMaxSide) : 0);
   var frames = {};
   var f, k;
   for (var fi = 0; fi < FACE_ORDER.length; fi++) {
     f = FACE_ORDER[fi];
     var loaded = loadFrame(cube.faces[f]);
+    // Mirror the web upload path: downscale the picked photo to max side
+    // <= 360 px first, then apply the user's 90-degree rotation.
+    if (maxSide > 0) {
+      loaded = jpegDecode.resizeRgbaBilinear(loaded.rgba, loaded.width, loaded.height, maxSide);
+    }
     var rot = cube.rotations[f] || 0;
     if (rot) loaded = CubeCamera.rotateRgba(loaded.rgba, loaded.width, loaded.height, rot);
     frames[f] = loaded;
@@ -404,6 +424,7 @@ function evaluateCube(cube, options, solverCache) {
   var faceRecords = [];
   var wrongDetail = [];
   var cellsCorrect = 0, faceDetectCorrect = 0, silentWrong = 0;
+  var faceAllCorrect = 0, faceOk = 0, faceReview = 0, faceFail = 0;
   var statusCounts = { ok: 0, review: 0, fail: 0 };
   var allAutoOk = true;
   var autoResults = {}, fixedResults = {};
@@ -457,6 +478,10 @@ function evaluateCube(cube, options, solverCache) {
       }
     }
     if (autoRes.face === f) faceDetectCorrect++;
+    if (wrong === 0) faceAllCorrect++;
+    if (autoEff.status === 'ok') faceOk++;
+    else if (autoEff.status === 'review') faceReview++;
+    else faceFail++;
     statusCounts[autoEff.status] = (statusCounts[autoEff.status] || 0) + 1;
     if (autoEff.status !== 'ok') allAutoOk = false;
     var autoWrong = 0;
@@ -513,6 +538,10 @@ function evaluateCube(cube, options, solverCache) {
     full54Color: full54Color,
     full54: full54,
     faceDetectCorrect: faceDetectCorrect,
+    faceAllCorrect: faceAllCorrect,
+    faceOk: faceOk,
+    faceReview: faceReview,
+    faceFail: faceFail,
     silentWrong: silentWrong,
     allAutoOk: allAutoOk,
     statusCounts: statusCounts,
@@ -543,6 +572,7 @@ function evaluateDataset(manifestPath, options) {
   var failures = [];
   var agg = {
     runs: 0, faces: 0, cells: 0, cellsCorrect: 0, faceDetectCorrect: 0,
+    faceAllCorrect: 0, faceOk: 0, faceReview: 0, faceFail: 0,
     full54: 0, full54Color: 0, silentWrong: 0, allAutoOk: 0,
     legalRebuild: 0, legalWrong: 0, solveOkOnLegal: 0, truthEndToEnd: 0,
     ok: 0, review: 0, fail: 0,
@@ -552,7 +582,11 @@ function evaluateDataset(manifestPath, options) {
     for (var ci = 0; ci < cubes.length; ci++) {
       var rec;
       try {
-        rec = evaluateCube(cubes[ci], { calibrationProfile: profile, solve: options.solve !== false }, solverCache);
+        rec = evaluateCube(cubes[ci], {
+          calibrationProfile: profile,
+          solve: options.solve !== false,
+          uploadMaxSide: options.uploadMaxSide
+        }, solverCache);
       } catch (e) {
         failures.push({ cube: cubes[ci].id, error: e.message });
         throw new Error('cube ' + cubes[ci].id + ': ' + e.message);
@@ -563,6 +597,10 @@ function evaluateDataset(manifestPath, options) {
       agg.cells += 54;
       agg.cellsCorrect += rec.cellsCorrect;
       agg.faceDetectCorrect += rec.faceDetectCorrect;
+      agg.faceAllCorrect += rec.faceAllCorrect || 0;
+      agg.faceOk += rec.faceOk || 0;
+      agg.faceReview += rec.faceReview || 0;
+      agg.faceFail += rec.faceFail || 0;
       agg.full54 += rec.full54 ? 1 : 0;
       agg.full54Color += rec.full54Color ? 1 : 0;
       agg.silentWrong += rec.silentWrong;
@@ -598,6 +636,10 @@ function evaluateDataset(manifestPath, options) {
     cells: agg.cells,
     cellAccuracy: rate(agg.cellsCorrect, agg.cells),
     faceDetectAccuracy: rate(agg.faceDetectCorrect, agg.faces),
+    faceAllCorrectRate: rate(agg.faceAllCorrect, agg.faces),
+    faceOkRate: rate(agg.faceOk, agg.faces),
+    faceReviewRate: rate(agg.faceReview, agg.faces),
+    faceFailRate: rate(agg.faceFail, agg.faces),
     full54ColorRate: rate(agg.full54Color, agg.runs),
     full54Rate: rate(agg.full54, agg.runs),
     silentWrongFaces: agg.silentWrong,
@@ -652,6 +694,10 @@ function main() {
       ' profile=' + summary.calibrationProfile);
     console.log('cellAccuracy=' + pct(summary.cellAccuracy) +
       ' faceDetect=' + pct(summary.faceDetectAccuracy) +
+      ' faceAllCorrect=' + pct(summary.faceAllCorrectRate) +
+      ' faceOk=' + pct(summary.faceOkRate) +
+      ' faceReview=' + pct(summary.faceReviewRate) +
+      ' faceFail=' + pct(summary.faceFailRate) +
       ' full54Color=' + pct(summary.full54ColorRate) +
       ' full54=' + pct(summary.full54Rate) +
       ' legalRebuild=' + pct(summary.legalRebuildRate) +
@@ -690,6 +736,7 @@ module.exports = {
   evaluateDataset: evaluateDataset,
   evaluateCube: evaluateCube,
   decodePng: decodePng,
+  decodeJpeg: jpegDecode.decodeJpeg,
   decodeBmp: decodeBmp,
   decodePpm: decodePpm,
   decodeRawJson: decodeRawJson

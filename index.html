@@ -4185,8 +4185,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     return { h: h, s: mx > 0 ? d / mx : 0, v: mx };
   }
   var HUE_BANDS = {
-    R: { lo: 338, hi: 16, minS: 0.50, center: 357, half: 19 },
-    L: { lo: 16, hi: 40, minS: 0.52, center: 28, half: 12 },
+    R: { lo: 338, hi: 8, minS: 0.50, center: 354, half: 20 },
+    L: { lo: 8, hi: 40, minS: 0.52, center: 24, half: 16 },
     D: { lo: 40, hi: 72, minS: 0.50, center: 54, half: 18 },
     F: { lo: 72, hi: 170, minS: 0.32, center: 140, half: 55 },
     B: { lo: 170, hi: 265, minS: 0.32, center: 215, half: 55 }
@@ -4404,6 +4404,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   var CALIB_CELL_MAX = 0.95;
   var CALIB_PRIOR_WEIGHT = 0.5;
   var CALIB_AMBIG_MARGIN = 0.04;
+  var CALIB_AMBIG_MARGIN_ADJACENT = 0.08;
   var CALIB_DETECT_MAX = 0.50;
   var CUBE_RESOLVE_MARGIN = 0.05;
   var CUBE_CANDIDATE_MAX = 32;
@@ -4585,6 +4586,11 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       minConfidence: minConf
     };
   }
+  function confusableWarmPair(a, b) {
+    if (!a || !b || a === b) return false;
+    var warm = { R: 1, L: 1, D: 1 };
+    return !!(warm[a] && warm[b]);
+  }
   function betterClassification(a, b) {
     if (a.rank !== b.rank) return a.rank > b.rank;
     if (a.centerOk !== b.centerOk) return a.centerOk > b.centerOk;
@@ -4648,7 +4654,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     return best;
   }
-  function applyCalibrationSafety(samples, pick) {
+  function applyCalibrationSafety(samples, pick, opts) {
     if (!pick || !pick.cls) return pick;
     var cls = pick.cls;
     var list = normalizeSamples(samples);
@@ -4665,7 +4671,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       for (var j = 0; j < 9; j++) if (cls.colors[j]) uncertain[j] = true;
     }
     var ambiguous = false;
-    if (pick.margin != null && isFinite(pick.margin) && pick.margin > -CALIB_AMBIG_MARGIN && pick.altColors) {
+    var hasGlobalWb = !!(opts && opts.whiteBalance && opts.whiteBalance.length === 3);
+    var ambigMargin = (pick.altConfusable && !hasGlobalWb) ? Math.max(CALIB_AMBIG_MARGIN, CALIB_AMBIG_MARGIN_ADJACENT) : CALIB_AMBIG_MARGIN;
+    if (pick.margin != null && isFinite(pick.margin) && pick.margin > -ambigMargin && pick.altColors) {
       for (var a = 0; a < 9; a++) {
         if (cls.colors[a] && pick.altColors[a] !== cls.colors[a]) uncertain[a] = true;
       }
@@ -4795,11 +4803,19 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         best.margin = best.quality.residual - alt.quality.residual;
         best.altColors = alt.colors;
         best.altResidual = alt.quality.residual;
+        var confusable = false;
+        for (var ca = 0; ca < 9; ca++) {
+          if (best.cls.colors[ca] !== alt.colors[ca] && confusableWarmPair(best.cls.colors[ca], alt.colors[ca])) {
+            confusable = true;
+            break;
+          }
+        }
+        best.altConfusable = confusable;
       } else {
         best.margin = Infinity;
       }
     }
-    if (profile !== 'legacy') applyCalibrationSafety(samples, best);
+    if (profile !== 'legacy') applyCalibrationSafety(samples, best, opts);
     if (opts.collectCandidates && best && profile !== 'legacy') {
       best.candidates = collectFaceCandidates(samples, evaluated, best, priorCtx);
       if (best.cls) best.cls.candidates = best.candidates;
@@ -4975,6 +4991,129 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       faces: facesOut, faceletString: best.faceletString, state: best.state, model: best.model, nodes: nodes
     };
   }
+  var GOLDEN_LAB_SIGMA = 9;
+  var GOLDEN_HUE_SIGMA = 14;
+  var GOLDEN_SAT_SIGMA = 0.20;
+  var GOLDEN_TEMP = 1.0;
+  var GOLDEN_SAMPLE_PIXELS = 40; // ~7x7 inner patch samples
+  function goldenCentreSample(sample, gain) {
+    if (!sample || !sample.n) return null;
+    var adj = applyGain(sample, gain || [1, 1, 1]);
+    var hsv = rgbToHsv(adj.r, adj.g, adj.b);
+    var lab = rgbToLab(adj.r, adj.g, adj.b);
+    var n = sample.n || 0;
+    var spread = sample.spread || 0;
+    var q = 0.5 * clamp(n / GOLDEN_SAMPLE_PIXELS, 0, 1) + 0.5 * clamp(1 - spread / 40, 0, 1);
+    return {
+      rgb: [adj.r, adj.g, adj.b],
+      raw: [sample.r, sample.g, sample.b],
+      lab: [Math.round(lab[0] * 100) / 100, Math.round(lab[1] * 100) / 100, Math.round(lab[2] * 100) / 100],
+      hsv: [Math.round(hsv.h * 10) / 10, Math.round(hsv.s * 1000) / 1000, Math.round(hsv.v * 1000) / 1000],
+      n: n,
+      spread: spread,
+      quality: Math.round(clamp(0.15 + 0.85 * q, 0.05, 1) * 1000) / 1000
+    };
+  }
+  function goldenBuildProfile(centres) {
+    var list = [];
+    var i;
+    if (centres && !Array.isArray(centres)) {
+      for (var k in centres) {
+        if (Object.prototype.hasOwnProperty.call(centres, k)) {
+          list.push({ color: k, sample: centres[k] && centres[k].sample, gain: centres[k] && centres[k].gain });
+        }
+      }
+    } else if (centres) {
+      list = centres.slice();
+    }
+    var colours = {};
+    var total = 0, weightSum = 0, minQ = 1;
+    for (i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (!c || COLORS.indexOf(c.color) < 0 || colours[c.color]) continue;
+      var cs = goldenCentreSample(c.sample, c.gain);
+      if (!cs) continue;
+      colours[c.color] = cs;
+      total++;
+      weightSum += cs.quality;
+      if (cs.quality < minQ) minQ = cs.quality;
+    }
+    if (total < 2) return null;
+    return {
+      colours: colours,
+      count: total,
+      quality: { mean: Math.round((weightSum / total) * 1000) / 1000, min: minQ },
+      sigma: { lab: GOLDEN_LAB_SIGMA, hue: GOLDEN_HUE_SIGMA, sat: GOLDEN_SAT_SIGMA }
+    };
+  }
+  function goldenScoreSample(sample, gain, profile) {
+    if (!profile || !profile.colours || !sample || !sample.n) return null;
+    var cs = goldenCentreSample(sample, gain);
+    if (!cs) return null;
+    var names = [], ds = [];
+    for (var i = 0; i < COLORS.length; i++) {
+      var c = COLORS[i];
+      var proto = profile.colours[c];
+      if (!proto) continue;
+      var dLab = deltaE76(cs.lab, proto.lab);
+      var dHue = (cs.hsv[1] > 0.25 && proto.hsv[1] > 0.25) ? hueDistance(cs.hsv[0], proto.hsv[0]) : 0;
+      var dSat = Math.abs(cs.hsv[1] - proto.hsv[1]);
+      var dVal = Math.abs(cs.hsv[2] - proto.hsv[2]) * 0.5;
+      var labSig = profile.sigma.lab * (2 - proto.quality);
+      var d2 = Math.pow(dLab / labSig, 2) + Math.pow(dHue / profile.sigma.hue, 2) +
+        Math.pow(dSat / profile.sigma.sat, 2) + Math.pow(dVal / profile.sigma.sat, 2);
+      names.push(c); ds.push(d2);
+    }
+    if (ds.length < 2) return null;
+    var best = Infinity;
+    for (i = 0; i < ds.length; i++) if (ds[i] < best) best = ds[i];
+    var ws = [], sum = 0;
+    for (i = 0; i < ds.length; i++) {
+      var w = Math.exp(-(ds[i] - best) / (2 * GOLDEN_TEMP));
+      ws.push(w); sum += w;
+    }
+    var ranked = [];
+    for (i = 0; i < names.length; i++) {
+      ranked.push({ color: names[i], score: Math.round((ws[i] / sum) * 10000) / 10000, distance: Math.round(Math.sqrt(ds[i]) * 100) / 100 });
+    }
+    ranked.sort(function (a, b) { return b.score - a.score || a.color.localeCompare(b.color); });
+    var scores = {};
+    for (i = 0; i < ranked.length; i++) scores[ranked[i].color] = ranked[i].score;
+    return {
+      top: ranked[0].color,
+      second: ranked[1].color,
+      confidence: ranked[0].score,
+      margin: Math.round((ranked[0].score - ranked[1].score) * 10000) / 10000,
+      scores: scores,
+      ranked: ranked
+    };
+  }
+  function goldenShadowScores(faceResults) {
+    var centres = {};
+    var i, k, f, res;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      res = faceResults && faceResults[f];
+      if (!res || !res.samples || !res.gain) continue;
+      var label = res.centerColor || (res.colors ? res.colors[4] : null);
+      if (!label || COLORS.indexOf(label) < 0 || centres[label]) continue;
+      centres[label] = { sample: res.samples[4], gain: res.gain };
+    }
+    var profile = goldenBuildProfile(centres);
+    if (!profile) return { profile: null, faces: null };
+    var faces = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      res = faceResults[f];
+      if (!res || !res.samples || !res.gain) { faces[f] = null; continue; }
+      var cells = new Array(9);
+      for (k = 0; k < 9; k++) {
+        cells[k] = (k === 4) ? null : goldenScoreSample(res.samples[k], res.gain, profile);
+      }
+      faces[f] = cells;
+    }
+    return { profile: profile, faces: faces };
+  }
   function resolveFaceRotation(faces, face, opts) {
     opts = opts || {};
     if (COLORS.indexOf(face) < 0) {
@@ -5020,6 +5159,230 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       errors: status === 'none'
         ? ['0°/90°/180°/270° 四种面内旋转均无法构成合法魔方']
         : (status === 'ambiguous' ? ['0°/90°/180°/270° 中有 ' + legal.length + ' 种旋转都合法，无法唯一确定方向'] : [])
+    };
+  }
+  function resolveCubeOrientation(faces, opts) {
+    opts = opts || {};
+    var i, k, f;
+    var base = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var arr = flattenFace(faces && faces[f]);
+      if (!arr || arr.length !== 9) {
+        return {
+          ok: false, status: 'incomplete', selected: null, legal: [], legalCount: 0,
+          distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: false,
+          unknownFaces: [], maxCombos: 0, maxNodes: 0,
+          errors: ['六面未齐或 ' + f + ' 面格数不是 9，无法推断面内方向']
+        };
+      }
+      base[f] = arr.slice();
+    }
+    var unknown = [];
+    var allowed = (opts.unknownFaces && opts.unknownFaces.length) ? opts.unknownFaces : FACE_ORDER;
+    for (i = 0; i < allowed.length; i++) {
+      if (FACE_ORDER.indexOf(allowed[i]) >= 0 && unknown.indexOf(allowed[i]) < 0) unknown.push(allowed[i]);
+    }
+    if (!unknown.length) unknown = FACE_ORDER.slice();
+    var unknownSet = {};
+    for (i = 0; i < unknown.length; i++) unknownSet[unknown[i]] = true;
+    var fixedTurns = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var ft = (opts.fixedTurns && opts.fixedTurns[f] != null) ? Number(opts.fixedTurns[f]) : 0;
+      if (!isFinite(ft) || ft % 1 !== 0) ft = 0;
+      fixedTurns[f] = ((ft % 4) + 4) % 4;
+    }
+    var maxCombos = (opts.maxCombos != null) ? Number(opts.maxCombos) : 4096;
+    if (!isFinite(maxCombos) || maxCombos < 1) maxCombos = 4096;
+    var maxNodes = (opts.maxNodes != null) ? Number(opts.maxNodes) : 200000;
+    if (!isFinite(maxNodes) || maxNodes < 1) maxNodes = 200000;
+    var maxLegal = (opts.maxLegal != null) ? Number(opts.maxLegal) : 16;
+    if (!isFinite(maxLegal) || maxLegal < 1) maxLegal = 16;
+    var centreErr = [];
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      if (base[f][4] !== f) centreErr.push('中心块颜色与面不符：' + f + ' 面中心为 ' + base[f][4] + '，应为 ' + f);
+    }
+    var counts = {};
+    for (i = 0; i < COLORS.length; i++) counts[COLORS[i]] = 0;
+    var badCells = 0;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      for (k = 0; k < 9; k++) {
+        var c = base[FACE_ORDER[i]][k];
+        if (counts.hasOwnProperty(c)) counts[c]++;
+        else badCells++;
+      }
+    }
+    var countErr = [];
+    if (badCells) countErr.push('有 ' + badCells + ' 格颜色未识别或非法');
+    for (i = 0; i < COLORS.length; i++) {
+      if (counts[COLORS[i]] !== 9) countErr.push('颜色 ' + COLORS[i] + ' 出现 ' + counts[COLORS[i]] + ' 次（应为 9 次）');
+    }
+    if (centreErr.length || countErr.length) {
+      return {
+        ok: false, status: 'none', selected: null, legal: [], legalCount: 0,
+        distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: true,
+        unknownFaces: unknown.slice(), maxCombos: maxCombos, maxNodes: maxNodes,
+        errors: centreErr.concat(countErr),
+        reason: centreErr.length ? 'centre' : 'colour-count'
+      };
+    }
+    var rot = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      rot[f] = [
+        base[f].slice(),
+        rotateGrid(base[f], 1),
+        rotateGrid(base[f], 2),
+        rotateGrid(base[f], 3)
+      ];
+    }
+    var FACE_INDEX = {};
+    for (i = 0; i < FACE_ORDER.length; i++) FACE_INDEX[FACE_ORDER[i]] = i;
+    var readyAt = [];
+    for (i = 0; i <= FACE_ORDER.length; i++) readyAt.push([]);
+    for (i = 0; i < EDGES.length; i++) {
+      var ed = EDGES[i];
+      var edmax = 0;
+      for (k = 0; k < ed.faces.length; k++) edmax = Math.max(edmax, FACE_INDEX[ed.faces[k]]);
+      readyAt[edmax].push({ kind: 'edge', name: ed.name, faces: ed.faces, rcs: ed.rc, home: EDGE_HOME });
+    }
+    for (i = 0; i < CORNERS.length; i++) {
+      var cn = CORNERS[i];
+      var cnmax = 0;
+      for (k = 0; k < cn.faces.length; k++) cnmax = Math.max(cnmax, FACE_INDEX[cn.faces[k]]);
+      readyAt[cnmax].push({ kind: 'corner', name: cn.name, faces: cn.faces, rcs: cn.rc, home: CORNER_HOME });
+    }
+    var totalCombos = 1;
+    for (i = 0; i < FACE_ORDER.length; i++) if (unknownSet[FACE_ORDER[i]]) totalCombos *= 4;
+    var nodes = 0, searchedCombos = 0, complete = true;
+    var seenEdges = {}, seenCorners = {};
+    var distinct = {}, distinctCount = 0, legalCount = 0, legalList = [];
+    var curTurns = [0, 0, 0, 0, 0, 0];
+    var curGrids = [null, null, null, null, null, null];
+    function checkReady(depth, addedE, addedC) {
+      var rp = readyAt[depth];
+      for (var pi = 0; pi < rp.length; pi++) {
+        var pc = rp[pi];
+        var cols = [];
+        for (var ci = 0; ci < pc.faces.length; ci++) {
+          var fi2 = FACE_INDEX[pc.faces[ci]];
+          var grid = curGrids[fi2];
+          cols.push(grid[pc.rcs[ci][0] * 3 + pc.rcs[ci][1]]);
+        }
+        cols.sort();
+        var key = cols.join('');
+        if (pc.home[key] === undefined) return false;
+        if (pc.kind === 'edge') {
+          if (seenEdges[key]) return false;
+          seenEdges[key] = true; addedE.push(key);
+        } else {
+          if (seenCorners[key]) return false;
+          seenCorners[key] = true; addedC.push(key);
+        }
+      }
+      return true;
+    }
+    function dfs(depth) {
+      if (!complete) return;
+      if (depth === FACE_ORDER.length) {
+        if (searchedCombos >= maxCombos) { complete = false; return; }
+        searchedCombos++;
+        var cand = {};
+        var q;
+        for (q = 0; q < FACE_ORDER.length; q++) cand[FACE_ORDER[q]] = curGrids[q];
+        var out = assembleCube(cand);
+        if (out.ok) {
+          legalCount++;
+          if (!distinct[out.faceletString]) {
+            var rec = {
+              turns: {}, degrees: {},
+              faces: out.faces, faceletString: out.faceletString,
+              state: out.state, model: out.model
+            };
+            var nonzero = 0;
+            for (q = 0; q < FACE_ORDER.length; q++) {
+              var t = curTurns[q];
+              rec.turns[FACE_ORDER[q]] = t;
+              rec.degrees[FACE_ORDER[q]] = t * 90;
+              if (t) nonzero++;
+            }
+            rec.rotatedFaceCount = nonzero;
+            distinct[out.faceletString] = rec;
+            distinctCount++;
+            if (legalList.length < maxLegal) {
+              legalList.push({
+                turns: rec.turns, degrees: rec.degrees,
+                faceletString: rec.faceletString, rotatedFaceCount: nonzero
+              });
+            }
+          }
+        }
+        return;
+      }
+      nodes++;
+      if (nodes > maxNodes) { complete = false; return; }
+      var ff = FACE_ORDER[depth];
+      var tlist = unknownSet[ff] ? [0, 1, 2, 3] : [fixedTurns[ff]];
+      for (var ti = 0; ti < tlist.length; ti++) {
+        var t2 = tlist[ti];
+        curTurns[depth] = t2;
+        curGrids[depth] = rot[ff][t2];
+        var addedE = [], addedC = [];
+        var okd = checkReady(depth, addedE, addedC);
+        if (okd) dfs(depth + 1);
+        for (var ei = 0; ei < addedE.length; ei++) delete seenEdges[addedE[ei]];
+        for (var ci2 = 0; ci2 < addedC.length; ci2++) delete seenCorners[addedC[ci2]];
+        if (!complete) break;
+      }
+    }
+    dfs(0);
+    var status;
+    var errors = [];
+    if (!complete) {
+      status = 'incomplete';
+      errors.push('方向联合推断未完成（达到搜索资源上限：nodes=' + nodes + '/' + maxNodes +
+        '，combos=' + searchedCombos + '/' + maxCombos + '），无法证明唯一合法解，已拒绝载入。');
+    } else if (distinctCount === 1) {
+      status = 'unique';
+    } else if (distinctCount === 0) {
+      status = 'none';
+      errors.push('0°/90°/180°/270° 面内方向联合搜索（' + searchedCombos + ' 个组合）没有任何合法魔方：请检查颜色录入、面身份或重拍。');
+    } else {
+      status = 'ambiguous';
+      errors.push('方向联合推断存在歧义：' + distinctCount + ' 个不同的合法魔方状态（共 ' + legalCount +
+        ' 个合法旋转组合），无法唯一确定六面面内方向（合法 ≠ 唯一正确），系统不会任选其一。');
+    }
+    var selected = null;
+    if (status === 'unique') {
+      for (var key2 in distinct) {
+        if (Object.prototype.hasOwnProperty.call(distinct, key2)) { selected = distinct[key2]; break; }
+      }
+      if (selected) {
+        selected.ok = true;
+        selected.autoRotated = selected.rotatedFaceCount > 0;
+        selected.rotatedFaces = [];
+        for (i = 0; i < FACE_ORDER.length; i++) {
+          if (selected.turns[FACE_ORDER[i]]) selected.rotatedFaces.push(FACE_ORDER[i]);
+        }
+      }
+    }
+    return {
+      ok: status === 'unique',
+      status: status,
+      unknownFaces: unknown.slice(),
+      totalCombos: totalCombos,
+      searchedCombos: searchedCombos,
+      nodes: nodes,
+      complete: complete,
+      maxCombos: maxCombos,
+      maxNodes: maxNodes,
+      legalCount: legalCount,
+      distinctStates: distinctCount,
+      legal: legalList,
+      selected: selected,
+      errors: errors
     };
   }
   function faceletRC(face, p) {
@@ -5281,7 +5644,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     return best;
   }
-  function detectFaceRect(rgba, width, height, opts) {
+  function detectFaceRectHull(rgba, width, height, opts) {
     opts = opts || {};
     if (!rgba || width < 16 || height < 16) return { found: false, quad: null, rect: null, reason: 'bad image' };
     var maxDim = opts.maxDim || 120;
@@ -5338,6 +5701,131 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       found: true, quad: quad, rect: bboxOfQuad(quad),
       coverage: fill, aspect: aspect, angle: Math.atan2(rect.uy, rect.ux)
     };
+  }
+  function detectStickerGridRect(rgba, width, height, opts) {
+    opts = opts || {};
+    if (!rgba || width < 16 || height < 16) return { found: false, quad: null, rect: null, reason: 'bad image' };
+    var maxDim = opts.stickerMaxDim || 160;
+    var step = Math.max(1, Math.floor(Math.max(width, height) / maxDim));
+    var gw = Math.max(1, Math.floor(width / step));
+    var gh = Math.max(1, Math.floor(height / step));
+    var darkT = opts.darkThreshold || 65;
+    var dark = new Uint8Array(gw * gh);
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        var sx = Math.min(width - 1, gx * step + (step >> 1));
+        var sy = Math.min(height - 1, gy * step + (step >> 1));
+        var so = (sy * width + sx) * 4;
+        var dmx = Math.max(rgba[so], rgba[so + 1], rgba[so + 2]);
+        if (dmx < darkT) dark[gy * gw + gx] = 1;
+      }
+    }
+    var seen = new Uint8Array(gw * gh);
+    var stack = new Int32Array(gw * gh);
+    var minCount = Math.max(16, Math.round(0.002 * gw * gh));
+    var best = null;
+    for (var start = 0; start < gw * gh; start++) {
+      if (!dark[start] || seen[start]) continue;
+      var sp = 0;
+      stack[sp++] = start;
+      seen[start] = 1;
+      var count = 0, x0 = gw, x1 = -1, y0 = gh, y1 = -1;
+      while (sp) {
+        var idx = stack[--sp];
+        var cy = (idx / gw) | 0, cx = idx % gw;
+        count++;
+        if (cx < x0) x0 = cx;
+        if (cx > x1) x1 = cx;
+        if (cy < y0) y0 = cy;
+        if (cy > y1) y1 = cy;
+        if (cx > 0 && dark[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = 1; stack[sp++] = idx - 1; }
+        if (cx < gw - 1 && dark[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = 1; stack[sp++] = idx + 1; }
+        if (cy > 0 && dark[idx - gw] && !seen[idx - gw]) { seen[idx - gw] = 1; stack[sp++] = idx - gw; }
+        if (cy < gh - 1 && dark[idx + gw] && !seen[idx + gw]) { seen[idx + gw] = 1; stack[sp++] = idx + gw; }
+      }
+      if (count < minCount) continue;
+      var bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      var aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      var bpx = (x1 - x0) * step + 1, bpy = (y1 - y0) * step + 1;
+      var areaFrac = (bpx * bpy) / (width * height);
+      var fill = count / (bw * bh);
+      if (aspect < 0.72 || aspect > 1.38) continue;
+      if (areaFrac < 0.02 || areaFrac > 0.70) continue;
+      if (fill < 0.12 || fill > 0.80) continue;
+      var px0 = Math.max(0, x0 * step + (step >> 1));
+      var py0 = Math.max(0, y0 * step + (step >> 1));
+      var px1 = Math.min(width - 1, x1 * step + (step >> 1));
+      var py1 = Math.min(height - 1, y1 * step + (step >> 1));
+      var rw = px1 - px0, rh = py1 - py0;
+      if (rw < 12 || rh < 12) continue;
+      var cw = rw / 3, ch = rh / 3;
+      var okCount = 0;
+      var bins = {};
+      var binCount = 0;
+      for (var r = 0; r < 3; r++) {
+        for (var c = 0; c < 3; c++) {
+          var ccx = px0 + (c + 0.5) * cw;
+          var ccy = py0 + (r + 0.5) * ch;
+          var ax0 = Math.max(0, Math.round(ccx - 0.16 * cw));
+          var ax1 = Math.min(width - 1, Math.round(ccx + 0.16 * cw));
+          var ay0 = Math.max(0, Math.round(ccy - 0.16 * ch));
+          var ay1 = Math.min(height - 1, Math.round(ccy + 0.16 * ch));
+          var sr = 0, sg = 0, sb = 0, n = 0;
+          for (var yy = ay0; yy <= ay1; yy++) {
+            for (var xx = ax0; xx <= ax1; xx++) {
+              var oo = (yy * width + xx) * 4;
+              sr += rgba[oo]; sg += rgba[oo + 1]; sb += rgba[oo + 2]; n++;
+            }
+          }
+          if (!n) continue;
+          var mr = sr / n, mg = sg / n, mb = sb / n;
+          var mx = Math.max(mr, mg, mb), mn = Math.min(mr, mg, mb);
+          var sat = mx > 0 ? (mx - mn) / mx : 0;
+          var stickerLike = mx >= 95 && (sat >= 0.24 || mn >= 105);
+          if (!stickerLike) continue;
+          okCount++;
+          var bin;
+          if (sat < 0.20) bin = 'W';
+          else {
+            var hv;
+            if (mx === mr) hv = ((mg - mb) / (mx - mn)) % 6;
+            else if (mx === mg) hv = (mb - mr) / (mx - mn) + 2;
+            else hv = (mr - mg) / (mx - mn) + 4;
+            hv = ((hv * 60) + 360) % 360;
+            bin = Math.floor(hv / 40);
+          }
+          if (!bins[bin]) { bins[bin] = 1; binCount++; }
+        }
+      }
+      if (okCount < 7 || binCount < 2) continue;
+      var score = okCount * 10 + binCount;
+      if (!best || score > best.score) {
+        best = {
+          found: true,
+          quad: [[px0, py0], [px1, py0], [px1, py1], [px0, py1]],
+          rect: { x: px0, y: py0, w: rw, h: rh },
+          coverage: fill,
+          aspect: aspect,
+          angle: 0,
+          source: 'sticker-grid',
+          score: score,
+          okCount: okCount,
+          bins: binCount
+        };
+      }
+    }
+    if (best) return best;
+    return { found: false, quad: null, rect: null, reason: 'no-sticker-grid' };
+  }
+  function detectFaceRect(rgba, width, height, opts) {
+    var primary = detectFaceRectHull(rgba, width, height, opts);
+    var almostWhole = !!(primary.found && primary.rect &&
+      primary.rect.w > 0.9 * width && primary.rect.h > 0.9 * height);
+    if (primary.found && !almostWhole) return primary;
+    var alt = detectStickerGridRect(rgba, width, height, opts);
+    if (alt && alt.found) return alt;
+    if (almostWhole) return { found: false, quad: null, rect: null, reason: primary.reason || 'shape', coverage: primary.coverage, aspect: primary.aspect };
+    return primary;
   }
   function frameSharpness(rgba, width, height, quad) {
     var bb = bboxOfQuad(quad);
@@ -5941,7 +6429,11 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     classifyFaceBest: classifyFaceBest,
     detectFaceBest: detectFaceBest,
     resolveCubeCandidates: resolveCubeCandidates,
+    goldenBuildProfile: goldenBuildProfile,
+    goldenScoreSample: goldenScoreSample,
+    goldenShadowScores: goldenShadowScores,
     resolveFaceRotation: resolveFaceRotation,
+    resolveCubeOrientation: resolveCubeOrientation,
     CUBE_RESOLVE_MARGIN: CUBE_RESOLVE_MARGIN,
     CALIB_GRID: CALIB_GRID,
     CALIB_GRID_LEGACY: CALIB_GRID_LEGACY,
@@ -5960,6 +6452,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     sampleFaceQuad: sampleFaceQuad,
     sampleFaceGrid: sampleFaceGrid,
     detectFaceRect: detectFaceRect,
+    detectStickerGridRect: detectStickerGridRect,
     frameSharpness: frameSharpness,
     scanFrame: scanFrame,
     syntheticFrame: syntheticFrame,
@@ -7561,6 +8054,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var cam = this.camera;
     cam.open = true;
     cam.errors = [];
+    cam.justAssembled = false;
+    cam.assembling = false;
     if (this.el.cameraModal) this.el.cameraModal.classList.remove('hidden');
     if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
     this.renderCameraUI();
@@ -7820,6 +8315,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   };
   CubeApp.prototype.retakeCameraFace = function () {
     var cam = this.camera;
+    cam.justAssembled = false;
     var f = cam.activeFace;
     cam.faces[f] = null;
     cam.errors = [];
@@ -7829,6 +8325,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   };
   CubeApp.prototype.resetCameraFaces = function () {
     var cam = this.camera;
+    cam.justAssembled = false;
+    cam.assembling = false;
     cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
     cam.uploads = [];
     cam.whiteBalance = null;
@@ -7837,6 +8335,15 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     cam.activeFace = this.cameraSchemeState().centers.U;
     this.cameraSetStatus('已清空六面识别结果与待确认照片，请重新采集（当前配色方案保持不变）。');
     this.renderCameraUI();
+  };
+  CubeApp.prototype.cameraFlatGrid = function (v) {
+    if (!v) return null;
+    if (CAMERA && typeof CAMERA.flattenFace === 'function') {
+      var f = CAMERA.flattenFace(v);
+      if (f && f.length === 9) return f.slice();
+    }
+    if (Array.isArray(v) && v.length === 9 && !Array.isArray(v[0])) return v.slice();
+    return null;
   };
   CubeApp.prototype.cameraEntryFromScan = function (res, source) {
     return {
@@ -7861,8 +8368,16 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   };
   CubeApp.prototype.cameraStoreFace = function (face, entry, whiteBalance) {
     var cam = this.camera;
+    cam.justAssembled = false;
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
-    var wasCovered = !!(cam.faces[face] && cam.faces[face].colors && cam.faces[face].colors.length === 9);
+    var wasCovered = false;
+    if (cam.faces[face]) wasCovered = !!this.cameraFlatGrid(cam.faces[face].colors);
+    if (entry) {
+      var flatColors = this.cameraFlatGrid(entry.colors);
+      if (flatColors) entry.colors = flatColors;
+      var flatPhoto = this.cameraFlatGrid(entry.photoColors);
+      if (flatPhoto) entry.photoColors = flatPhoto;
+    }
     cam.faces[face] = entry;
     var wbChanged = false;
     if (face === 'U' && whiteBalance && whiteBalance.length === 3) {
@@ -7963,6 +8478,14 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         centerFixed: true, source: 'manual'
       };
     }
+    var flatCols = this.cameraFlatGrid(e.colors);
+    if (flatCols) e.colors = flatCols;
+    var flatPhoto = this.cameraFlatGrid(e.photoColors);
+    if (flatPhoto) e.photoColors = flatPhoto;
+    var flatConf = this.cameraFlatGrid(e.confidences);
+    if (flatConf) e.confidences = flatConf;
+    var flatUnc = this.cameraFlatGrid(e.uncertain);
+    if (flatUnc) e.uncertain = flatUnc;
     if (!e.photoColors) e.photoColors = e.colors.slice();
     if (!e.colors) e.colors = e.photoColors.slice();
     if (!e.confidences || e.confidences.length !== 9) e.confidences = [1, 1, 1, 1, 1, 1, 1, 1, 1];
@@ -8043,6 +8566,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   CubeApp.prototype.addUploadItem = function (name, preview, rgba, width, height) {
     if (!CAMERA) return null;
     var cam = this.camera;
+    cam.justAssembled = false;
     if (!cam.uploads) cam.uploads = [];
     var item = {
       id: (cam._uploadSeq = (cam._uploadSeq || 0) + 1),
@@ -8450,13 +8974,15 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var f = cam.activeFace;
     var e = cam.faces[f];
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
-    if (!e || !e.colors || e.colors.length !== 9) {
+    var eCols = e ? this.cameraFlatGrid(e.colors) : null;
+    if (!eCols) {
       this.cameraSetStatus('当前 ' + f + ' 面还没有识别结果：请先拍摄、上传图片或使用「内置模拟样例」。');
       return false;
     }
+    e.colors = eCols;
     var complete = true;
-    for (var k = 0; k < 9; k++) if (!e.colors[k]) complete = false;
-    e.centerOk = e.colors[4] === f;
+    for (var k = 0; k < 9; k++) if (!eCols[k]) complete = false;
+    e.centerOk = eCols[4] === f;
     if (!complete || !e.centerOk || e.blurred) {
       e.ok = false;
       e.needsConfirm = false;
@@ -8486,6 +9012,59 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     this.renderCameraUI();
     return true;
   };
+  CubeApp.prototype.cameraBuildRotatedFaceEntry = function (face, entry, turns, degrees, opts) {
+    opts = opts || {};
+    if (!entry || !CAMERA) return null;
+    var e = {};
+    for (var key in entry) {
+      if (Object.prototype.hasOwnProperty.call(entry, key)) e[key] = entry[key];
+    }
+    turns = ((Number(turns) | 0) % 4 + 4) % 4;
+    var eColorFlat = this.cameraFlatGrid(entry.colors);
+    if (!eColorFlat) return null;
+    var newColors;
+    if (opts.modelGrid && opts.modelGrid.length === 9 && !Array.isArray(opts.modelGrid[0])) {
+      newColors = opts.modelGrid.slice();
+    } else {
+      newColors = turns === 0 ? eColorFlat.slice() : CAMERA.rotateGrid(eColorFlat, turns);
+    }
+    e.colors = newColors;
+    var pmap = (CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(face, this.cameraGuideUp(face)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    var newPhoto = new Array(9);
+    for (var k = 0; k < 9; k++) newPhoto[k] = newColors[pmap[k]];
+    e.photoColors = newPhoto;
+    var eConfFlat = this.cameraFlatGrid(entry.confidences);
+    e.confidences = eConfFlat ? (turns === 0 ? eConfFlat.slice() : CAMERA.rotateGrid(eConfFlat, turns)) : entry.confidences;
+    var eUncFlat = this.cameraFlatGrid(entry.uncertain);
+    e.uncertain = eUncFlat ? (turns === 0 ? eUncFlat.slice() : CAMERA.rotateGrid(eUncFlat, turns)) : entry.uncertain;
+    var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+    var complete = true, allConf = true, low = [];
+    for (var c = 0; c < 9; c++) {
+      if (!e.colors[c]) complete = false;
+      var cf = (e.confidences && e.confidences[c]) || 0;
+      if (!cf || cf < CONF || (e.uncertain && e.uncertain[c])) { allConf = false; if (e.colors[c]) low.push(c); }
+    }
+    e.centerOk = e.colors[4] === face;
+    e.lowConfidence = low;
+    e.ok = complete && e.centerOk && !e.blurred && allConf;
+    e.needsConfirm = !e.ok && complete && e.centerOk && !e.blurred;
+    e.status = e.ok ? 'ok' : (e.needsConfirm ? 'review' : 'fail');
+    e.userEdited = true;
+    e.autoRotated = true;
+    e.rotationTurns = turns;
+    e.rotationDegrees = degrees;
+    e.warnings = [opts.warning || ('已自动校正 ' + face + ' 面面内方向（顺时针旋转 ' + degrees + '°），六面合法性校验通过' +
+      (e.ok ? '' : '；本面仍需确认或改色'))];
+    return e;
+  };
+  CubeApp.prototype.cameraApplyFaceRotation = function (face, turns, degrees, opts) {
+    var cam = this.camera;
+    if (!cam || !cam.faces[face] || !CAMERA) return false;
+    var next = this.cameraBuildRotatedFaceEntry(face, cam.faces[face], turns, degrees, opts);
+    if (!next) return false;
+    cam.faces[face] = next;
+    return true;
+  };
   CubeApp.prototype.cameraAutoRotateFace = function (face) {
     if (!CAMERA || !CAMERA.resolveFaceRotation) {
       this.cameraSetStatus('扫描模块未加载，无法推断面内方向。');
@@ -8505,8 +9084,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     for (var i = 0; i < CAMERA_FACES.length; i++) {
       var f = CAMERA_FACES[i];
       var fe = cam.faces[f];
-      if (!fe || !fe.colors || fe.colors.length !== 9) missing.push(f);
-      else facesByToken[f] = fe.colors.slice();
+      var fcol = fe ? this.cameraFlatGrid(fe.colors) : null;
+      if (!fcol) missing.push(f);
+      else facesByToken[f] = fcol.slice();
     }
     if (missing.length) {
       cam.errors = ['自动校正 ' + face + ' 面方向前需要先采齐六面：还缺少 ' + missing.join('、') + ' 面。'];
@@ -8547,32 +9127,13 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var e = cam.faces[face];
     var turns = sel.turns;
     var degrees = sel.degrees;
-    var newColors = sel.faces[face].slice();
-    e.colors = newColors;
-    var pmap = (CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(face, this.cameraGuideUp(face)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
-    var newPhoto = new Array(9);
-    for (var k = 0; k < 9; k++) newPhoto[k] = newColors[pmap[k]];
-    e.photoColors = newPhoto;
-    if (e.confidences && e.confidences.length === 9) e.confidences = CAMERA.rotateGrid(e.confidences, turns);
-    if (e.uncertain && e.uncertain.length === 9) e.uncertain = CAMERA.rotateGrid(e.uncertain, turns);
-    var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
-    var complete = true, allConf = true, low = [];
-    for (var c = 0; c < 9; c++) {
-      if (!e.colors[c]) complete = false;
-      var cf = (e.confidences && e.confidences[c]) || 0;
-      if (!cf || cf < CONF || (e.uncertain && e.uncertain[c])) { allConf = false; if (e.colors[c]) low.push(c); }
+    if (!this.cameraApplyFaceRotation(face, turns, degrees, { modelGrid: sel.faces[face] })) {
+      cam.errors = ['自动校正 ' + face + ' 面方向失败：无法写回旋转后的网格。'];
+      this.cameraSetStatus(face + ' 面自动校正方向失败：无法写回旋转后的网格。');
+      this.renderCameraUI();
+      return false;
     }
-    e.centerOk = e.colors[4] === face;
-    e.lowConfidence = low;
-    e.ok = complete && e.centerOk && !e.blurred && allConf;
-    e.needsConfirm = !e.ok && complete && e.centerOk && !e.blurred;
-    e.status = e.ok ? 'ok' : (e.needsConfirm ? 'review' : 'fail');
-    e.userEdited = true;
-    e.autoRotated = true;
-    e.rotationTurns = turns;
-    e.rotationDegrees = degrees;
-    e.warnings = ['已自动校正 ' + face + ' 面面内方向（顺时针旋转 ' + degrees + '°），六面合法性校验通过' +
-      (e.ok ? '' : '；本面仍需确认或改色')];
+    e = cam.faces[face];
     cam.errors = [];
     cam.activeFace = face;
     this.cameraSetStatus(face + ' 面已自动校正方向 ✓（顺时针旋转 ' + degrees + '°）：六面合法性校验通过' +
@@ -8583,96 +9144,320 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   CubeApp.prototype.assembleCameraCube = function () {
     if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法校验。'); return false; }
     var cam = this.camera;
-    this.cameraApplyCubeResolution();
-    var missing = [];
-    var modelFaces = {};
-    for (var i = 0; i < CAMERA_FACES.length; i++) {
-      var f = CAMERA_FACES[i];
-      var e = cam.faces[f];
-      if (!e || !e.colors || e.colors.length !== 9) missing.push(f);
-      else modelFaces[f] = e.colors.slice();
-    }
-    if (missing.length) {
-      cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
-      this.renderCameraUI();
-      return false;
-    }
-    var centerBad = [];
-    for (var csi = 0; csi < CAMERA_FACES.length; csi++) {
-      var csf = CAMERA_FACES[csi];
-      var cse = cam.faces[csf];
-      if (cse && cse.colors && cse.colors.length === 9 && cse.colors[4] !== csf) {
-        centerBad.push(csf + ' 面中心格为 ' + (cse.colors[4] || '空') + '，与配色方案中的面身份 ' + csf + ' 不一致');
-      }
-    }
-    if (centerBad.length) {
-      cam.errors = ['中心格与配色方案不一致：' + centerBad.join('；') + '。请更改 Front/Up 配色方案或重拍/修正对应面。'];
-      this.cameraSetStatus('六面中心格与配色方案不一致：请检查配色方案或重拍对应面。');
-      this.renderCameraUI();
-      return false;
-    }
-    var unconfirmed = [];
-    for (var u = 0; u < CAMERA_FACES.length; u++) {
-      var uf = CAMERA_FACES[u];
-      var ue = cam.faces[uf];
-      if (!ue || !ue.colors || ue.colors.length !== 9) continue;
-      if (ue.ok) continue;
-      var why;
-      var allCol = true;
-      for (var uk = 0; uk < 9; uk++) if (!ue.colors[uk]) allCol = false;
-      if (ue.blurred) why = '画面模糊，请重拍';
-      else if (ue.centerOk === false) why = '中心块与面不符，请检查展示的面或改色';
-      else if ((ue.lowConfidence && ue.lowConfidence.length) || ue.status === 'review' || ue.needsConfirm) {
-        why = '有 ' + ((ue.lowConfidence && ue.lowConfidence.length) || 1) + ' 格置信度不足，请点击「确认本面无误」或改色';
-      } else if (!allCol) why = '有未识别的格子，请改色或重拍';
-      else why = '未通过识别校验，请确认或重拍';
-      unconfirmed.push(uf + ' 面' + why);
-    }
-    if (unconfirmed.length) {
-      cam.errors = ['以下面尚未确认，不能载入：' + unconfirmed.join('；') + '。'];
-      this.cameraSetStatus('尚有未确认的面：请先确认本面无误 / 改色 / 重拍，再点击「校验并载入 3D」。');
-      this.renderCameraUI();
-      return false;
-    }
-    var out;
+    if (!cam) return false;
+    if (cam.assembling) return false;       // re-entrancy guard
+    if (cam.justAssembled) return false;    // dataset already loaded -> no-op
+    cam.assembling = true;
+    if (this.el && this.el.btnCameraAssemble) this.el.btnCameraAssemble.disabled = true;
+    this.lastOrientation = null;
+    cam.lastAssembly = null;
     try {
-      out = CAMERA.assembleCube(modelFaces);
-    } catch (err) {
-      cam.errors = ['校验过程出现内部错误：' + ((err && err.message) || err)];
-      this.renderCameraUI();
+      var i, k, f;
+      var work = {};
+      var rawEntries = {};
+      var fromPending = {};
+      var missing = [];
+      var pendingByFace = {};
+      var pendingConflict = [];
+      var pendingList = (cam.uploads || []).slice();
+      for (i = 0; i < pendingList.length; i++) {
+        var pit = pendingList[i];
+        if (!pit || !pit.face || !pit.result || pit.faceMismatch) continue;
+        if (pendingByFace[pit.face]) { pendingConflict.push(pit.face); continue; }
+        pendingByFace[pit.face] = pit;
+      }
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        var e = cam.faces[f];
+        var srcEntry = null;
+        var eFlat = e ? this.cameraFlatGrid(e.colors) : null;
+        if (e && eFlat) {
+          srcEntry = e;
+        } else if (pendingByFace[f]) {
+          var pr = pendingByFace[f].result;
+          var pFlat = pr ? this.cameraFlatGrid(pr.colors) : null;
+          if (pFlat) {
+            srcEntry = {
+              colors: pFlat,
+              photoColors: pr.photoColors,
+              confidences: pr.confidences,
+              uncertain: pr.uncertain,
+              ok: !!pr.ok,
+              status: pr.status || (pr.ok ? 'ok' : 'review'),
+              needsConfirm: !!pr.needsConfirm,
+              lowConfidence: pr.lowConfidence || [],
+              centerOk: pr.centerOk !== false,
+              blurred: !!pr.blurred,
+              source: 'upload',
+              userEdited: false
+            };
+            fromPending[f] = true;
+          }
+        }
+        if (!srcEntry) { missing.push(f); continue; }
+        rawEntries[f] = srcEntry;
+        work[f] = {
+          colors: this.cameraFlatGrid(srcEntry.colors).slice(),
+          photoColors: this.cameraFlatGrid(srcEntry.photoColors),
+          confidences: this.cameraFlatGrid(srcEntry.confidences),
+          uncertain: this.cameraFlatGrid(srcEntry.uncertain),
+          ok: !!srcEntry.ok,
+          status: srcEntry.status || (srcEntry.ok ? 'ok' : 'fail'),
+          needsConfirm: !!srcEntry.needsConfirm,
+          lowConfidence: (srcEntry.lowConfidence || []).slice(),
+          centerOk: srcEntry.centerOk,
+          blurred: !!srcEntry.blurred,
+          source: srcEntry.source || null,
+          userEdited: !!srcEntry.userEdited
+        };
+      }
+      if (pendingConflict.length) {
+        var uniqConf = [];
+        for (i = 0; i < pendingConflict.length; i++) if (uniqConf.indexOf(pendingConflict[i]) < 0) uniqConf.push(pendingConflict[i]);
+        cam.errors = ['待采用照片中有多张指向同一面（' + uniqConf.join('、') + '）：请先逐张核对/采用或丢弃重复照片再校验。'];
+        this.cameraSetStatus('待采用照片存在同面重复：请先处理重复照片，再点击「校验并载入 3D」。');
+        this.renderCameraUI();
+        return false;
+      }
+      if (missing.length) {
+        cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
+        this.renderCameraUI();
+        return false;
+      }
+      var resolvedFaces = null;
+      try {
+        var srcCand = this.cameraUploadCandidateSources ? this.cameraUploadCandidateSources() : null;
+        if (srcCand && CAMERA.resolveCubeCandidates) {
+          var rr = CAMERA.resolveCubeCandidates(srcCand.faces);
+          if (rr && rr.ok && rr.faces) resolvedFaces = rr.faces;
+        }
+      } catch (eRes) { resolvedFaces = null; }
+      if (resolvedFaces) {
+        for (i = 0; i < CAMERA_FACES.length; i++) {
+          f = CAMERA_FACES[i];
+          var rf = resolvedFaces[f];
+          if (!rf || !rf.colors || rf.colors.length !== 9) continue;
+          work[f].colors = rf.colors.slice();
+          work[f].photoColors = (rf.photoColors || []).slice();
+          work[f].confidences = (rf.confidences || []).slice();
+          work[f].uncertain = (rf.uncertain || []).slice();
+          work[f].lowConfidence = (rf.lowConfidence || []).slice();
+          work[f].centerOk = rf.centerOk !== false;
+          work[f].status = rf.status || (rf.ok ? 'ok' : 'review');
+          work[f].ok = !!rf.ok;
+          work[f].needsConfirm = !!rf.needsConfirm;
+        }
+      }
+      var centerBad = [];
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        if (work[f].colors[4] !== f) {
+          centerBad.push(f + ' 面中心格为 ' + (work[f].colors[4] || '空') + '，与配色方案中的面身份 ' + f + ' 不一致');
+        }
+      }
+      if (centerBad.length) {
+        cam.errors = ['中心格与配色方案不一致：' + centerBad.join('；') + '。请更改 Front/Up 配色方案或重拍/修正对应面。'];
+        this.cameraSetStatus('六面中心格与配色方案不一致：请检查配色方案或重拍对应面。');
+        this.renderCameraUI();
+        return false;
+      }
+      var blocked = [];
+      var reviewFaces = [];
+      var lowCells = [];
+      var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        var w = work[f];
+        var allCol = true;
+        for (k = 0; k < 9; k++) if (!w.colors[k]) allCol = false;
+        if (w.blurred) { blocked.push(f + ' 面画面模糊，请重拍'); continue; }
+        if (w.centerOk === false) { blocked.push(f + ' 面中心块与面不符，请检查展示的面或改色'); continue; }
+        if (!allCol) { blocked.push(f + ' 面有未识别的格子，请改色或重拍'); continue; }
+        if (!w.ok) {
+          reviewFaces.push(f);
+          var cells = [];
+          for (k = 0; k < 9; k++) {
+            var cf = (w.confidences && w.confidences[k]);
+            if ((w.uncertain && w.uncertain[k]) || cf == null || cf < CONF ||
+                (w.lowConfidence && w.lowConfidence.indexOf(k) >= 0)) cells.push(k);
+          }
+          for (k = 0; k < cells.length; k++) lowCells.push({ face: f, cell: cells[k] });
+        }
+      }
+      if (blocked.length) {
+        cam.errors = ['以下面无法用于重建，请先修正：' + blocked.join('；') + '。'];
+        cam.lastAssembly = { ok: false, reason: 'blocked', orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+        this.cameraSetStatus('有面无法用于重建（模糊 / 未识别 / 中心不符）：请重拍或改色后再点击「校验并载入 3D」。');
+        this.renderCameraUI();
+        return false;
+      }
+      var modelFaces = {};
+      for (i = 0; i < CAMERA_FACES.length; i++) modelFaces[CAMERA_FACES[i]] = work[CAMERA_FACES[i]].colors.slice();
+      var out;
+      try {
+        out = CAMERA.assembleCube(modelFaces);
+      } catch (err0) {
+        cam.errors = ['校验过程出现内部错误：' + ((err0 && err0.message) || err0)];
+        cam.lastAssembly = { ok: false, reason: 'exception', error: String((err0 && err0.message) || err0), orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+        this.cameraSetStatus('校验过程出现内部错误，已保持输入数据与当前魔方不变。');
+        this.renderCameraUI();
+        return false;
+      }
+      var orientationInfo = null;
+      var plannedEntries = {};
+      if (!out.ok) {
+        var ori = null;
+        try {
+          if (CAMERA.resolveCubeOrientation) ori = CAMERA.resolveCubeOrientation(modelFaces);
+        } catch (err2) {
+          cam.errors = ['方向自动推断出现内部错误：' + ((err2 && err2.message) || err2)];
+          cam.lastAssembly = { ok: false, reason: 'exception', error: String((err2 && err2.message) || err2), orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+          this.cameraSetStatus('方向自动推断出现内部错误，已保持输入数据与当前魔方不变。');
+          this.renderCameraUI();
+          return false;
+        }
+        orientationInfo = ori ? {
+          status: ori.status,
+          complete: !!ori.complete,
+          distinctStates: ori.distinctStates || 0,
+          legalCount: ori.legalCount || 0,
+          totalCombos: ori.totalCombos || 0,
+          searchedCombos: ori.searchedCombos || 0,
+          nodes: ori.nodes || 0,
+          turns: ori.selected ? ori.selected.turns : null,
+          rotatedFaces: ori.selected ? ori.selected.rotatedFaces.slice() : [],
+          autoRotated: !!(ori.selected && ori.selected.autoRotated),
+          autoApplied: false
+        } : { status: 'unavailable', autoApplied: false };
+        if (ori && ori.status === 'unique' && ori.selected) {
+          for (i = 0; i < CAMERA_FACES.length; i++) {
+            f = CAMERA_FACES[i];
+            var rturns = ori.selected.turns[f] || 0;
+            if (!rturns) continue;
+            var planned = this.cameraBuildRotatedFaceEntry(f, rawEntries[f], rturns, rturns * 90, {
+              modelGrid: ori.selected.faces[f],
+              warning: '已自动推断 ' + f + ' 面面内方向（顺时针旋转 ' + (rturns * 90) + '°），六面合法性校验通过'
+            });
+            if (!planned) {
+              cam.errors = ['方向自动推断写回 ' + f + ' 面失败：已保持输入数据与当前魔方不变。'];
+              cam.lastAssembly = { ok: false, reason: 'exception', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+              this.renderCameraUI();
+              return false;
+            }
+            plannedEntries[f] = planned;
+          }
+          out = {
+            ok: true,
+            errors: [],
+            warnings: [],
+            faces: ori.selected.faces,
+            faceletString: ori.selected.faceletString,
+            state: ori.selected.state,
+            model: ori.selected.model
+          };
+          orientationInfo.autoApplied = true;
+        } else {
+          this.lastOrientation = orientationInfo;
+          if (ori && ori.status === 'ambiguous') {
+            var candText = (ori.legal || []).map(function (l) {
+              var parts = [];
+              for (var ci3 = 0; ci3 < CAMERA_FACES.length; ci3++) {
+                var cf3 = CAMERA_FACES[ci3];
+                if (l.turns[cf3]) parts.push(cf3 + ' ' + l.degrees[cf3] + '°');
+              }
+              return parts.length ? parts.join(' / ') : '全部 0°';
+            }).join('；');
+            cam.errors = ['方向自动推断存在歧义：联合搜索得到 ' + ori.distinctStates +
+              ' 个不同的合法魔方状态（' + candText + '），无法唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
+              '系统不会任选其一：请手动旋转/核对对应面，或逐格确认后再试。'];
+            cam.lastAssembly = { ok: false, reason: 'ambiguous', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+            this.cameraSetStatus('方向自动推断未执行：存在 ' + ori.distinctStates +
+              ' 个合法方向组合，请手动确认方向（系统不会自动选择）。');
+          } else if (ori && ori.status === 'incomplete') {
+            cam.errors = (ori.errors && ori.errors.length) ? ori.errors.slice()
+              : ['方向自动推断未完成（达到搜索上限），已拒绝载入。'];
+            cam.lastAssembly = { ok: false, reason: 'incomplete', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+            this.cameraSetStatus('方向自动推断未完成（达到资源上限），无法证明唯一解，已拒绝载入（fail closed）。');
+          } else {
+            cam.errors = out.errors.slice();
+            if (ori && ori.errors && ori.errors.length) cam.errors.push(ori.errors[0]);
+            if (reviewFaces.length) {
+              cam.errors.push('低置信度面：' + reviewFaces.join('、') + '（整魔方合法性校验未通过，不能仅凭低置信度通过）');
+            }
+            cam.lastAssembly = { ok: false, reason: 'none', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+            this.cameraSetStatus('识别结果未通过合法性校验：0°/90°/180°/270° 面内方向联合推断也没有合法解；请根据下方错误提示点击对应面手动修正贴纸，或重拍该面。');
+          }
+          this.renderCameraUI();
+          return false;
+        }
+      } else {
+        orientationInfo = { status: 'as-is', complete: true, distinctStates: 1, legalCount: 1, autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false };
+      }
+      var newCube = CM.fromState(out.state);
+      var newMode = newCube.isSolved() ? 'solved' : 'manual';
+      var toastMsg = newMode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」';
+      if (orientationInfo && orientationInfo.autoApplied && orientationInfo.rotatedFaces && orientationInfo.rotatedFaces.length) {
+        var rotText = [];
+        for (var rti = 0; rti < orientationInfo.rotatedFaces.length; rti++) {
+          var rtf = orientationInfo.rotatedFaces[rti];
+          rotText.push(rtf + ' ' + (orientationInfo.turns[rtf] * 90) + '°');
+        }
+        toastMsg = '识别成功：已自动推断 ' + rotText.join(' / ') + ' 面内方向并载入 3D 魔方' +
+          (newMode === 'solved' ? '（魔方已是复原状态）' : '，可点击「自动复原」');
+      }
+      if (reviewFaces.length) {
+        toastMsg += '（注意：' + reviewFaces.join('、') + ' 面含低置信度色块，已按整魔方合法性校验载入；如与实物不符请重新采集或改色）';
+      }
+      this.lastOrientation = orientationInfo;
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        if (plannedEntries[f]) cam.faces[f] = plannedEntries[f];
+      }
+      this.cube = newCube;
+      this.animation = null;
+      this.queue = [];
+      this.undoStack = [];
+      this.redoStack = [];
+      this.moveLog = [];
+      this.solveMoveCount = 0;
+      this.scrambleSeq = [];
+      this.scrambleWCA = false;
+      this.timer.running = false;
+      this.timer.elapsed = 0;
+      this.lastSolve = null;
+      this.lesson = null;
+      this._lessonSig = '';
+      this._lessonSeq = (this._lessonSeq || 0) + 1;
+      this.mode = newMode;
+      cam.errors = [];
+      cam.lastAssembly = {
+        ok: true,
+        orientation: orientationInfo,
+        reviewFaces: reviewFaces.slice(),
+        lowConfidenceCells: lowCells.slice(),
+        faceletString: out.faceletString,
+        mode: newMode,
+        fromPendingFaces: Object.keys(fromPending)
+      };
+      cam.justAssembled = true;
+      cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+      cam.uploads = [];
+      try { this.stopAuto(); } catch (eU0) {}
+      try { if (this.mode !== 'solved') this.startTimer(); } catch (eU1) {}
+      try { this.closeCamera(); } catch (eU2) {}
+      try { this.toast(toastMsg); } catch (eU3) {}
+      try { this.updateHUD(); } catch (eU4) {}
+      return true;
+    } catch (errAll) {
+      cam.errors = ['校验过程出现内部错误：' + ((errAll && errAll.message) || errAll)];
+      cam.lastAssembly = { ok: false, reason: 'exception', error: String((errAll && errAll.message) || errAll), orientation: null };
+      this.cameraSetStatus('校验过程出现内部错误，已保持输入数据与当前魔方不变。');
+      try { this.renderCameraUI(); } catch (eR) {}
       return false;
+    } finally {
+      cam.assembling = false;
+      if (this.el && this.el.btnCameraAssemble) this.el.btnCameraAssemble.disabled = !!cam.justAssembled;
     }
-    if (!out.ok) {
-      cam.errors = out.errors.slice();
-      this.cameraSetStatus('识别结果未通过合法性校验：请根据下方错误提示点击对应面手动修正贴纸，或重拍该面。');
-      this.renderCameraUI();
-      return false;
-    }
-    this.stopAuto();
-    this.animation = null;
-    this.queue = [];
-    this.cube = CM.fromState(out.state);
-    this.undoStack = [];
-    this.redoStack = [];
-    this.moveLog = [];
-    this.solveMoveCount = 0;
-    this.scrambleSeq = [];
-    this.scrambleWCA = false;
-    this.timer.running = false;
-    this.timer.elapsed = 0;
-    this.lastSolve = null;
-    this.lesson = null;
-    this._lessonSig = '';
-    this._lessonSeq = (this._lessonSeq || 0) + 1;
-    this.mode = this.cube.isSolved() ? 'solved' : 'manual';
-    if (this.mode !== 'solved') this.startTimer();
-    cam.errors = [];
-    cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
-    cam.uploads = [];
-    this.closeCamera();
-    this.toast(this.mode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」');
-    this.updateHUD();
-    return true;
   };
   CubeApp.prototype.renderCameraUI = function () {
     var el = this.el || {};
@@ -8704,6 +9489,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       el.cameraGuide.textContent = '当前采集：' + (CAMERA_SLOT_ZH[slotOf] || slotOf) + ' 位 · ' + f + ' 面（' + (zh[f] || '') + '）· ' + this.cameraGuideText(f);
     }
     if (el.btnCameraShot) el.btnCameraShot.disabled = !cam.stream;
+    if (el.btnCameraAssemble) el.btnCameraAssemble.disabled = !!(cam.assembling || cam.justAssembled);
     if (el.btnCameraSound) el.btnCameraSound.textContent = (cam.sound === false) ? '拍摄音：关' : '拍摄音：开';
     var self = this;
     if (el.cameraFaces) {
@@ -8729,7 +9515,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     if (el.cameraGrid) {
       var ent = cam.faces[f];
-      var photo = ent ? ent.photoColors : null;
+      var photo = ent ? (this.cameraFlatGrid(ent.photoColors) || ent.photoColors) : null;
+      var entConf = ent ? this.cameraFlatGrid(ent.confidences) : null;
+      var entUnc = ent ? this.cameraFlatGrid(ent.uncertain) : null;
       var pmap = (CAMERA && CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(f, this.cameraGuideUp(f)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
       var cmin = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
       var cells = [];
@@ -8738,7 +9526,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         var tok = fixedCenter ? f : (photo ? photo[k] : null);
         var pm = pmap[k];
         var hex = (tok && CAMERA && CAMERA.COLOR_HEX[tok]) ? CAMERA.COLOR_HEX[tok] : '#2a3445';
-        var lowCell = !fixedCenter && !!(tok && ent && ((ent.confidences && ent.confidences[pm] < cmin) || (ent.uncertain && ent.uncertain[pm])));
+        var lowCell = !fixedCenter && !!(tok && ent && ((entConf && entConf[pm] < cmin) || (entUnc && entUnc[pm])));
         var bad = !fixedCenter && photo && (!tok || lowCell);
         var ctitle = fixedCenter
           ? '中心格：由 Front/Up 配色方案固定为 ' + f + ' ' + (zh[f] || '') + '，不参与识别/置信度，不可改色'

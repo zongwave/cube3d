@@ -27,6 +27,8 @@
 //     sound toggle mutes it and an autoplay-blocked play() rejects silently;
 //   * Issue #4 follow-up B: auto-rotate button restores a mis-rotated demo
 //     face via a unique legal candidate and assembles into the 3D cube.
+//   * Issue #4 P0: a mis-rotated demo face is also recovered automatically by
+//     the rebuild entry (校验并载入 3D) WITHOUT clicking the auto-rotate button.
 //
 // Exit code 0 = all checks passed, 1 = failure, 2 = no Chromium browser found
 // (skipped).  This is NOT a substitute for a real-device camera test.
@@ -421,6 +423,49 @@ async function main() {
       await sleep(300);
       const closed = await b.evaluate(`({ stream: cubeApp.camera.stream, srcObject: document.getElementById('cameraVideo').srcObject, hidden: document.getElementById('cameraModal').classList.contains('hidden') })`);
       check('closeCamera releases the stream and closes the modal', closed.stream === null && closed.srcObject === null && closed.hidden, JSON.stringify({ stream: closed.stream, hidden: closed.hidden }));
+
+      // Issue #4 P0: the rebuild entry ("校验并载入 3D") itself infers the
+      // in-plane orientation - no click on the auto-rotate control.
+      const autoInfer = await b.evaluate(`(() => {
+        const demoOk = cubeApp.loadCameraDemo();
+        const truth = {};
+        for (const f of CubeCamera.FACE_ORDER) truth[f] = cubeApp.camera.faces[f].colors.slice();
+        let target = null, turns = null;
+        for (const f of CubeCamera.FACE_ORDER) {
+          const tmp = {};
+          for (const g of CubeCamera.FACE_ORDER) tmp[g] = cubeApp.camera.faces[g].colors.slice();
+          tmp[f] = CubeCamera.rotateGrid(tmp[f], 1);
+          const r = CubeCamera.resolveCubeOrientation(tmp);
+          if (r.status === 'unique' && r.selected && r.selected.turns[f] === 3) { target = f; turns = 3; break; }
+        }
+        if (!target) return { demoOk: demoOk, target: null };
+        const e = cubeApp.camera.faces[target];
+        e.colors = CubeCamera.rotateGrid(truth[target], 1);
+        const pmap = CubeCamera.photoToModelIndex(target, cubeApp.cameraGuideUp(target));
+        e.photoColors = pmap.map((mi) => e.colors[mi]);
+        e.ok = true; e.status = 'ok'; e.needsConfirm = false;
+        document.getElementById('btnCameraAssemble').click();
+        const fl = cubeApp.cube.getFacelets();
+        let cubeOk = true;
+        for (const f of CubeCamera.FACE_ORDER) {
+          if (fl[f][0].concat(fl[f][1], fl[f][2]).join('') !== truth[f].join('')) cubeOk = false;
+        }
+        const o = cubeApp.lastOrientation || null;
+        return {
+          demoOk: demoOk, target: target, turns: turns,
+          hidden: document.getElementById('cameraModal').classList.contains('hidden'),
+          open: cubeApp.camera.open, mode: cubeApp.mode, solved: cubeApp.cube.isSolved(),
+          cubeOk: cubeOk,
+          orientStatus: o && o.status, autoApplied: !!(o && o.autoApplied),
+          orientTurns: o && o.turns ? o.turns[target] : null,
+          rotatedFaces: o ? o.rotatedFaces : null,
+          errors: cubeApp.camera.errors.slice()
+        };
+      })()`);
+      check('P0: 校验并载入 3D infers a rotated demo face automatically (no auto-rotate click)',
+        autoInfer.demoOk && !!autoInfer.target && autoInfer.orientStatus === 'unique' && autoInfer.autoApplied === true &&
+        autoInfer.orientTurns === autoInfer.turns && autoInfer.cubeOk && autoInfer.hidden && !autoInfer.open &&
+        autoInfer.mode === 'manual' && !autoInfer.solved, JSON.stringify(autoInfer));
 
       // Issue #4 follow-up B: auto-rotating a mis-rotated face via the DOM button
       const autoRot = await b.evaluate(`(() => {

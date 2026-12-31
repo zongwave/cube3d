@@ -413,7 +413,7 @@ test('camera UI: upload fallback explains missing browser APIs instead of throwi
   assert.ok(/无法打开摄像头/.test(app.cameraErrorMessage({})));
 });
 
-test('camera UI: low-confidence faces stop for confirmation and block assembly until confirmed (P1)', () => {
+test('camera UI: low-confidence faces are flagged, confirm still works, and review no longer blocks the whole-cube rebuild (Issue #4)', () => {
   // 1) real scan pipeline: all nine cells get a colour, one is below the
   //    confidence threshold -> 'review', no auto-advance, cell highlighted.
   {
@@ -444,7 +444,10 @@ test('camera UI: low-confidence faces stop for confirmation and block assembly u
   }
 
   // 2) demo (valid state) with a simulated low-confidence cell on U:
-  //    assembly is blocked, grid flags the mapped photo cell, confirm -> ok.
+  //    the grid still flags the mapped photo cell, but a low-confidence face
+  //    is MARKED, not an error (Issue #4 2026-12-31 05:58Z): the whole-cube
+  //    legality gate decides, so one click on 「校验并载入 3D」 loads the
+  //    unique legal state and records the review face + low-confidence cells.
   {
     const app = makeApp();
     app.openCamera();
@@ -452,6 +455,9 @@ test('camera UI: low-confidence faces stop for confirmation and block assembly u
     const u = app.camera.faces.U;
     const mi = CubeCamera.photoToModelIndex('U', CubeCamera.GUIDE_UP.U)[0]; // 2 (mirrored)
     assert.equal(mi, 2);
+    const expectFaces = {};
+    for (const f of CubeCamera.FACE_ORDER) expectFaces[f] = app.camera.faces[f].colors.slice();
+    const expectState = CubeCamera.faceletString(expectFaces);
     u.confidences[mi] = 0.38;
     u.uncertain[mi] = true;
     u.lowConfidence = [mi];
@@ -463,20 +469,64 @@ test('camera UI: low-confidence faces stop for confirmation and block assembly u
     const grid = app.el.cameraGrid.innerHTML;
     assert.equal((grid.match(/uncertain/g) || []).length, 1, 'one flagged cell');
     assert.ok(/class="cam-cell uncertain"[^>]*data-cam-cell="0"/.test(grid), 'photo cell 0 maps to model cell 2 and is flagged');
-    const before = JSON.stringify(app.cube.getFacelets());
-    assert.equal(app.assembleCameraCube(), false, 'unconfirmed face blocks assembly');
-    assert.ok(app.camera.errors.some((x) => /尚未确认/.test(x) && /U 面/.test(x) && /置信度不足/.test(x)), app.camera.errors.join('|'));
-    assert.equal(JSON.stringify(app.cube.getFacelets()), before, 'cube untouched');
-    assert.equal(app.camera.open, true);
-    // confirm -> accepted, and the (valid) demo state assembles
+    // No confirmation click: one click on the rebuild entry succeeds.
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join(' | '));
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), expectState, 'loaded state equals the scanned state');
+    assert.equal(app.camera.lastAssembly.ok, true);
+    assert.deepEqual(app.camera.lastAssembly.reviewFaces, ['U'], 'review face recorded (not silently dropped)');
+    assert.deepEqual(app.camera.lastAssembly.lowConfidenceCells, [{ face: 'U', cell: mi }]);
+    assert.ok(/低置信度/.test(app.lastToast || ''), app.lastToast);
+    assert.equal(app.mode, 'manual');
+    assert.equal(app.camera.open, false);
+  }
+
+  // 2b) the explicit 「确认本面无误」 flow still works for users who want it.
+  {
+    const app = makeApp();
+    app.openCamera();
+    assert.equal(app.loadCameraDemo(), true);
+    const u = app.camera.faces.U;
+    const mi = CubeCamera.photoToModelIndex('U', CubeCamera.GUIDE_UP.U)[0];
+    u.confidences[mi] = 0.38;
+    u.uncertain[mi] = true;
+    u.lowConfidence = [mi];
+    u.ok = false;
+    u.status = 'review';
+    u.needsConfirm = true;
+    app.selectCameraFace('U');
     assert.equal(app.confirmCameraFace(), true);
     assert.equal(u.ok, true);
     assert.equal(u.status, 'ok');
     assert.deepEqual(u.lowConfidence, []);
     assert.ok(/已确认|已采集并确认/.test(app.camera.status), app.camera.status);
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join(' | '));
+    assert.deepEqual(app.camera.lastAssembly.reviewFaces, [], 'confirmed face is not flagged as review');
     assert.equal(app.mode, 'manual');
     assert.equal(app.camera.open, false);
+  }
+
+  // 2c) low confidence never overrides legality: a review face whose colours
+  //     do not form a legal cube is still refused, leaving state untouched.
+  {
+    const app = makeApp();
+    app.openCamera();
+    assert.equal(app.loadCameraDemo(), true);
+    const f = app.camera.faces.F;
+    const mi = CubeCamera.photoToModelIndex('F', CubeCamera.GUIDE_UP.F)[0];
+    f.colors[mi] = f.colors[mi] === 'U' ? 'D' : 'U';
+    f.confidences[mi] = 0.3;
+    f.uncertain[mi] = true;
+    f.lowConfidence = [mi];
+    f.ok = false;
+    f.status = 'review';
+    f.needsConfirm = true;
+    const before = JSON.stringify(app.cube.getFacelets());
+    const beforeFaces = JSON.stringify(app.camera.faces);
+    assert.equal(app.assembleCameraCube(), false, 'illegal state still rejected');
+    assert.ok(app.camera.errors.length > 0);
+    assert.equal(app.camera.lastAssembly.ok, false);
+    assert.equal(JSON.stringify(app.cube.getFacelets()), before, 'cube untouched');
+    assert.equal(JSON.stringify(app.camera.faces), beforeFaces, 'scanned faces untouched');
   }
 
   // 3) a manual cell edit counts as confirmation of that cell
