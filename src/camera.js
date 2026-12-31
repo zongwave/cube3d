@@ -1115,6 +1115,64 @@
   }
 
   // ---------------------------------------------------------------------
+  // Single-face orientation inference (Issue #4 follow-up B)
+  // ---------------------------------------------------------------------
+  // Five faces are fixed and one face is tried in all four in-plane
+  // rotations (0/90/180/270 degrees clockwise).  Every candidate is run
+  // through the full assembleCube legality gate (colour counts, centres,
+  // corner/edge identity + uniqueness, twist/flip sums, parity and Cubie
+  // rebuild readback).  Exactly one legal candidate -> selected; zero ->
+  // none; two or more -> ambiguous (never pick one arbitrarily: a legal
+  // candidate is not necessarily the uniquely correct orientation).
+  function resolveFaceRotation(faces, face, opts) {
+    opts = opts || {};
+    if (COLORS.indexOf(face) < 0) {
+      return { ok: false, face: face, status: 'invalid', candidates: [], legal: [], selected: null, errors: ['无效的面：' + face] };
+    }
+    var base = {};
+    for (var i = 0; i < FACE_ORDER.length; i++) {
+      var f = FACE_ORDER[i];
+      var arr = flattenFace(faces && faces[f]);
+      if (!arr || arr.length !== 9) {
+        return { ok: false, face: face, status: 'incomplete', candidates: [], legal: [], selected: null, errors: ['六面未齐或 ' + f + ' 面格数不是 9'] };
+      }
+      base[f] = arr.slice();
+    }
+    var candidates = [], legal = [];
+    for (var turns = 0; turns < 4; turns++) {
+      var candFaces = {};
+      for (var fi = 0; fi < FACE_ORDER.length; fi++) {
+        var ff = FACE_ORDER[fi];
+        candFaces[ff] = ff === face ? (turns === 0 ? base[ff].slice() : rotateGrid(base[ff], turns)) : base[ff].slice();
+      }
+      var out = assembleCube(candFaces);
+      var rec = { turns: turns, degrees: turns * 90, ok: !!out.ok, errors: out.ok ? [] : out.errors.slice(0, 4) };
+      if (out.ok) {
+        rec.faces = out.faces;
+        rec.faceletString = out.faceletString;
+        rec.state = out.state;
+        rec.model = out.model;
+        legal.push(rec);
+      }
+      candidates.push(rec);
+    }
+    var status = legal.length === 1 ? 'unique' : (legal.length === 0 ? 'none' : 'ambiguous');
+    var legalSummary = [];
+    for (var li = 0; li < legal.length; li++) legalSummary.push({ turns: legal[li].turns, degrees: legal[li].degrees, faceletString: legal[li].faceletString });
+    return {
+      ok: status === 'unique',
+      face: face,
+      status: status,
+      candidates: candidates,
+      legal: legalSummary,
+      selected: status === 'unique' ? legal[0] : null,
+      errors: status === 'none'
+        ? ['0°/90°/180°/270° 四种面内旋转均无法构成合法魔方']
+        : (status === 'ambiguous' ? ['0°/90°/180°/270° 中有 ' + legal.length + ' 种旋转都合法，无法唯一确定方向'] : [])
+    };
+  }
+
+  // ---------------------------------------------------------------------
   // Facelet geometry (model chart, WCA white-top / green-front)
   // ---------------------------------------------------------------------
   // Model facelet (r, c) for a 3D position p on `face` — identical to
@@ -2161,6 +2219,7 @@
     classifyFaceBest: classifyFaceBest,
     detectFaceBest: detectFaceBest,
     resolveCubeCandidates: resolveCubeCandidates,
+    resolveFaceRotation: resolveFaceRotation,
     CUBE_RESOLVE_MARGIN: CUBE_RESOLVE_MARGIN,
     CALIB_GRID: CALIB_GRID,
     CALIB_GRID_LEGACY: CALIB_GRID_LEGACY,

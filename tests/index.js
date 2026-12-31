@@ -20,3 +20,5 @@ require('./camera_scheme.test.js');
 require('./app_scheme.test.js');
 require('./app_keys.test.js');
 require('./app_camera.test.js');
+require('./app_feedback.test.js');
+require('./camera_rotation.test.js');

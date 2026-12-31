@@ -64,7 +64,8 @@
       faces: { U: null, D: null, F: null, B: null, L: null, R: null },
       uploads: [], _uploadSeq: 0,
       scheme: { front: 'F', up: 'U' }, schemeConfirm: null,
-      whiteBalance: null, status: '', errors: [], source: null
+      whiteBalance: null, status: '', errors: [], source: null,
+      sound: true, feedbackLog: []
     };
     this._lessonSeq = 0;
     this._lessonSig = '';
@@ -78,6 +79,7 @@
       'lessonTarget','lessonFormula','lessonGroups','lessonSteps','btnPrevStep',
       'btnCamera','cameraModal','btnCameraClose','cameraStatus','cameraVideo','cameraGuide',
       'cameraFaces','cameraGrid','cameraWarnings','cameraErrors','btnCameraShot','btnCameraRetake','cameraGuideBox',
+      'cameraFlash','btnCameraSound','btnCameraAutoRotate',
       'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','btnCameraConfirm','cameraFile',
       'cameraUploads','cameraUploadList','btnCameraAcceptAll',
       'cameraSchemeFront','cameraSchemeUp','btnCameraSchemeApply','cameraSchemeInfo'];
@@ -126,6 +128,8 @@
     on('btnCameraUpload', function () { if (this.el.cameraFile) this.el.cameraFile.click(); });
     on('btnCameraDemo', function () { this.loadCameraDemo(); });
     on('btnCameraConfirm', function () { this.confirmCameraFace(); });
+    on('btnCameraSound', function () { this.toggleCameraSound(); });
+    on('btnCameraAutoRotate', function () { this.cameraAutoRotateFace(); });
     on('btnCameraAcceptAll', function () { this.acceptAllUploads(); });
     on('btnCameraSchemeApply', function () { this.applyCameraSchemeFromUI(); });
     if (this.el.cameraUploadList) this.el.cameraUploadList.addEventListener('click', function (ev) {
@@ -1010,6 +1014,120 @@
     this.updateHUD();
   };
 
+  // Issue #4 follow-up A: lightweight shutter sound for a successful capture.
+  // Data URL (no network), toggleable, and silently degraded when Audio is
+  // missing or blocked by the browser's autoplay policy - sound is never the
+  // only feedback (visual feedback is always applied by cameraCaptureFeedback).
+  var CAMERA_SHUTTER_SRC = 'data:audio/wav;base64,UklGRtwBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YbgBAADfdCHMz46dO6pXOalqkI9TWFFHfrJRhHyJWYdrhIt+dG2ffIJggGFqfnlnhG6CbpSMlHB3bXeLdHOPdIpxfHt7iH+Hf4eJfoaGe3h5fnmAhX+FgoJ9goR7hX17hIKDf3t+e317gHyDgX6DfH59f35/gYKAgX+BgIF+gH+BgH+BgH9+gIGBfn9+gICAf39/gH+AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIBGRrOTwJi8bpVls29dmmyIhmx0c2eTi4WVbGldWqKkipyCf39jkXeIk3SBhI6LeIBxf5KScYGEc493dICAiIp6hoGAgn58ioaEiIJ2eoZ8iIN9f3d/eHyHeoKCgoSFfn57gXx8hYGCgHyEgXuEf4B+f4J9fH6DfYCCgICAfn+CgYB/goKCgH9+foF+gYCBgIGAgYCAgX9+gIGBfoB/gH6Af4B/gYB/gH9/gIB/f4CAgH9/gH9/gH9/gH9/f4B/f4CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+
+  CubeApp.prototype.cameraSoundEnabled = function () {
+    var cam = this.camera;
+    if (!cam) return this.soundOn !== false;
+    return cam.sound !== false && this.soundOn !== false;
+  };
+
+  CubeApp.prototype.toggleCameraSound = function () {
+    var cam = this.camera;
+    if (!cam) return false;
+    cam.sound = cam.sound === false ? true : false;
+    this.renderCameraUI();
+    return cam.sound !== false;
+  };
+
+  CubeApp.prototype.playCameraShutter = function () {
+    if (!this.cameraSoundEnabled()) return false;
+    try {
+      var A = (typeof window !== 'undefined' && window.Audio) ? window.Audio :
+        (typeof Audio !== 'undefined' ? Audio : null);
+      if (A) {
+        var a = new A(CAMERA_SHUTTER_SRC);
+        try { a.volume = 0.35; } catch (ev) {}
+        var p = a.play ? a.play() : null;
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+        return true;
+      }
+    } catch (e) {}
+    try {
+      var ac = this.ensureAudio && this.ensureAudio();
+      if (!ac) return false;
+      if (ac.state === 'suspended' && ac.resume) {
+        var rp = ac.resume();
+        if (rp && typeof rp.catch === 'function') rp.catch(function () {});
+      }
+      var osc = ac.createOscillator();
+      var gain = ac.createGain();
+      osc.type = 'square';
+      if (osc.frequency && osc.frequency.setValueAtTime) osc.frequency.setValueAtTime(1200, ac.currentTime);
+      else if (osc.frequency) osc.frequency.value = 1200;
+      gain.gain.setValueAtTime(0.0001, ac.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.05, ac.currentTime + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.05);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(ac.currentTime);
+      osc.stop(ac.currentTime + 0.06);
+      return true;
+    } catch (e2) {}
+    return false;
+  };
+
+  // Brief visual + optional sound feedback tied to a real capture/store event.
+  // kind: 'ok' (auto-accepted), 'review' (needs explicit confirmation),
+  // 'fail' (not stored as valid).  Only 'ok' plays the success shutter sound.
+  CubeApp.prototype.cameraCaptureFeedback = function (face, kind, opts) {
+    opts = opts || {};
+    var cam = this.camera;
+    if (!cam) return null;
+    kind = kind === 'ok' ? 'ok' : (kind === 'review' ? 'review' : 'fail');
+    var soundPlayed = false;
+    if (kind === 'ok' && opts.sound !== false) soundPlayed = this.playCameraShutter();
+    var rec = { face: face || '', kind: kind, covered: !!opts.covered, at: Date.now(), soundPlayed: soundPlayed };
+    if (opts.reason) rec.reason = String(opts.reason);
+    cam.lastFeedback = rec;
+    if (!cam.feedbackLog) cam.feedbackLog = [];
+    cam.feedbackLog.push(rec);
+    if (cam.feedbackLog.length > 24) cam.feedbackLog.shift();
+    var el = this.el || {};
+    var cls = kind === 'ok' ? 'flash-ok' : (kind === 'review' ? 'flash-review' : 'flash-fail');
+    var btnCls = kind === 'ok' ? 'shot-ok' : (kind === 'review' ? 'shot-review' : 'shot-fail');
+    var btnText = kind === 'ok' ? (opts.covered ? '✓ 已更新' : '✓ 已采集') : (kind === 'review' ? '! 待确认' : '✗ 未通过');
+    var flash = el.cameraFlash;
+    if (flash && flash.classList) {
+      flash.classList.remove('show', 'fail', 'warn');
+      if (kind === 'review') flash.classList.add('warn');
+      else if (kind === 'fail') flash.classList.add('fail');
+      try { if (flash.offsetWidth) flash.offsetWidth; } catch (e0) {}
+      flash.classList.add('show');
+    }
+    var box = el.cameraGuideBox;
+    if (box && box.classList) {
+      box.classList.remove('flash-ok', 'flash-review', 'flash-fail');
+      box.classList.add(cls);
+    }
+    var btn = el.btnCameraShot;
+    if (btn) {
+      if (btn._cube3dBaseText == null) btn._cube3dBaseText = btn.textContent || '拍摄当前面';
+      if (btn.classList) {
+        btn.classList.remove('shot-ok', 'shot-review', 'shot-fail');
+        btn.classList.add(btnCls);
+      }
+      btn.textContent = btnText;
+    }
+    if (this._camFeedbackTimer) clearTimeout(this._camFeedbackTimer);
+    var self = this;
+    this._camFeedbackTimer = setTimeout(function () {
+      if (flash && flash.classList) flash.classList.remove('show', 'fail', 'warn');
+      if (box && box.classList) box.classList.remove('flash-ok', 'flash-review', 'flash-fail');
+      if (btn) {
+        if (btn.classList) btn.classList.remove('shot-ok', 'shot-review', 'shot-fail');
+        btn.textContent = btn._cube3dBaseText || '拍摄当前面';
+      }
+      self._camFeedbackTimer = null;
+    }, 620);
+    if (this._camFeedbackTimer && this._camFeedbackTimer.unref) this._camFeedbackTimer.unref();
+    return rec;
+  };
+
   CubeApp.prototype.pointerDown = function (e) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     this.drag = {
@@ -1396,23 +1514,25 @@
     var v = this.el.cameraVideo;
     if (!cam.stream || !v || !v.videoWidth || !v.videoHeight) {
       this.cameraSetStatus('摄像头画面尚未就绪：请确认已授权并等待预览出现；也可改用「上传 6 张照片」或「内置模拟样例」。');
+      this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'video-not-ready' });
       return false;
     }
     if (typeof document === 'undefined' || !document.createElement) {
       this.cameraSetStatus('当前环境无法读取视频帧，请改用「上传 6 张照片」。');
+      this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'no-document' });
       return false;
     }
     var sw = v.videoWidth, sh = v.videoHeight;
     var scale = Math.min(1, 360 / Math.max(sw, sh));
     var w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
     var cv = document.createElement('canvas');
-    if (!cv || !cv.getContext) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); return false; }
+    if (!cv || !cv.getContext) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'no-canvas' }); return false; }
     cv.width = w; cv.height = h;
     var ctx = cv.getContext('2d');
-    if (!ctx) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); return false; }
-    try { ctx.drawImage(v, 0, 0, w, h); } catch (e) { this.cameraSetStatus('无法绘制视频帧，请改用「上传 6 张照片」。'); return false; }
+    if (!ctx) { this.cameraSetStatus('当前浏览器无法读取视频帧，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'no-2d-context' }); return false; }
+    try { ctx.drawImage(v, 0, 0, w, h); } catch (e) { this.cameraSetStatus('无法绘制视频帧，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'draw-failed' }); return false; }
     var img;
-    try { img = ctx.getImageData(0, 0, w, h); } catch (e2) { this.cameraSetStatus('无法读取视频像素，请改用「上传 6 张照片」。'); return false; }
+    try { img = ctx.getImageData(0, 0, w, h); } catch (e2) { this.cameraSetStatus('无法读取视频像素，请改用「上传 6 张照片」。'); this.cameraCaptureFeedback(cam.activeFace, 'fail', { reason: 'getimagedata-failed' }); return false; }
     return this.applyCapturedFrame(cam.activeFace, img.data, w, h, 'camera', { detect: false });
   };
 
@@ -1467,6 +1587,7 @@
   CubeApp.prototype.cameraStoreFace = function (face, entry, whiteBalance) {
     var cam = this.camera;
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    var wasCovered = !!(cam.faces[face] && cam.faces[face].colors && cam.faces[face].colors.length === 9);
     cam.faces[face] = entry;
     var wbChanged = false;
     if (face === 'U' && whiteBalance && whiteBalance.length === 3) {
@@ -1503,17 +1624,19 @@
       var next = this.cameraNextFace(face);
       if (next) {
         cam.activeFace = next;
-        this.cameraSetStatus(face + ' 面已采集 ✓（' + (zh[face] || '') + '）。请继续拍摄 ' + next + ' 面：' +
+        this.cameraSetStatus(face + (wasCovered ? ' 面已更新 ✓' : ' 面已采集 ✓') + '（' + (zh[face] || '') + '）。请继续拍摄 ' + next + ' 面：' +
           this.cameraGuideText(next));
       } else {
-        this.cameraSetStatus('六面已采集完成 ✓：请点击「校验并载入 3D」检查合法性并载入魔方。');
+        this.cameraSetStatus('六面已采集完成 ✓' + (wasCovered ? '（' + face + ' 面已更新）' : '') + '：请点击「校验并载入 3D」检查合法性并载入魔方。');
       }
     }
+    var fbKind = entry.ok ? 'ok' : ((entry.status === 'review' || entry.needsConfirm) ? 'review' : 'fail');
+    if (entry.source === 'camera') this.cameraCaptureFeedback(face, fbKind, { covered: wasCovered });
     this.renderCameraUI();
   };
 
   CubeApp.prototype.applyCapturedFrame = function (face, rgba, w, h, source, opts) {
-    if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法识别画面。'); return false; }
+    if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法识别画面。'); this.cameraCaptureFeedback(face, 'fail', { reason: 'no-camera-module' }); return false; }
     opts = opts || {};
     var cam = this.camera;
     var guideUp = this.cameraGuideUp(face);
@@ -1530,6 +1653,7 @@
       res = CAMERA.scanFrame(rgba, w, h, scanOpts);
     } catch (e) {
       this.cameraSetStatus('识别画面失败：' + ((e && e.message) || e));
+      this.cameraCaptureFeedback(face, 'fail', { reason: 'scan-error' });
       return false;
     }
     var entry = this.cameraEntryFromScan(res, source || 'camera');
@@ -2180,6 +2304,109 @@
     return true;
   };
 
+  // Issue #4 follow-up B: infer the in-plane orientation of one face while the
+  // other five faces stay fixed.  The face is tried at 0/90/180/270 degrees
+  // through the full assembleCube legality gate (colour counts, centres,
+  // corner/edge identity + uniqueness, twist/flip sums, parity and Cubie
+  // rebuild readback).  A unique legal candidate is adopted automatically;
+  // zero legal candidates or multiple legal candidates are reported
+  // explicitly and nothing is changed (a legal candidate is not necessarily
+  // the uniquely correct orientation).
+  CubeApp.prototype.cameraAutoRotateFace = function (face) {
+    if (!CAMERA || !CAMERA.resolveFaceRotation) {
+      this.cameraSetStatus('扫描模块未加载，无法推断面内方向。');
+      return false;
+    }
+    var cam = this.camera;
+    var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
+    if (face == null) face = cam.activeFace;
+    if (CAMERA_FACES.indexOf(face) < 0) {
+      cam.errors = ['无效的面：' + face + '（应为 U/D/F/B/L/R 之一）。'];
+      this.cameraSetStatus('自动校正方向失败：无效的面。');
+      this.renderCameraUI();
+      return false;
+    }
+    var missing = [];
+    var facesByToken = {};
+    for (var i = 0; i < CAMERA_FACES.length; i++) {
+      var f = CAMERA_FACES[i];
+      var fe = cam.faces[f];
+      if (!fe || !fe.colors || fe.colors.length !== 9) missing.push(f);
+      else facesByToken[f] = fe.colors.slice();
+    }
+    if (missing.length) {
+      cam.errors = ['自动校正 ' + face + ' 面方向前需要先采齐六面：还缺少 ' + missing.join('、') + ' 面。'];
+      this.cameraSetStatus(face + ' 面自动校正方向失败：六面未齐（缺少 ' + missing.join('、') + '），请先拍摄或上传全部六面。');
+      this.renderCameraUI();
+      return false;
+    }
+    var r;
+    try {
+      r = CAMERA.resolveFaceRotation(facesByToken, face);
+    } catch (e) {
+      cam.errors = ['自动校正 ' + face + ' 面方向时出现内部错误：' + ((e && e.message) || e)];
+      this.cameraSetStatus(face + ' 面自动校正方向失败：内部错误。');
+      this.renderCameraUI();
+      return false;
+    }
+    if (!r || r.status !== 'unique' || !r.selected) {
+      if (r && r.status === 'ambiguous') {
+        var degs = (r.legal || []).map(function (l) { return l.degrees + '°'; }).join(' / ');
+        cam.errors = [face + ' 面面内方向存在歧义：' + (r.legal || []).length + ' 种旋转（' + degs +
+          '）都能构成合法魔方，无法唯一确定方向（合法 ≠ 唯一正确）。请手动旋转 / 逐格核对后确认，系统不会自动选择。'];
+        this.cameraSetStatus(face + ' 面自动校正方向未执行：多个旋转候选都合法（' + degs + '），请手动确认方向。');
+      } else if (r && (r.status === 'incomplete' || r.status === 'invalid')) {
+        cam.errors = (r.errors && r.errors.length) ? r.errors.slice() : ['六面未齐或面数据无效，无法推断 ' + face + ' 面方向。'];
+        this.cameraSetStatus(face + ' 面自动校正方向失败：' + cam.errors[0]);
+      } else {
+        var why = (r && r.errors && r.errors[0]) ? r.errors[0] :
+          (face + ' 面 0°/90°/180°/270° 四种面内旋转均无法构成合法魔方');
+        if (why.indexOf(face + ' 面 ') === 0) why = why.slice((face + ' 面 ').length);
+        cam.errors = [face + ' 面自动校正方向失败：' + why +
+          '。请检查是否有面颜色录错、放错面或中心块不符，改色后重试。'];
+        this.cameraSetStatus(face + ' 面自动校正方向失败：0°/90°/180°/270° 均无法构成合法魔方，请检查颜色录入或重拍该面。');
+      }
+      this.renderCameraUI();
+      return false;
+    }
+    var sel = r.selected;
+    var e = cam.faces[face];
+    var turns = sel.turns;
+    var degrees = sel.degrees;
+    var newColors = sel.faces[face].slice();
+    e.colors = newColors;
+    var pmap = (CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(face, this.cameraGuideUp(face)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    var newPhoto = new Array(9);
+    for (var k = 0; k < 9; k++) newPhoto[k] = newColors[pmap[k]];
+    e.photoColors = newPhoto;
+    if (e.confidences && e.confidences.length === 9) e.confidences = CAMERA.rotateGrid(e.confidences, turns);
+    if (e.uncertain && e.uncertain.length === 9) e.uncertain = CAMERA.rotateGrid(e.uncertain, turns);
+    var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+    var complete = true, allConf = true, low = [];
+    for (var c = 0; c < 9; c++) {
+      if (!e.colors[c]) complete = false;
+      var cf = (e.confidences && e.confidences[c]) || 0;
+      if (!cf || cf < CONF || (e.uncertain && e.uncertain[c])) { allConf = false; if (e.colors[c]) low.push(c); }
+    }
+    e.centerOk = e.colors[4] === face;
+    e.lowConfidence = low;
+    e.ok = complete && e.centerOk && !e.blurred && allConf;
+    e.needsConfirm = !e.ok && complete && e.centerOk && !e.blurred;
+    e.status = e.ok ? 'ok' : (e.needsConfirm ? 'review' : 'fail');
+    e.userEdited = true;
+    e.autoRotated = true;
+    e.rotationTurns = turns;
+    e.rotationDegrees = degrees;
+    e.warnings = ['已自动校正 ' + face + ' 面面内方向（顺时针旋转 ' + degrees + '°），六面合法性校验通过' +
+      (e.ok ? '' : '；本面仍需确认或改色')];
+    cam.errors = [];
+    cam.activeFace = face;
+    this.cameraSetStatus(face + ' 面已自动校正方向 ✓（顺时针旋转 ' + degrees + '°）：六面合法性校验通过' +
+      (e.ok ? '，可点击「校验并载入 3D」' : '；本面仍需确认或改色'));
+    this.renderCameraUI();
+    return true;
+  };
+
   CubeApp.prototype.assembleCameraCube = function () {
     if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法校验。'); return false; }
     var cam = this.camera;
@@ -2314,6 +2541,7 @@
       el.cameraGuide.textContent = '当前采集：' + (CAMERA_SLOT_ZH[slotOf] || slotOf) + ' 位 · ' + f + ' 面（' + (zh[f] || '') + '）· ' + this.cameraGuideText(f);
     }
     if (el.btnCameraShot) el.btnCameraShot.disabled = !cam.stream;
+    if (el.btnCameraSound) el.btnCameraSound.textContent = (cam.sound === false) ? '拍摄音：关' : '拍摄音：开';
     var self = this;
     if (el.cameraFaces) {
       var chips = [];

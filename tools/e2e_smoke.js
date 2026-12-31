@@ -20,7 +20,13 @@
 //   * ?scramble= / invalid ?scramble= URL parameters work and a reload recovers;
 //   * with Chrome's fake media device: getUserMedia opens a real MediaStream,
 //     the video gets frames, capture / switch camera / close work and the
-//     stream is released on close.
+//     stream is released on close;
+//   * Issue #4 follow-up A: capture feedback with a fake Audio object -
+//     failed/review frames show visual feedback without the success shutter,
+//     a deterministic synthetic frame plays the shutter once, the camera
+//     sound toggle mutes it and an autoplay-blocked play() rejects silently;
+//   * Issue #4 follow-up B: auto-rotate button restores a mis-rotated demo
+//     face via a unique legal candidate and assembles into the 3D cube.
 //
 // Exit code 0 = all checks passed, 1 = failure, 2 = no Chromium browser found
 // (skipped).  This is NOT a substitute for a real-device camera test.
@@ -270,6 +276,19 @@ async function main() {
     const b = await launchBrowser(browser, ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']);
     try {
       await b.navigate(base);
+      // Issue #4 follow-up A: fake Audio so the shutter sound path is
+      // observable in a real browser engine (autoplay-blocked path is toggled
+      // via __shotReject).
+      await b.evaluate(`(() => {
+        window.__shotAudio = [];
+        window.__shotReject = false;
+        window.Audio = function (src) { this.src = src; this.volume = 1; };
+        window.Audio.prototype.play = function () {
+          window.__shotAudio.push({ src: this.src, volume: this.volume });
+          if (window.__shotReject) return Promise.reject(new Error('NotAllowedError'));
+          return Promise.resolve();
+        };
+      })()`);
       await b.evaluate('document.getElementById("btnCamera").click()');
       await b.waitFor('!!(cubeApp.camera.stream && cubeApp.camera.stream.getVideoTracks().length)', 8000, 'getUserMedia stream');
       await b.waitFor('document.getElementById("cameraVideo").videoWidth > 0', 8000, 'video frames');
@@ -281,9 +300,116 @@ async function main() {
       check('rear camera default + guide box aligned', opened.facing === 'environment' && /后置/.test(opened.status) && parseFloat(opened.boxW) > 0, opened.status.slice(0, 70) + ' boxW=' + opened.boxW);
       // capture from the fake video (pattern is not a cube -> must not crash; a face entry / warning is produced)
       await b.evaluate('document.getElementById("btnCameraShot").click()');
-      await sleep(400);
-      const cap = await b.evaluate(`(() => { const e = cubeApp.camera.faces[cubeApp.camera.activeFace === 'U' ? 'U' : 'U']; return { stored: !!cubeApp.camera.faces.U, status: document.getElementById('cameraStatus').textContent, ok: !!(cubeApp.camera.faces.U && cubeApp.camera.faces.U.ok) }; })()`);
+      const cap = await b.evaluate(`(() => { const e = cubeApp.camera.faces.U; const log = cubeApp.camera.feedbackLog || []; const fb = log[log.length - 1] || null; return {
+        stored: !!e, status: document.getElementById('cameraStatus').textContent, ok: !!(e && e.ok),
+        kind: fb && fb.kind, soundPlayed: fb && fb.soundPlayed, audio: window.__shotAudio.length,
+        flashShow: document.getElementById('cameraFlash').classList.contains('show'),
+        flashFail: document.getElementById('cameraFlash').classList.contains('fail') || document.getElementById('cameraFlash').classList.contains('warn'),
+        guideBad: document.getElementById('cameraGuideBox').classList.contains('flash-fail') || document.getElementById('cameraGuideBox').classList.contains('flash-review'),
+        btnText: document.getElementById('btnCameraShot').textContent }; })()`);
       check('captureFace on a real video frame stores a scan result (fake pattern is refused)', cap.stored, cap.status.slice(0, 90));
+      check('capture feedback: failed/review capture shows visual feedback but no success shutter',
+        cap.kind && cap.kind !== 'ok' && cap.soundPlayed === false && cap.audio === 0 &&
+        cap.flashShow && cap.flashFail && cap.guideBad && /未通过|待确认/.test(cap.btnText), JSON.stringify(cap));
+
+      // Issue #4 follow-up A: deterministic synthetic U frame through a canvas
+      // captureStream -> real video element -> captureFace() -> store -> feedback.
+      const shotOk = await b.evaluate(`(async () => {
+        const fl = new CubeModel().getFacelets();
+        const photo = CubeCamera.modelToPhotoGrid('U', fl.U, CubeCamera.GUIDE_UP.U);
+        const fr = CubeCamera.syntheticFrame(photo, { width: 240, height: 180, seed: 77, noise: 2, light0: 0.9, light1: 1.0 });
+        const cv = document.createElement('canvas');
+        cv.width = fr.width; cv.height = fr.height;
+        const ctx = cv.getContext('2d');
+        const img = ctx.createImageData(fr.width, fr.height);
+        img.data.set(fr.rgba);
+        ctx.putImageData(img, 0, 0);
+        const stream = cv.captureStream(30);
+        const v = document.getElementById('cameraVideo');
+        cubeApp.stopCameraStream();
+        cubeApp.camera.stream = stream;
+        v.srcObject = stream;
+        try { await v.play(); } catch (e) {}
+        for (let i = 0; i < 80 && !(v.videoWidth > 0 && v.readyState >= 2); i++) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        cubeApp.updateCameraGuideBox();
+        const before = window.__shotAudio.length;
+        cubeApp.selectCameraFace('U');
+        document.getElementById('btnCameraShot').click();
+        const fb = cubeApp.camera.feedbackLog[cubeApp.camera.feedbackLog.length - 1];
+        const e = cubeApp.camera.faces.U;
+        const out = {
+          vw: v.videoWidth, vh: v.videoHeight,
+          ok: !!(e && e.ok), kind: fb.kind, covered: fb.covered, soundPlayed: fb.soundPlayed,
+          audioBefore: before, audioAfter: window.__shotAudio.length,
+          lastSrcPrefix: window.__shotAudio.length ? String(window.__shotAudio[window.__shotAudio.length - 1].src).slice(0, 22) : '',
+          flashShow: document.getElementById('cameraFlash').classList.contains('show'),
+          guideOk: document.getElementById('cameraGuideBox').classList.contains('flash-ok'),
+          btnText: document.getElementById('btnCameraShot').textContent,
+          status: document.getElementById('cameraStatus').textContent
+        };
+        // re-select U so the DOM grid shows the captured U face (auto-advance moved to D)
+        cubeApp.selectCameraFace('U');
+        const cb = document.querySelector('#cameraGrid button[data-cam-cell="4"]');
+        const probe = document.createElement('div');
+        probe.style.background = CubeCamera.COLOR_HEX.U;
+        out.centerClass = cb ? cb.className : '';
+        out.centerText = cb ? cb.textContent : '';
+        out.centerBg = cb ? cb.style.background : '';
+        out.expectedBg = probe.style.background;
+        out.errors = cubeApp.camera.errors.slice();
+        return out;
+      })()`);
+      check('deterministic synthetic U capture succeeds with shutter + visual feedback (fake Audio)',
+        shotOk.ok && shotOk.kind === 'ok' && shotOk.soundPlayed === true &&
+        shotOk.audioAfter === shotOk.audioBefore + 1 && shotOk.lastSrcPrefix.indexOf('data:audio/wav;base64,') === 0 &&
+        shotOk.flashShow && shotOk.guideOk && /已采集|已更新/.test(shotOk.btnText) &&
+        /^U 面已(采集|更新)/.test(shotOk.status),
+        JSON.stringify({ ok: shotOk.ok, kind: shotOk.kind, audio: [shotOk.audioBefore, shotOk.audioAfter], status: shotOk.status.slice(0, 60), vw: shotOk.vw }));
+      check('captured U face renders the fixed centre cell in the DOM grid',
+        /fixed/.test(shotOk.centerClass) && /U 白/.test(shotOk.centerText) && shotOk.centerBg === shotOk.expectedBg,
+        JSON.stringify({ cls: shotOk.centerClass, text: shotOk.centerText, bg: shotOk.centerBg, expected: shotOk.expectedBg }));
+
+      // mute toggle: no shutter sound, visual feedback + status still updated
+      const muted = await b.evaluate(`(() => {
+        document.getElementById('btnCameraSound').click();
+        const label = document.getElementById('btnCameraSound').textContent;
+        const before = window.__shotAudio.length;
+        cubeApp.selectCameraFace('U');
+        document.getElementById('btnCameraShot').click();
+        const fb = cubeApp.camera.feedbackLog[cubeApp.camera.feedbackLog.length - 1];
+        return {
+          label: label, audioBefore: before, audioAfter: window.__shotAudio.length,
+          kind: fb.kind, soundPlayed: fb.soundPlayed, ok: !!cubeApp.camera.faces.U.ok,
+          flashShow: document.getElementById('cameraFlash').classList.contains('show'),
+          guideOk: document.getElementById('cameraGuideBox').classList.contains('flash-ok'),
+          status: document.getElementById('cameraStatus').textContent
+        };
+      })()`);
+      check('camera sound toggle mutes the shutter but keeps visual feedback',
+        muted.label === '拍摄音：关' && muted.audioAfter === muted.audioBefore &&
+        muted.kind === 'ok' && muted.soundPlayed === false && muted.ok && muted.flashShow && muted.guideOk &&
+        /U 面已更新/.test(muted.status),
+        JSON.stringify({ label: muted.label, audio: [muted.audioBefore, muted.audioAfter], status: muted.status.slice(0, 50) }));
+
+      // autoplay-blocked playback: play() rejects -> swallowed, visuals unaffected
+      const rejected = await b.evaluate(`(async () => {
+        document.getElementById('btnCameraSound').click();
+        const label = document.getElementById('btnCameraSound').textContent;
+        window.__shotReject = true;
+        window.__shotAudio.length = 0;
+        cubeApp.selectCameraFace('U');
+        document.getElementById('btnCameraShot').click();
+        await new Promise((r) => setTimeout(r, 60));
+        const fb = cubeApp.camera.feedbackLog[cubeApp.camera.feedbackLog.length - 1];
+        window.__shotReject = false;
+        return { label: label, audio: window.__shotAudio.length, kind: fb.kind, soundPlayed: fb.soundPlayed,
+          ok: !!cubeApp.camera.faces.U.ok, flashShow: document.getElementById('cameraFlash').classList.contains('show') };
+      })()`);
+      check('autoplay-blocked play() rejects silently with visual feedback intact',
+        rejected.label === '拍摄音：开' && rejected.audio === 1 && rejected.kind === 'ok' &&
+        rejected.soundPlayed === true && rejected.ok && rejected.flashShow, JSON.stringify(rejected));
       // switch to the front camera
       await b.evaluate('document.getElementById("btnCameraSwitch").click()');
       await b.waitFor('cubeApp.camera.facing === "user" && !!(cubeApp.camera.stream && cubeApp.camera.stream.getVideoTracks().length)', 8000, 'switch camera');
@@ -295,6 +421,55 @@ async function main() {
       await sleep(300);
       const closed = await b.evaluate(`({ stream: cubeApp.camera.stream, srcObject: document.getElementById('cameraVideo').srcObject, hidden: document.getElementById('cameraModal').classList.contains('hidden') })`);
       check('closeCamera releases the stream and closes the modal', closed.stream === null && closed.srcObject === null && closed.hidden, JSON.stringify({ stream: closed.stream, hidden: closed.hidden }));
+
+      // Issue #4 follow-up B: auto-rotating a mis-rotated face via the DOM button
+      const autoRot = await b.evaluate(`(() => {
+        const demoOk = cubeApp.loadCameraDemo();
+        const truth = {};
+        for (const f of CubeCamera.FACE_ORDER) {
+          const e = cubeApp.camera.faces[f];
+          truth[f] = { colors: e.colors.slice(), photo: e.photoColors.slice() };
+        }
+        let picked = null;
+        for (const f of CubeCamera.FACE_ORDER) {
+          const e = cubeApp.camera.faces[f];
+          e.colors = CubeCamera.rotateGrid(truth[f].colors, 1);
+          const pmap = CubeCamera.photoToModelIndex(f, cubeApp.cameraGuideUp(f));
+          e.photoColors = pmap.map((mi) => e.colors[mi]);
+          e.ok = false; e.status = 'review'; e.needsConfirm = true;
+          const tmp = {};
+          for (const g of CubeCamera.FACE_ORDER) tmp[g] = cubeApp.camera.faces[g].colors.slice();
+          const r = CubeCamera.resolveFaceRotation(tmp, f);
+          if (r.status === 'unique') { picked = { face: f, turns: r.selected.turns }; break; }
+          e.colors = truth[f].colors.slice();
+          e.photoColors = truth[f].photo.slice();
+          e.ok = true; e.status = 'ok'; e.needsConfirm = false;
+        }
+        if (!picked) return { demoOk: demoOk, picked: null };
+        const audioBefore = window.__shotAudio.length;
+        cubeApp.selectCameraFace(picked.face);
+        document.getElementById('btnCameraAutoRotate').click();
+        const e = cubeApp.camera.faces[picked.face];
+        return {
+          demoOk: demoOk, picked: picked.face, turns: picked.turns,
+          autoRotated: e.autoRotated === true, rotationTurns: e.rotationTurns,
+          colorsOk: JSON.stringify(e.colors) === JSON.stringify(truth[picked.face].colors),
+          photoOk: JSON.stringify(e.photoColors) === JSON.stringify(truth[picked.face].photo),
+          ok: e.ok, status: cubeApp.camera.status, errors: cubeApp.camera.errors.slice(),
+          audioUnchanged: window.__shotAudio.length === audioBefore
+        };
+      })()`);
+      check('auto-rotate button restores a mis-rotated demo face (unique legal candidate) without shutter sound',
+        autoRot.demoOk && !!autoRot.picked && autoRot.autoRotated && autoRot.rotationTurns === autoRot.turns &&
+        autoRot.colorsOk && autoRot.photoOk && autoRot.ok && /已自动校正方向/.test(autoRot.status) &&
+        autoRot.errors.length === 0 && autoRot.audioUnchanged, JSON.stringify(autoRot));
+      const assembled = await b.evaluate(`(() => {
+        document.getElementById('btnCameraAssemble').click();
+        return { open: cubeApp.camera.open, hidden: document.getElementById('cameraModal').classList.contains('hidden'),
+          mode: cubeApp.mode, solved: cubeApp.cube.isSolved() };
+      })()`);
+      check('auto-rotated demo faces assemble into the 3D cube',
+        !assembled.open && assembled.hidden && assembled.mode === 'manual' && !assembled.solved, JSON.stringify(assembled));
       check('no console errors / exceptions (session B)', b.errors.length === 0, b.errors.slice(0, 3).join(' | '));
     } finally {
       await b.close();

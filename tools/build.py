@@ -266,6 +266,18 @@ CSS += r"""
   position: absolute; left: 50%; bottom: -22px; transform: translateX(-50%);
   color: var(--accent); font-size: 10px; white-space: nowrap;
 }
+.camera-flash { position: absolute; inset: 0; pointer-events: none; background: #fff; opacity: 0; }
+.camera-flash.show { animation: camFlash .3s ease-out; }
+.camera-flash.show.fail { background: #ff5a5a; animation: camFlashR .34s ease-out; }
+.camera-flash.show.warn { background: #ffd94a; animation: camFlashR .34s ease-out; }
+@keyframes camFlash { 0% { opacity: .85; } 100% { opacity: 0; } }
+@keyframes camFlashR { 0% { opacity: .55; } 100% { opacity: 0; } }
+.camera-guide-box.flash-ok { border-color: var(--good); border-style: solid; box-shadow: 0 0 0 3px rgba(66,211,146,.45), 0 0 0 9999px rgba(2,6,12,.28); }
+.camera-guide-box.flash-review { border-color: var(--accent); border-style: solid; box-shadow: 0 0 0 3px rgba(255,217,74,.45), 0 0 0 9999px rgba(2,6,12,.28); }
+.camera-guide-box.flash-fail { border-color: var(--danger); border-style: solid; box-shadow: 0 0 0 3px rgba(255,107,107,.45), 0 0 0 9999px rgba(2,6,12,.28); }
+.btn.shot-ok { border-color: var(--good); color: #9cf3c9; }
+.btn.shot-review { border-color: var(--accent); color: var(--accent); }
+.btn.shot-fail { border-color: var(--danger); color: #ffb3b3; }
 .camera-guide { margin: 8px 0 4px; font-size: 12px; color: #d7e5fb; line-height: 1.5; text-align: center; }
 .camera-status { margin: 6px 0; font-size: 11px; color: var(--muted); line-height: 1.5; min-height: 16px; }
 .camera-faces { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; justify-content: center; }
@@ -473,6 +485,7 @@ HTML = r"""<!DOCTYPE html>
       <div class="camera-stage">
         <video id="cameraVideo" autoplay playsinline muted></video>
         <div class="camera-guide-box" id="cameraGuideBox"><span>把魔方的一个面放进取景框</span></div>
+        <div class="camera-flash" id="cameraFlash"></div>
       </div>
       <div class="camera-scheme" id="cameraScheme">
         <label>Front（前）<select id="cameraSchemeFront">
@@ -500,7 +513,9 @@ HTML = r"""<!DOCTYPE html>
         <button id="btnCameraShot" class="btn primary" type="button">拍摄当前面</button>
         <button id="btnCameraRetake" class="btn" type="button">重拍当前面</button>
         <button id="btnCameraConfirm" class="btn" type="button">确认本面无误</button>
+        <button id="btnCameraAutoRotate" class="btn" type="button">自动校正方向</button>
         <button id="btnCameraSwitch" class="btn" type="button">切换摄像头</button>
+        <button id="btnCameraSound" class="btn" type="button">拍摄音：开</button>
         <button id="btnCameraUpload" class="btn" type="button">上传 6 张照片</button>
         <input id="cameraFile" type="file" accept="image/*" multiple hidden>
         <button id="btnCameraDemo" class="btn" type="button">内置模拟样例</button>
@@ -517,7 +532,7 @@ HTML = r"""<!DOCTYPE html>
         </div>
         <div id="cameraUploadList" class="cam-upload-list"></div>
       </div>
-      <p class="camera-help">扫描前可在「配色方案」选择 <b>Front（前）</b> 与 <b>Up（上）</b> 中心颜色（默认 Front=F 绿 / Up=U 白，即 WCA 白上绿前；两者必须不同且相邻，采用内置标准配色 U-D / F-B / L-R 右手系推导其余四个中心），点「应用方案」后上方显示六面槽位↔中心色映射；六面网格的中心格由方案自动填充并固定，不参与识别置信度、不确定标记与手动改色（上传照片预览仍按视觉中心识别并保留中心不一致告警）。按 <b>上 U 白 → 下 D 黄 → 前 F 绿 → 后 B 蓝 → 左 L 橙 → 右 R 红</b> 槽位顺序依次展示魔方：上/下槽位（U/D 面）让 Front 中心色朝上，四个侧槽位让 Up 中心色朝上（默认即 U/D 面绿色朝上、F/B/L/R 面白色朝上）。更换 Front/Up 时若已有扫描数据会先提示、再次确认后才清空旧数据并应用，不会静默重映射。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传照片不再依赖选图顺序：每张照片会按<b>中心块颜色自动识别面身份</b>并进入「待确认的上传照片」列表，显示照片预览（旋转会同步旋转缩略图）、识别出的面与 3×3 预览；可点「旋转 90°」校正拍摄方向、点 U/D/F/B/L/R 改选面身份（中心块与所选面不一致会标出警告），核对后点「采用此照片」或「全部采用」写入对应面。采用时会按当前最新 U 面白平衡对原始帧重新完整扫描；采用 U 面得到白平衡后会重算待采用照片并同步已采用的上传面；「全部采用」会跳过重复面或已采集面并提示原因，单张替换已采集面需再点一次确认，避免静默覆盖（采用后同样走三态判定 / 确认本面无误 / 合法性校验流程）。「确认本面无误」仅表示你已人工逐格核对，不会提高算法置信度。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
+      <p class="camera-help">扫描前可在「配色方案」选择 <b>Front（前）</b> 与 <b>Up（上）</b> 中心颜色（默认 Front=F 绿 / Up=U 白，即 WCA 白上绿前；两者必须不同且相邻，采用内置标准配色 U-D / F-B / L-R 右手系推导其余四个中心），点「应用方案」后上方显示六面槽位↔中心色映射；六面网格的中心格由方案自动填充并固定，不参与识别置信度、不确定标记与手动改色（上传照片预览仍按视觉中心识别并保留中心不一致告警）。按 <b>上 U 白 → 下 D 黄 → 前 F 绿 → 后 B 蓝 → 左 L 橙 → 右 R 红</b> 槽位顺序依次展示魔方：上/下槽位（U/D 面）让 Front 中心色朝上，四个侧槽位让 Up 中心色朝上（默认即 U/D 面绿色朝上、F/B/L/R 面白色朝上）。更换 Front/Up 时若已有扫描数据会先提示、再次确认后才清空旧数据并应用，不会静默重映射。识别结果里不确定的格子会标红框，点击格子可循环改色（空 → U → D → F → B → L → R → 空）。<b>整面自动通过要求九格都识别且置信度达标（≥ 45%）</b>；若有格子置信度不足，本面会停在「需人工确认」状态并高亮，需点击「确认本面无误」或改色后才能继续，未确认的面不能载入。六面齐备后点「校验并载入 3D」，通过颜色数量 / 中心块 / 块身份 / 角扭转 / 棱翻转 / 奇偶校验后写入 3D 魔方，随后可直接「自动复原」。上传照片不再依赖选图顺序：每张照片会按<b>中心块颜色自动识别面身份</b>并进入「待确认的上传照片」列表，显示照片预览（旋转会同步旋转缩略图）、识别出的面与 3×3 预览；可点「旋转 90°」校正拍摄方向、点 U/D/F/B/L/R 改选面身份（中心块与所选面不一致会标出警告），核对后点「采用此照片」或「全部采用」写入对应面。采用时会按当前最新 U 面白平衡对原始帧重新完整扫描；采用 U 面得到白平衡后会重算待采用照片并同步已采用的上传面；「全部采用」会跳过重复面或已采集面并提示原因，单张替换已采集面需再点一次确认，避免静默覆盖（采用后同样走三态判定 / 确认本面无误 / 合法性校验流程）。「确认本面无误」仅表示你已人工逐格核对，不会提高算法置信度。每次成功采集会短暂闪白、取景框高亮、拍摄按钮短暂变为「✓ 已采集」并播放短促快门音（「拍摄音」按钮可开关；无 Audio 或被浏览器自动播放限制拒绝时静默降级，视觉反馈仍然生效）；需确认或采集失败时不播放成功快门音并显示原因。若某一面颜色正确但面内方向不确定，可选中该面点「自动校正方向」：对 0°/90°/180°/270° 四种面内旋转逐一做完整合法性校验（颜色数量、中心、块身份/唯一性、角扭转、棱翻转、奇偶与 Cubie 重建），唯一合法才自动采用并提示，多个合法会明确提示歧义要求手动确认，绝不任意挑选。无摄像头或未授权时可用「内置模拟样例」体验完整流程（离线合成图像，非真实摄像头画面）。</p>
     </div>
   </div>
 </div>
@@ -551,10 +566,32 @@ HTML = r"""<!DOCTYPE html>
 """
 
 
+def strip_full_line_comments(text: str) -> str:
+    # Keep the single-file product compact: drop full-line // comments, full
+    # /* ... */ comment blocks and blank lines (inline code/comments and all
+    # string literals are kept verbatim).
+    out = []
+    in_block = False
+    for line in text.split("\n"):
+        st = line.strip()
+        if in_block:
+            if "*/" in st:
+                in_block = False
+            continue
+        if st.startswith("/*"):
+            if "*/" not in st:
+                in_block = True
+            continue
+        if not st or st.startswith("//"):
+            continue
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 def read_source(name: str) -> str:
     text = (SRC / name).read_text(encoding="utf-8")
     text = re.sub(r"/\* NODE_ONLY_START \*/.*?/\* NODE_ONLY_END \*/", "", text, flags=re.S)
-    return text
+    return strip_full_line_comments(text)
 
 
 def main() -> None:
