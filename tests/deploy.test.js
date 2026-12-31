@@ -24,6 +24,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 const { CubeModel } = require('../src/model.js');
 const { CubeApp } = require('../src/app.js');
 
@@ -302,4 +303,26 @@ test('deploy: camera requires a secure context (HTTPS / localhost) and never cal
       // promise rejection is handled asynchronously; nothing else to assert here
     }
   }
+});
+
+test('deploy: anti-cache meta tags and deterministic build stamp match the page content', () => {
+  // GitHub Pages serves index.html with a short cache window and the file
+  // name never changes, so the head carries explicit no-cache hints and a
+  // deterministic build stamp (12 hex chars) so a deployed page can be
+  // verified against the repository without any external asset hashing.
+  assert.ok(HTML.includes('<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">'), 'Cache-Control meta');
+  assert.ok(HTML.includes('<meta http-equiv="Pragma" content="no-cache">'), 'Pragma meta');
+  assert.ok(HTML.includes('<meta http-equiv="Expires" content="0">'), 'Expires meta');
+  const m = /<meta name="cube3d-build" content="([0-9a-f]{12})">/.exec(HTML);
+  assert.ok(m, 'build stamp meta present (12 hex chars)');
+  // Recompute the stamp: the page hashed in its placeholder form must match.
+  // Any change to src/*.js, inline CSS or the HTML shell that was not
+  // followed by `python tools/build.py` breaks this check.
+  const placeholder = HTML.replace(/<meta name="cube3d-build" content="[0-9a-f]{12}">/,
+    '<meta name="cube3d-build" content="/*__BUILD_ID__*/">');
+  assert.ok(placeholder.includes('/*__BUILD_ID__*/'), 'placeholder restored for hashing');
+  const expect = crypto.createHash('sha256').update(placeholder, 'utf8').digest('hex').slice(0, 12);
+  assert.equal(m[1], expect, 'build stamp equals sha256(page with placeholder)[:12] (rebuild index.html after src changes)');
+  // The stamp is in the <head>, before the first <style>/<script>.
+  assert.ok(HTML.indexOf('name="cube3d-build"') < HTML.indexOf('<style>'), 'stamp inside <head>');
 });

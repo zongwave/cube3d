@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the offline single-file Cube3D app from src/*.js and inline CSS."""
 from pathlib import Path
+import hashlib
 import re
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -365,6 +366,10 @@ HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cube3D · 浏览器 3D 魔方</title>
 <link rel="icon" href="data:,">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="cube3d-build" content="/*__BUILD_ID__*/">
 <style>
 /*__CSS__*/
 </style>
@@ -623,15 +628,24 @@ def main() -> None:
     html = html.replace("/*__SCRAMBLE__*/", scramble)
     html = html.replace("/*__RENDER__*/", render)
     html = html.replace("/*__APP__*/", app)
+    # Deterministic build stamp: first 12 hex chars of the SHA-256 of the
+    # assembled page while the stamp itself is still the placeholder.  Same
+    # sources -> same id, so `python3 tools/build.py && git diff --exit-code
+    # index.html` stays clean, and the deployed page can be verified against
+    # the repo content (tests/deploy.test.js recomputes it).
+    build_id = hashlib.sha256(html.encode("utf-8")).hexdigest()[:12]
+    html = html.replace("/*__BUILD_ID__*/", build_id)
     for bad in ("import ", "require("):
         if bad in html:
             raise SystemExit("build failed: forbidden browser-side token: " + bad)
-    OUT.write_text(html, encoding="utf-8")
+    with OUT.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(html)
     print("built:", OUT)
     print("bytes:", OUT.stat().st_size)
     print("lines:", len(html.splitlines()))
     print("CubeModel occurrences:", html.count("CubeModel"))
     print("forbidden import/require: none")
+    print("build id:", build_id)
 
 
 if __name__ == "__main__":
