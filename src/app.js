@@ -1242,6 +1242,8 @@
     var cam = this.camera;
     cam.open = true;
     cam.errors = [];
+    cam.justAssembled = false;
+    cam.assembling = false;
     if (this.el.cameraModal) this.el.cameraModal.classList.remove('hidden');
     if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
     this.renderCameraUI();
@@ -1538,6 +1540,7 @@
 
   CubeApp.prototype.retakeCameraFace = function () {
     var cam = this.camera;
+    cam.justAssembled = false;
     var f = cam.activeFace;
     cam.faces[f] = null;
     cam.errors = [];
@@ -1548,6 +1551,8 @@
 
   CubeApp.prototype.resetCameraFaces = function () {
     var cam = this.camera;
+    cam.justAssembled = false;
+    cam.assembling = false;
     cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
     cam.uploads = [];
     cam.whiteBalance = null;
@@ -1603,6 +1608,7 @@
   // (auto-accepted -> advance; review -> ask to confirm; fail -> ask to fix).
   CubeApp.prototype.cameraStoreFace = function (face, entry, whiteBalance) {
     var cam = this.camera;
+    cam.justAssembled = false;
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
     var wasCovered = false;
     if (cam.faces[face]) wasCovered = !!this.cameraFlatGrid(cam.faces[face].colors);
@@ -1835,6 +1841,7 @@
   CubeApp.prototype.addUploadItem = function (name, preview, rgba, width, height) {
     if (!CAMERA) return null;
     var cam = this.camera;
+    cam.justAssembled = false;
     if (!cam.uploads) cam.uploads = [];
     var item = {
       id: (cam._uploadSeq = (cam._uploadSeq || 0) + 1),
@@ -2338,19 +2345,21 @@
     return true;
   };
 
-  // Rotate one stored face grid by `turns` quarter turns clockwise (model
-  // grid, photo preview grid, confidence and uncertainty grids) and
-  // recompute the three-state flags.  Shared by the explicit "auto-rotate"
-  // control and the automatic orientation inference inside
-  // assembleCameraCube() (Issue #4 P0).
-  CubeApp.prototype.cameraApplyFaceRotation = function (face, turns, degrees, opts) {
+  // Build a NEW face entry with the model grid (and photo preview /
+  // confidence / uncertainty grids) rotated by `turns` quarter turns
+  // clockwise and the three-state flags recomputed.  PURE: the input entry is
+  // never mutated, so assembleCameraCube() can plan every rotated face first
+  // and commit them atomically only when the whole rebuild succeeds.
+  CubeApp.prototype.cameraBuildRotatedFaceEntry = function (face, entry, turns, degrees, opts) {
     opts = opts || {};
-    var cam = this.camera;
-    var e = cam.faces[face];
-    if (!e || !CAMERA) return false;
+    if (!entry || !CAMERA) return null;
+    var e = {};
+    for (var key in entry) {
+      if (Object.prototype.hasOwnProperty.call(entry, key)) e[key] = entry[key];
+    }
     turns = ((Number(turns) | 0) % 4 + 4) % 4;
-    var eColorFlat = this.cameraFlatGrid(e.colors);
-    if (!eColorFlat) return false;
+    var eColorFlat = this.cameraFlatGrid(entry.colors);
+    if (!eColorFlat) return null;
     var newColors;
     if (opts.modelGrid && opts.modelGrid.length === 9 && !Array.isArray(opts.modelGrid[0])) {
       newColors = opts.modelGrid.slice();
@@ -2362,10 +2371,10 @@
     var newPhoto = new Array(9);
     for (var k = 0; k < 9; k++) newPhoto[k] = newColors[pmap[k]];
     e.photoColors = newPhoto;
-    var eConfFlat = this.cameraFlatGrid(e.confidences);
-    if (eConfFlat) e.confidences = turns === 0 ? eConfFlat.slice() : CAMERA.rotateGrid(eConfFlat, turns);
-    var eUncFlat = this.cameraFlatGrid(e.uncertain);
-    if (eUncFlat) e.uncertain = turns === 0 ? eUncFlat.slice() : CAMERA.rotateGrid(eUncFlat, turns);
+    var eConfFlat = this.cameraFlatGrid(entry.confidences);
+    e.confidences = eConfFlat ? (turns === 0 ? eConfFlat.slice() : CAMERA.rotateGrid(eConfFlat, turns)) : entry.confidences;
+    var eUncFlat = this.cameraFlatGrid(entry.uncertain);
+    e.uncertain = eUncFlat ? (turns === 0 ? eUncFlat.slice() : CAMERA.rotateGrid(eUncFlat, turns)) : entry.uncertain;
     var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
     var complete = true, allConf = true, low = [];
     for (var c = 0; c < 9; c++) {
@@ -2384,6 +2393,18 @@
     e.rotationDegrees = degrees;
     e.warnings = [opts.warning || ('已自动校正 ' + face + ' 面面内方向（顺时针旋转 ' + degrees + '°），六面合法性校验通过' +
       (e.ok ? '' : '；本面仍需确认或改色'))];
+    return e;
+  };
+
+  // Rotate the stored face entry in place (explicit "auto-rotate" diagnostic
+  // control).  assembleCameraCube() uses the pure builder above and commits
+  // all rotated entries atomically on success.
+  CubeApp.prototype.cameraApplyFaceRotation = function (face, turns, degrees, opts) {
+    var cam = this.camera;
+    if (!cam || !cam.faces[face] || !CAMERA) return false;
+    var next = this.cameraBuildRotatedFaceEntry(face, cam.faces[face], turns, degrees, opts);
+    if (!next) return false;
+    cam.faces[face] = next;
     return true;
   };
 
@@ -2472,202 +2493,359 @@
     return true;
   };
 
+  // Issue #4 (2026-12-31): assembly is an ATOMIC, IDEMPOTENT rebuild.
+  //   * All validation, whole-cube candidate resolution and orientation
+  //     inference run on local working copies; nothing in cam.faces or
+  //     app.cube is modified until the whole plan succeeds.  Any failure
+  //     (or internal exception) leaves the scanned face data and the current
+  //     3D cube exactly as they were - no half-rotated / half-written state.
+  //   * Low-confidence ('review') faces are visually marked but no longer
+  //     block the rebuild: the whole-cube legality gate + candidate resolution
+  //     + orientation inference decide.  They are recorded in
+  //     app.camera.lastAssembly.reviewFaces / lowConfidenceCells and surfaced
+  //     in the toast.  Only unusable faces (missing cells, blurred, centre
+  //     mismatch, wrong centre mapping) block.
+  //   * Pending upload photos are accepted as face sources directly: six
+  //     detected photos + one click on 「校验并载入 3D」 works without an
+  //     extra per-face confirm / adopt step.
+  //   * A successful load clears the scan data, closes the scanner, disables
+  //     the assemble button and sets cam.justAssembled so a repeated click is
+  //     a silent no-op (no second rotation / load / error).  cam.assembling
+  //     guards against re-entrant calls.
   CubeApp.prototype.assembleCameraCube = function () {
     if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法校验。'); return false; }
     var cam = this.camera;
-    this.cameraApplyCubeResolution();
-    var missing = [];
-    var modelFaces = {};
-    for (var i = 0; i < CAMERA_FACES.length; i++) {
-      var f = CAMERA_FACES[i];
-      var e = cam.faces[f];
-      var eFlat = e ? this.cameraFlatGrid(e.colors) : null;
-      if (!eFlat) missing.push(f);
-      else modelFaces[f] = eFlat.slice();
-    }
-    if (missing.length) {
-      cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
-      this.renderCameraUI();
-      return false;
-    }
-    // Issue #5: the six centres are fixed by the confirmed Front/Up scheme
-    // (derived bijection) and each face entry's centre must agree with its
-    // face identity before the state can be reconstructed.
-    var centerBad = [];
-    for (var csi = 0; csi < CAMERA_FACES.length; csi++) {
-      var csf = CAMERA_FACES[csi];
-      var cse = cam.faces[csf];
-      var cseFlat = cse ? this.cameraFlatGrid(cse.colors) : null;
-      if (cseFlat && cseFlat[4] !== csf) {
-        centerBad.push(csf + ' 面中心格为 ' + (cseFlat[4] || '空') + '，与配色方案中的面身份 ' + csf + ' 不一致');
-      }
-    }
-    if (centerBad.length) {
-      cam.errors = ['中心格与配色方案不一致：' + centerBad.join('；') + '。请更改 Front/Up 配色方案或重拍/修正对应面。'];
-      this.cameraSetStatus('六面中心格与配色方案不一致：请检查配色方案或重拍对应面。');
-      this.renderCameraUI();
-      return false;
-    }
-    // Issue #4 review P1: a face that was not auto-accepted (low-confidence
-    // cells, blur, wrong centre, unclassified cells) must be explicitly
-    // confirmed / corrected before it can be loaded - a mis-recognised but
-    // still legal-looking state must never slip through silently.
-    var unconfirmed = [];
-    for (var u = 0; u < CAMERA_FACES.length; u++) {
-      var uf = CAMERA_FACES[u];
-      var ue = cam.faces[uf];
-      var ueFlat = ue ? this.cameraFlatGrid(ue.colors) : null;
-      if (!ueFlat) continue;
-      if (ue.ok) continue;
-      var why;
-      var allCol = true;
-      for (var uk = 0; uk < 9; uk++) if (!ueFlat[uk]) allCol = false;
-      if (ue.blurred) why = '画面模糊，请重拍';
-      else if (ue.centerOk === false) why = '中心块与面不符，请检查展示的面或改色';
-      else if ((ue.lowConfidence && ue.lowConfidence.length) || ue.status === 'review' || ue.needsConfirm) {
-        why = '有 ' + ((ue.lowConfidence && ue.lowConfidence.length) || 1) + ' 格置信度不足，请点击「确认本面无误」或改色';
-      } else if (!allCol) why = '有未识别的格子，请改色或重拍';
-      else why = '未通过识别校验，请确认或重拍';
-      unconfirmed.push(uf + ' 面' + why);
-    }
-    if (unconfirmed.length) {
-      cam.errors = ['以下面尚未确认，不能载入：' + unconfirmed.join('；') + '。'];
-      this.cameraSetStatus('尚有未确认的面：请先确认本面无误 / 改色 / 重拍，再点击「校验并载入 3D」。');
-      this.renderCameraUI();
-      return false;
-    }
-    var out;
-    try {
-      out = CAMERA.assembleCube(modelFaces);
-    } catch (err) {
-      cam.errors = ['校验过程出现内部错误：' + ((err && err.message) || err)];
-      this.renderCameraUI();
-      return false;
-    }
-    var orientationInfo = null;
+    if (!cam) return false;
+    if (cam.assembling) return false;       // re-entrancy guard
+    if (cam.justAssembled) return false;    // dataset already loaded -> no-op
+    cam.assembling = true;
+    if (this.el && this.el.btnCameraAssemble) this.el.btnCameraAssemble.disabled = true;
     this.lastOrientation = null;
-    if (!out.ok) {
-      // Issue #4 P0/P1: in-plane orientation inference is a black-box step of
-      // the rebuild entry.  When the scanned faces are not already legal, run
-      // the joint six-face orientation search (all six faces unknown,
-      // 0/90/180/270 each, topology-pruned, max 4^6 combos) and adopt ONLY a
-      // unique legal state.  Zero / multiple distinct legal states or an
-      // unfinished search fail closed.  Orientation search cannot repair a
-      // misclassified sticker colour (that stays a colour-calibration issue).
-      var ori = null;
-      try {
-        if (CAMERA.resolveCubeOrientation) ori = CAMERA.resolveCubeOrientation(modelFaces);
-      } catch (err2) {
-        cam.errors = ['方向自动推断出现内部错误：' + ((err2 && err2.message) || err2)];
-        this.cameraSetStatus('方向自动推断出现内部错误，已拒绝载入。');
-        this.renderCameraUI();
-        return false;
+    cam.lastAssembly = null;
+    try {
+      var i, k, f;
+      // ---- 1) working copies (cam.faces / cam.uploads / app.cube untouched) --
+      var work = {};
+      var rawEntries = {};
+      var fromPending = {};
+      var missing = [];
+      var pendingByFace = {};
+      var pendingConflict = [];
+      var pendingList = (cam.uploads || []).slice();
+      for (i = 0; i < pendingList.length; i++) {
+        var pit = pendingList[i];
+        if (!pit || !pit.face || !pit.result || pit.faceMismatch) continue;
+        if (pendingByFace[pit.face]) { pendingConflict.push(pit.face); continue; }
+        pendingByFace[pit.face] = pit;
       }
-      orientationInfo = ori ? {
-        status: ori.status,
-        complete: !!ori.complete,
-        distinctStates: ori.distinctStates || 0,
-        legalCount: ori.legalCount || 0,
-        totalCombos: ori.totalCombos || 0,
-        searchedCombos: ori.searchedCombos || 0,
-        nodes: ori.nodes || 0,
-        turns: ori.selected ? ori.selected.turns : null,
-        rotatedFaces: ori.selected ? ori.selected.rotatedFaces.slice() : [],
-        autoRotated: !!(ori.selected && ori.selected.autoRotated),
-        autoApplied: false
-      } : { status: 'unavailable', autoApplied: false };
-      if (ori && ori.status === 'unique' && ori.selected) {
-        for (var rf = 0; rf < CAMERA_FACES.length; rf++) {
-          var rface = CAMERA_FACES[rf];
-          var rturns = ori.selected.turns[rface] || 0;
-          if (!rturns) continue;
-          this.cameraApplyFaceRotation(rface, rturns, rturns * 90, {
-            modelGrid: ori.selected.faces[rface],
-            warning: '已自动推断 ' + rface + ' 面面内方向（顺时针旋转 ' + (rturns * 90) + '°），六面合法性校验通过'
-          });
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        var e = cam.faces[f];
+        var srcEntry = null;
+        var eFlat = e ? this.cameraFlatGrid(e.colors) : null;
+        if (e && eFlat) {
+          srcEntry = e;
+        } else if (pendingByFace[f]) {
+          var pr = pendingByFace[f].result;
+          var pFlat = pr ? this.cameraFlatGrid(pr.colors) : null;
+          if (pFlat) {
+            srcEntry = {
+              colors: pFlat,
+              photoColors: pr.photoColors,
+              confidences: pr.confidences,
+              uncertain: pr.uncertain,
+              ok: !!pr.ok,
+              status: pr.status || (pr.ok ? 'ok' : 'review'),
+              needsConfirm: !!pr.needsConfirm,
+              lowConfidence: pr.lowConfidence || [],
+              centerOk: pr.centerOk !== false,
+              blurred: !!pr.blurred,
+              source: 'upload',
+              userEdited: false
+            };
+            fromPending[f] = true;
+          }
         }
-        out = {
-          ok: true,
-          errors: [],
-          warnings: [],
-          faces: ori.selected.faces,
-          faceletString: ori.selected.faceletString,
-          state: ori.selected.state,
-          model: ori.selected.model
+        if (!srcEntry) { missing.push(f); continue; }
+        rawEntries[f] = srcEntry;
+        work[f] = {
+          colors: this.cameraFlatGrid(srcEntry.colors).slice(),
+          photoColors: this.cameraFlatGrid(srcEntry.photoColors),
+          confidences: this.cameraFlatGrid(srcEntry.confidences),
+          uncertain: this.cameraFlatGrid(srcEntry.uncertain),
+          ok: !!srcEntry.ok,
+          status: srcEntry.status || (srcEntry.ok ? 'ok' : 'fail'),
+          needsConfirm: !!srcEntry.needsConfirm,
+          lowConfidence: (srcEntry.lowConfidence || []).slice(),
+          centerOk: srcEntry.centerOk,
+          blurred: !!srcEntry.blurred,
+          source: srcEntry.source || null,
+          userEdited: !!srcEntry.userEdited
         };
-        orientationInfo.autoApplied = true;
-      } else {
-        this.lastOrientation = orientationInfo;
-        if (ori && ori.status === 'ambiguous') {
-          var candText = (ori.legal || []).map(function (l) {
-            var parts = [];
-            for (var ci3 = 0; ci3 < CAMERA_FACES.length; ci3++) {
-              var cf3 = CAMERA_FACES[ci3];
-              if (l.turns[cf3]) parts.push(cf3 + ' ' + l.degrees[cf3] + '°');
-            }
-            return parts.length ? parts.join(' / ') : '全部 0°';
-          }).join('；');
-          cam.errors = ['方向自动推断存在歧义：联合搜索得到 ' + ori.distinctStates +
-            ' 个不同的合法魔方状态（' + candText + '），无法唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
-            '系统不会任选其一：请手动旋转/核对对应面，或逐格确认后再试。'];
-          this.cameraSetStatus('方向自动推断未执行：存在 ' + ori.distinctStates +
-            ' 个合法方向组合，请手动确认方向（系统不会自动选择）。');
-        } else if (ori && ori.status === 'incomplete') {
-          cam.errors = (ori.errors && ori.errors.length) ? ori.errors.slice()
-            : ['方向自动推断未完成（达到搜索上限），已拒绝载入。'];
-          this.cameraSetStatus('方向自动推断未完成（达到资源上限），无法证明唯一解，已拒绝载入（fail closed）。');
-        } else {
-          // 'none': keep the concrete legality errors so the user sees which
-          // stickers / pieces are invalid (colour errors are not an
-          // orientation problem).
-          cam.errors = out.errors.slice();
-          if (ori && ori.errors && ori.errors.length) cam.errors.push(ori.errors[0]);
-          this.cameraSetStatus('识别结果未通过合法性校验：0°/90°/180°/270° 面内方向联合推断也没有合法解；请根据下方错误提示点击对应面手动修正贴纸，或重拍该面。');
-        }
+      }
+      if (pendingConflict.length) {
+        var uniqConf = [];
+        for (i = 0; i < pendingConflict.length; i++) if (uniqConf.indexOf(pendingConflict[i]) < 0) uniqConf.push(pendingConflict[i]);
+        cam.errors = ['待采用照片中有多张指向同一面（' + uniqConf.join('、') + '）：请先逐张核对/采用或丢弃重复照片再校验。'];
+        this.cameraSetStatus('待采用照片存在同面重复：请先处理重复照片，再点击「校验并载入 3D」。');
         this.renderCameraUI();
         return false;
       }
-    } else {
-      orientationInfo = { status: 'as-is', complete: true, distinctStates: 1, legalCount: 1, autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false };
-    }
-    this.lastOrientation = orientationInfo;
-    // Adopt the reconstructed state as the current cube.  The solver starts
-    // from this state; no scramble sequence is stored or inverted.
-    this.stopAuto();
-    this.animation = null;
-    this.queue = [];
-    this.cube = CM.fromState(out.state);
-    this.undoStack = [];
-    this.redoStack = [];
-    this.moveLog = [];
-    this.solveMoveCount = 0;
-    this.scrambleSeq = [];
-    this.scrambleWCA = false;
-    this.timer.running = false;
-    this.timer.elapsed = 0;
-    this.lastSolve = null;
-    this.lesson = null;
-    this._lessonSig = '';
-    this._lessonSeq = (this._lessonSeq || 0) + 1;
-    this.mode = this.cube.isSolved() ? 'solved' : 'manual';
-    if (this.mode !== 'solved') this.startTimer();
-    cam.errors = [];
-    cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
-    cam.uploads = [];
-    this.closeCamera();
-    var toastMsg = this.mode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」';
-    if (orientationInfo && orientationInfo.autoApplied && orientationInfo.rotatedFaces && orientationInfo.rotatedFaces.length) {
-      var rotText = [];
-      for (var rti = 0; rti < orientationInfo.rotatedFaces.length; rti++) {
-        var rtf = orientationInfo.rotatedFaces[rti];
-        rotText.push(rtf + ' ' + (orientationInfo.turns[rtf] * 90) + '°');
+      if (missing.length) {
+        cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
+        this.renderCameraUI();
+        return false;
       }
-      toastMsg = '识别成功：已自动推断 ' + rotText.join(' / ') + ' 面内方向并载入 3D 魔方' +
-        (this.mode === 'solved' ? '（魔方已是复原状态）' : '，可点击「自动复原」');
+      // ---- 2) whole-cube colour candidate resolution (pure: on copies) -----
+      var resolvedFaces = null;
+      try {
+        var srcCand = this.cameraUploadCandidateSources ? this.cameraUploadCandidateSources() : null;
+        if (srcCand && CAMERA.resolveCubeCandidates) {
+          var rr = CAMERA.resolveCubeCandidates(srcCand.faces);
+          if (rr && rr.ok && rr.faces) resolvedFaces = rr.faces;
+        }
+      } catch (eRes) { resolvedFaces = null; }
+      if (resolvedFaces) {
+        for (i = 0; i < CAMERA_FACES.length; i++) {
+          f = CAMERA_FACES[i];
+          var rf = resolvedFaces[f];
+          if (!rf || !rf.colors || rf.colors.length !== 9) continue;
+          work[f].colors = rf.colors.slice();
+          work[f].photoColors = (rf.photoColors || []).slice();
+          work[f].confidences = (rf.confidences || []).slice();
+          work[f].uncertain = (rf.uncertain || []).slice();
+          work[f].lowConfidence = (rf.lowConfidence || []).slice();
+          work[f].centerOk = rf.centerOk !== false;
+          work[f].status = rf.status || (rf.ok ? 'ok' : 'review');
+          work[f].ok = !!rf.ok;
+          work[f].needsConfirm = !!rf.needsConfirm;
+        }
+      }
+      // ---- 3) centre mapping (Issue #5 scheme) -----------------------------
+      var centerBad = [];
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        if (work[f].colors[4] !== f) {
+          centerBad.push(f + ' 面中心格为 ' + (work[f].colors[4] || '空') + '，与配色方案中的面身份 ' + f + ' 不一致');
+        }
+      }
+      if (centerBad.length) {
+        cam.errors = ['中心格与配色方案不一致：' + centerBad.join('；') + '。请更改 Front/Up 配色方案或重拍/修正对应面。'];
+        this.cameraSetStatus('六面中心格与配色方案不一致：请检查配色方案或重拍对应面。');
+        this.renderCameraUI();
+        return false;
+      }
+      // ---- 4) unusable faces block; review faces are marked, not blocking --
+      var blocked = [];
+      var reviewFaces = [];
+      var lowCells = [];
+      var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        var w = work[f];
+        var allCol = true;
+        for (k = 0; k < 9; k++) if (!w.colors[k]) allCol = false;
+        if (w.blurred) { blocked.push(f + ' 面画面模糊，请重拍'); continue; }
+        if (w.centerOk === false) { blocked.push(f + ' 面中心块与面不符，请检查展示的面或改色'); continue; }
+        if (!allCol) { blocked.push(f + ' 面有未识别的格子，请改色或重拍'); continue; }
+        if (!w.ok) {
+          reviewFaces.push(f);
+          var cells = [];
+          for (k = 0; k < 9; k++) {
+            var cf = (w.confidences && w.confidences[k]);
+            if ((w.uncertain && w.uncertain[k]) || cf == null || cf < CONF ||
+                (w.lowConfidence && w.lowConfidence.indexOf(k) >= 0)) cells.push(k);
+          }
+          for (k = 0; k < cells.length; k++) lowCells.push({ face: f, cell: cells[k] });
+        }
+      }
+      if (blocked.length) {
+        cam.errors = ['以下面无法用于重建，请先修正：' + blocked.join('；') + '。'];
+        cam.lastAssembly = { ok: false, reason: 'blocked', orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+        this.cameraSetStatus('有面无法用于重建（模糊 / 未识别 / 中心不符）：请重拍或改色后再点击「校验并载入 3D」。');
+        this.renderCameraUI();
+        return false;
+      }
+      // ---- 5) whole-cube legality + orientation inference (pure plan) ------
+      var modelFaces = {};
+      for (i = 0; i < CAMERA_FACES.length; i++) modelFaces[CAMERA_FACES[i]] = work[CAMERA_FACES[i]].colors.slice();
+      var out;
+      try {
+        out = CAMERA.assembleCube(modelFaces);
+      } catch (err0) {
+        cam.errors = ['校验过程出现内部错误：' + ((err0 && err0.message) || err0)];
+        cam.lastAssembly = { ok: false, reason: 'exception', error: String((err0 && err0.message) || err0), orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+        this.cameraSetStatus('校验过程出现内部错误，已保持输入数据与当前魔方不变。');
+        this.renderCameraUI();
+        return false;
+      }
+      var orientationInfo = null;
+      var plannedEntries = {};
+      if (!out.ok) {
+        // Issue #4 P0/P1: in-plane orientation inference is a black-box step
+        // of the rebuild entry.  The scanned faces are not legal as-is -> run
+        // the joint six-face orientation search (all six faces unknown,
+        // 0/90/180/270 each, topology-pruned, max 4^6 combos) and adopt ONLY a
+        // unique legal state.  Zero / multiple distinct legal states or an
+        // unfinished search fail closed.  Orientation search cannot repair a
+        // misclassified sticker colour.
+        var ori = null;
+        try {
+          if (CAMERA.resolveCubeOrientation) ori = CAMERA.resolveCubeOrientation(modelFaces);
+        } catch (err2) {
+          cam.errors = ['方向自动推断出现内部错误：' + ((err2 && err2.message) || err2)];
+          cam.lastAssembly = { ok: false, reason: 'exception', error: String((err2 && err2.message) || err2), orientation: null, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+          this.cameraSetStatus('方向自动推断出现内部错误，已保持输入数据与当前魔方不变。');
+          this.renderCameraUI();
+          return false;
+        }
+        orientationInfo = ori ? {
+          status: ori.status,
+          complete: !!ori.complete,
+          distinctStates: ori.distinctStates || 0,
+          legalCount: ori.legalCount || 0,
+          totalCombos: ori.totalCombos || 0,
+          searchedCombos: ori.searchedCombos || 0,
+          nodes: ori.nodes || 0,
+          turns: ori.selected ? ori.selected.turns : null,
+          rotatedFaces: ori.selected ? ori.selected.rotatedFaces.slice() : [],
+          autoRotated: !!(ori.selected && ori.selected.autoRotated),
+          autoApplied: false
+        } : { status: 'unavailable', autoApplied: false };
+        if (ori && ori.status === 'unique' && ori.selected) {
+          for (i = 0; i < CAMERA_FACES.length; i++) {
+            f = CAMERA_FACES[i];
+            var rturns = ori.selected.turns[f] || 0;
+            if (!rturns) continue;
+            var planned = this.cameraBuildRotatedFaceEntry(f, rawEntries[f], rturns, rturns * 90, {
+              modelGrid: ori.selected.faces[f],
+              warning: '已自动推断 ' + f + ' 面面内方向（顺时针旋转 ' + (rturns * 90) + '°），六面合法性校验通过'
+            });
+            if (!planned) {
+              cam.errors = ['方向自动推断写回 ' + f + ' 面失败：已保持输入数据与当前魔方不变。'];
+              cam.lastAssembly = { ok: false, reason: 'exception', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+              this.renderCameraUI();
+              return false;
+            }
+            plannedEntries[f] = planned;
+          }
+          out = {
+            ok: true,
+            errors: [],
+            warnings: [],
+            faces: ori.selected.faces,
+            faceletString: ori.selected.faceletString,
+            state: ori.selected.state,
+            model: ori.selected.model
+          };
+          orientationInfo.autoApplied = true;
+        } else {
+          this.lastOrientation = orientationInfo;
+          if (ori && ori.status === 'ambiguous') {
+            var candText = (ori.legal || []).map(function (l) {
+              var parts = [];
+              for (var ci3 = 0; ci3 < CAMERA_FACES.length; ci3++) {
+                var cf3 = CAMERA_FACES[ci3];
+                if (l.turns[cf3]) parts.push(cf3 + ' ' + l.degrees[cf3] + '°');
+              }
+              return parts.length ? parts.join(' / ') : '全部 0°';
+            }).join('；');
+            cam.errors = ['方向自动推断存在歧义：联合搜索得到 ' + ori.distinctStates +
+              ' 个不同的合法魔方状态（' + candText + '），无法唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
+              '系统不会任选其一：请手动旋转/核对对应面，或逐格确认后再试。'];
+            cam.lastAssembly = { ok: false, reason: 'ambiguous', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+            this.cameraSetStatus('方向自动推断未执行：存在 ' + ori.distinctStates +
+              ' 个合法方向组合，请手动确认方向（系统不会自动选择）。');
+          } else if (ori && ori.status === 'incomplete') {
+            cam.errors = (ori.errors && ori.errors.length) ? ori.errors.slice()
+              : ['方向自动推断未完成（达到搜索上限），已拒绝载入。'];
+            cam.lastAssembly = { ok: false, reason: 'incomplete', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+            this.cameraSetStatus('方向自动推断未完成（达到资源上限），无法证明唯一解，已拒绝载入（fail closed）。');
+          } else {
+            cam.errors = out.errors.slice();
+            if (ori && ori.errors && ori.errors.length) cam.errors.push(ori.errors[0]);
+            if (reviewFaces.length) {
+              cam.errors.push('低置信度面：' + reviewFaces.join('、') + '（整魔方合法性校验未通过，不能仅凭低置信度通过）');
+            }
+            cam.lastAssembly = { ok: false, reason: 'none', orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
+            this.cameraSetStatus('识别结果未通过合法性校验：0°/90°/180°/270° 面内方向联合推断也没有合法解；请根据下方错误提示点击对应面手动修正贴纸，或重拍该面。');
+          }
+          this.renderCameraUI();
+          return false;
+        }
+      } else {
+        orientationInfo = { status: 'as-is', complete: true, distinctStates: 1, legalCount: 1, autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false };
+      }
+      // ---- 6) build the new model BEFORE committing anything ---------------
+      var newCube = CM.fromState(out.state);
+      var newMode = newCube.isSolved() ? 'solved' : 'manual';
+      var toastMsg = newMode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」';
+      if (orientationInfo && orientationInfo.autoApplied && orientationInfo.rotatedFaces && orientationInfo.rotatedFaces.length) {
+        var rotText = [];
+        for (var rti = 0; rti < orientationInfo.rotatedFaces.length; rti++) {
+          var rtf = orientationInfo.rotatedFaces[rti];
+          rotText.push(rtf + ' ' + (orientationInfo.turns[rtf] * 90) + '°');
+        }
+        toastMsg = '识别成功：已自动推断 ' + rotText.join(' / ') + ' 面内方向并载入 3D 魔方' +
+          (newMode === 'solved' ? '（魔方已是复原状态）' : '，可点击「自动复原」');
+      }
+      if (reviewFaces.length) {
+        toastMsg += '（注意：' + reviewFaces.join('、') + ' 面含低置信度色块，已按整魔方合法性校验载入；如与实物不符请重新采集或改色）';
+      }
+      // ---- 7) commit phase: plain assignments, no fallible work between ----
+      this.lastOrientation = orientationInfo;
+      for (i = 0; i < CAMERA_FACES.length; i++) {
+        f = CAMERA_FACES[i];
+        if (plannedEntries[f]) cam.faces[f] = plannedEntries[f];
+      }
+      this.cube = newCube;
+      this.animation = null;
+      this.queue = [];
+      this.undoStack = [];
+      this.redoStack = [];
+      this.moveLog = [];
+      this.solveMoveCount = 0;
+      this.scrambleSeq = [];
+      this.scrambleWCA = false;
+      this.timer.running = false;
+      this.timer.elapsed = 0;
+      this.lastSolve = null;
+      this.lesson = null;
+      this._lessonSig = '';
+      this._lessonSeq = (this._lessonSeq || 0) + 1;
+      this.mode = newMode;
+      cam.errors = [];
+      cam.lastAssembly = {
+        ok: true,
+        orientation: orientationInfo,
+        reviewFaces: reviewFaces.slice(),
+        lowConfidenceCells: lowCells.slice(),
+        faceletString: out.faceletString,
+        mode: newMode,
+        fromPendingFaces: Object.keys(fromPending)
+      };
+      cam.justAssembled = true;
+      cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
+      cam.uploads = [];
+      // UI side effects after the state is committed; never rolled back.
+      try { this.stopAuto(); } catch (eU0) {}
+      try { if (this.mode !== 'solved') this.startTimer(); } catch (eU1) {}
+      try { this.closeCamera(); } catch (eU2) {}
+      try { this.toast(toastMsg); } catch (eU3) {}
+      try { this.updateHUD(); } catch (eU4) {}
+      return true;
+    } catch (errAll) {
+      // Atomic: the commit phase is plain assignments, so an exception here
+      // can only come from the planning phase (nothing was modified yet).
+      cam.errors = ['校验过程出现内部错误：' + ((errAll && errAll.message) || errAll)];
+      cam.lastAssembly = { ok: false, reason: 'exception', error: String((errAll && errAll.message) || errAll), orientation: null };
+      this.cameraSetStatus('校验过程出现内部错误，已保持输入数据与当前魔方不变。');
+      try { this.renderCameraUI(); } catch (eR) {}
+      return false;
+    } finally {
+      cam.assembling = false;
+      if (this.el && this.el.btnCameraAssemble) this.el.btnCameraAssemble.disabled = !!cam.justAssembled;
     }
-    this.toast(toastMsg);
-    this.updateHUD();
-    return true;
   };
 
   CubeApp.prototype.renderCameraUI = function () {
@@ -2700,6 +2878,7 @@
       el.cameraGuide.textContent = '当前采集：' + (CAMERA_SLOT_ZH[slotOf] || slotOf) + ' 位 · ' + f + ' 面（' + (zh[f] || '') + '）· ' + this.cameraGuideText(f);
     }
     if (el.btnCameraShot) el.btnCameraShot.disabled = !cam.stream;
+    if (el.btnCameraAssemble) el.btnCameraAssemble.disabled = !!(cam.assembling || cam.justAssembled);
     if (el.btnCameraSound) el.btnCameraSound.textContent = (cam.sound === false) ? '拍摄音：关' : '拍摄音：开';
     var self = this;
     if (el.cameraFaces) {

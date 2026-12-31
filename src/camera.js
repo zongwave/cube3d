@@ -1142,6 +1142,157 @@
   }
 
   // ---------------------------------------------------------------------
+  // Golden Reference: centre-anchored colour profiles (Issue #4 06:08Z)
+  // ---------------------------------------------------------------------
+  // P0/P1 (SHADOW MODE): the six centre stickers are known-label samples
+  // (one per colour, identified by the face identity / centre detection).
+  // From their CALIBRATED samples (after the existing white balance / gain
+  // calibration; raw samples are kept for diagnostics) we build a labelled
+  // prototype per colour - CIELAB, HSV, RGB, sample count, cell spread and a
+  // 0..1 quality weight - and score every non-centre sticker against those
+  // six prototypes.  This is an extra evidence channel recorded in parallel
+  // with the existing HSV/Lab classifier: it does NOT alter white balance,
+  // the classifier, the three-state gate or candidate resolution until a
+  // real-photo holdout shows a gain without raising wrong auto-accepts.
+  //
+  // Regularisation: a single centre patch cannot give a reliable covariance,
+  // so the distance uses diagonal floors (GOLDEN_LAB_SIGMA / HUE / SAT) that
+  // widen when the centre sample quality is low (noisy / occluded / tiny).
+  var GOLDEN_LAB_SIGMA = 9;
+  var GOLDEN_HUE_SIGMA = 14;
+  var GOLDEN_SAT_SIGMA = 0.20;
+  var GOLDEN_TEMP = 1.0;
+  var GOLDEN_SAMPLE_PIXELS = 40; // ~7x7 inner patch samples
+
+  function goldenCentreSample(sample, gain) {
+    if (!sample || !sample.n) return null;
+    var adj = applyGain(sample, gain || [1, 1, 1]);
+    var hsv = rgbToHsv(adj.r, adj.g, adj.b);
+    var lab = rgbToLab(adj.r, adj.g, adj.b);
+    var n = sample.n || 0;
+    var spread = sample.spread || 0;
+    var q = 0.5 * clamp(n / GOLDEN_SAMPLE_PIXELS, 0, 1) + 0.5 * clamp(1 - spread / 40, 0, 1);
+    return {
+      rgb: [adj.r, adj.g, adj.b],
+      raw: [sample.r, sample.g, sample.b],
+      lab: [Math.round(lab[0] * 100) / 100, Math.round(lab[1] * 100) / 100, Math.round(lab[2] * 100) / 100],
+      hsv: [Math.round(hsv.h * 10) / 10, Math.round(hsv.s * 1000) / 1000, Math.round(hsv.v * 1000) / 1000],
+      n: n,
+      spread: spread,
+      quality: Math.round(clamp(0.15 + 0.85 * q, 0.05, 1) * 1000) / 1000
+    };
+  }
+
+  // centres: { U: { sample, gain }, ... } or [{ color, sample, gain }, ...]
+  function goldenBuildProfile(centres) {
+    var list = [];
+    var i;
+    if (centres && !Array.isArray(centres)) {
+      for (var k in centres) {
+        if (Object.prototype.hasOwnProperty.call(centres, k)) {
+          list.push({ color: k, sample: centres[k] && centres[k].sample, gain: centres[k] && centres[k].gain });
+        }
+      }
+    } else if (centres) {
+      list = centres.slice();
+    }
+    var colours = {};
+    var total = 0, weightSum = 0, minQ = 1;
+    for (i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (!c || COLORS.indexOf(c.color) < 0 || colours[c.color]) continue;
+      var cs = goldenCentreSample(c.sample, c.gain);
+      if (!cs) continue;
+      colours[c.color] = cs;
+      total++;
+      weightSum += cs.quality;
+      if (cs.quality < minQ) minQ = cs.quality;
+    }
+    if (total < 2) return null;
+    return {
+      colours: colours,
+      count: total,
+      quality: { mean: Math.round((weightSum / total) * 1000) / 1000, min: minQ },
+      sigma: { lab: GOLDEN_LAB_SIGMA, hue: GOLDEN_HUE_SIGMA, sat: GOLDEN_SAT_SIGMA }
+    };
+  }
+
+  // Score one calibrated sample against the golden prototypes.
+  // Returns { top, second, confidence, margin, scores, ranked } or null.
+  function goldenScoreSample(sample, gain, profile) {
+    if (!profile || !profile.colours || !sample || !sample.n) return null;
+    var cs = goldenCentreSample(sample, gain);
+    if (!cs) return null;
+    var names = [], ds = [];
+    for (var i = 0; i < COLORS.length; i++) {
+      var c = COLORS[i];
+      var proto = profile.colours[c];
+      if (!proto) continue;
+      var dLab = deltaE76(cs.lab, proto.lab);
+      var dHue = (cs.hsv[1] > 0.25 && proto.hsv[1] > 0.25) ? hueDistance(cs.hsv[0], proto.hsv[0]) : 0;
+      var dSat = Math.abs(cs.hsv[1] - proto.hsv[1]);
+      var dVal = Math.abs(cs.hsv[2] - proto.hsv[2]) * 0.5;
+      var labSig = profile.sigma.lab * (2 - proto.quality);
+      var d2 = Math.pow(dLab / labSig, 2) + Math.pow(dHue / profile.sigma.hue, 2) +
+        Math.pow(dSat / profile.sigma.sat, 2) + Math.pow(dVal / profile.sigma.sat, 2);
+      names.push(c); ds.push(d2);
+    }
+    if (ds.length < 2) return null;
+    var best = Infinity;
+    for (i = 0; i < ds.length; i++) if (ds[i] < best) best = ds[i];
+    var ws = [], sum = 0;
+    for (i = 0; i < ds.length; i++) {
+      var w = Math.exp(-(ds[i] - best) / (2 * GOLDEN_TEMP));
+      ws.push(w); sum += w;
+    }
+    var ranked = [];
+    for (i = 0; i < names.length; i++) {
+      ranked.push({ color: names[i], score: Math.round((ws[i] / sum) * 10000) / 10000, distance: Math.round(Math.sqrt(ds[i]) * 100) / 100 });
+    }
+    ranked.sort(function (a, b) { return b.score - a.score || a.color.localeCompare(b.color); });
+    var scores = {};
+    for (i = 0; i < ranked.length; i++) scores[ranked[i].color] = ranked[i].score;
+    return {
+      top: ranked[0].color,
+      second: ranked[1].color,
+      confidence: ranked[0].score,
+      margin: Math.round((ranked[0].score - ranked[1].score) * 10000) / 10000,
+      scores: scores,
+      ranked: ranked
+    };
+  }
+
+  // Shadow-mode helper over the six scanned faces: build the golden profile
+  // from the six centres (labelled by the recognised / fixed centre colour)
+  // and score every non-centre cell.  Pure diagnostics; nothing is modified.
+  function goldenShadowScores(faceResults) {
+    var centres = {};
+    var i, k, f, res;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      res = faceResults && faceResults[f];
+      if (!res || !res.samples || !res.gain) continue;
+      var label = res.centerColor || (res.colors ? res.colors[4] : null);
+      if (!label || COLORS.indexOf(label) < 0 || centres[label]) continue;
+      centres[label] = { sample: res.samples[4], gain: res.gain };
+    }
+    var profile = goldenBuildProfile(centres);
+    if (!profile) return { profile: null, faces: null };
+    var faces = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      res = faceResults[f];
+      if (!res || !res.samples || !res.gain) { faces[f] = null; continue; }
+      var cells = new Array(9);
+      for (k = 0; k < 9; k++) {
+        cells[k] = (k === 4) ? null : goldenScoreSample(res.samples[k], res.gain, profile);
+      }
+      faces[f] = cells;
+    }
+    return { profile: profile, faces: faces };
+  }
+
+  // ---------------------------------------------------------------------
   // Single-face orientation inference (Issue #4 follow-up B)
   // ---------------------------------------------------------------------
   // Five faces are fixed and one face is tried in all four in-plane
@@ -2656,6 +2807,9 @@
     classifyFaceBest: classifyFaceBest,
     detectFaceBest: detectFaceBest,
     resolveCubeCandidates: resolveCubeCandidates,
+    goldenBuildProfile: goldenBuildProfile,
+    goldenScoreSample: goldenScoreSample,
+    goldenShadowScores: goldenShadowScores,
     resolveFaceRotation: resolveFaceRotation,
     resolveCubeOrientation: resolveCubeOrientation,
     CUBE_RESOLVE_MARGIN: CUBE_RESOLVE_MARGIN,

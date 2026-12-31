@@ -65,6 +65,12 @@ function resizedFrames(maxSide) {
   return out;
 }
 
+let cached360 = null;
+function base360Frames() {
+  if (!cached360) cached360 = resizedFrames(360);
+  return cached360;
+}
+
 function mockEl() {
   const set = new Set();
   return {
@@ -89,7 +95,7 @@ function makeApp() {
   app.el = {};
   for (const id of ['cameraModal', 'cameraStatus', 'cameraGuide', 'cameraFaces', 'cameraGrid',
     'cameraWarnings', 'cameraErrors', 'btnCameraShot', 'cameraVideo', 'cameraGuideBox', 'toast',
-    'cameraUploads', 'cameraUploadList', 'btnCameraAcceptAll']) {
+    'cameraUploads', 'cameraUploadList', 'btnCameraAcceptAll', 'btnCameraAssemble']) {
     app.el[id] = mockEl();
   }
   app.el.cameraModal.classList.add('hidden');
@@ -240,7 +246,7 @@ test('real photo offline harness: browser upload scale (360) and full resolution
   assert.equal(rFull.statusCounts.fail, 0);
 });
 
-test('real photo upload UI flow: shuffled import, review faces need confirmation, then legal 3D + 1-look solve', () => {
+test('real photo upload UI flow: shuffled import, review faces are marked but do not block, then legal 3D + 1-look solve', () => {
   const fr = resizedFrames(360);
   const truthModel = CubeCamera.assembleCube(truthFaces()).model;
   const truthFacelets = truthModel.getFacelets();
@@ -273,19 +279,16 @@ test('real photo upload UI flow: shuffled import, review faces need confirmation
         assert.ok(e.lowConfidence.length > 0);
       }
     }
-    assert.ok(reviewFaces >= 2, 'some faces require explicit confirmation (no silent auto-accept)');
-    // Unconfirmed review faces block loading into the 3D cube.
-    assert.equal(app.assembleCameraCube(), false, 'review faces must be confirmed first');
-    assert.ok(app.camera.errors.length > 0);
-    for (const f of CubeCamera.FACE_ORDER) {
-      const e = app.camera.faces[f];
-      if (e.status !== 'ok') {
-        app.camera.activeFace = f;
-        assert.equal(app.confirmCameraFace(), true, f + ': review face confirmed');
-        assert.equal(app.camera.faces[f].status, 'ok');
-      }
-    }
+    assert.ok(reviewFaces >= 2, 'low-confidence faces are marked as review (three-state contract intact)');
+    // Issue #4 (2026-12-31 05:58Z): low-confidence cells are marked but do NOT
+    // block - one click on the rebuild entry, no per-face confirmation click.
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.camera.lastAssembly.ok, true);
+    assert.equal(app.camera.lastAssembly.reviewFaces.length, reviewFaces, 'review faces recorded');
+    for (const f of app.camera.lastAssembly.reviewFaces) {
+      assert.ok(app.camera.lastAssembly.lowConfidenceCells.some((c) => c.face === f), f + ': low-confidence cells recorded');
+    }
+    assert.ok(/低置信度/.test(app.lastToast || ''), 'toast surfaces review faces: ' + app.lastToast);
     assert.equal(app.lastOrientation.status, 'as-is', 'real photos are 0 deg: orientation inference keeps them unchanged');
     assert.equal(app.lastOrientation.autoApplied, false);
     assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), TRUTH_STRING, 'reconstructed 3D cube equals truth');
@@ -317,4 +320,152 @@ test('real photo scanned grid: single-face rotation inference restores a rotated
   // Sanity: decoding full resolution stays 1536x864 regardless of the fixture
   // being re-encoded at another size in the future.
   assert.ok(full.U.width > 0 && full.U.height > 0);
+});
+
+
+function pixelRotatedFrames(face, turns) {
+  const base = base360Frames();
+  const out = {};
+  for (const f of CubeCamera.FACE_ORDER) {
+    const fr = base[f];
+    out[f] = f === face ? CubeCamera.rotateRgba(fr.rgba, fr.width, fr.height, turns) : fr;
+  }
+  return out;
+}
+
+test('real photo JPEG pixels rotated 180/90/270 on every face: FIRST click loads the exact truth via auto orientation inference (no auto-rotate button)', () => {
+  const truthModel = CubeCamera.assembleCube(truthFaces()).model;
+  const truthFacelets = truthModel.getFacelets();
+  const uploadOrder = ['B', 'U', 'R', 'D', 'L', 'F'];
+  const cases = [];
+  for (const face of CubeCamera.FACE_ORDER) cases.push({ face, turns: 2, deg: 180 });
+  for (const face of CubeCamera.FACE_ORDER) {
+    cases.push({ face, turns: 1, deg: 90 });
+    cases.push({ face, turns: 3, deg: 270 });
+  }
+  const base = base360Frames();
+  let passed = 0;
+  for (const c of cases) {
+    const frames = pixelRotatedFrames(c.face, c.turns);
+    // The pixels really changed: this is an image rotation, not a 9-cell
+    // array rotation applied after recognition.
+    const a = frames[c.face].rgba, b = base[c.face].rgba;
+    let diff = 0;
+    for (let i = 0; i < a.length; i += 4 * 97) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) diff++;
+    assert.ok(diff > 20, c.face + ' x' + c.deg + ': rotated JPEG pixels differ from the baseline');
+
+    const app = makeApp();
+    for (const f of uploadOrder) {
+      const x = frames[f];
+      const item = app.addUploadItem(PHOTO_FILES[f], null, x.rgba, x.width, x.height);
+      assert.equal(item.detectedFace, f, c.face + ' x' + c.deg + ' ' + f + ': face auto-detected');
+    }
+    assert.equal(app.acceptAllUploads(), 6, c.face + ' x' + c.deg + ': six photos adopted');
+    // ONE click on the rebuild entry - no 「本面无误」, no 「自动校正方向」.
+    const beforeHash = CubeCamera.faceletString(app.cube.getFacelets());
+    const ok = app.assembleCameraCube();
+    assert.equal(ok, true, c.face + ' x' + c.deg + ': ' + app.camera.errors.join('|'));
+    passed++;
+    assert.equal(app.camera.lastAssembly.ok, true);
+    assert.equal(app.lastOrientation.status, 'unique', c.face + ' x' + c.deg + ': unique orientation');
+    assert.equal(app.lastOrientation.autoApplied, true, c.face + ' x' + c.deg + ': auto-applied');
+    assert.deepEqual(app.lastOrientation.rotatedFaces, [c.face]);
+    assert.ok(app.lastOrientation.turns[c.face] !== 0, c.face + ' x' + c.deg + ': non-zero correction');
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), TRUTH_STRING, c.face + ' x' + c.deg + ': 54 facelets equal truth');
+    assert.deepEqual(app.cube.getFacelets(), truthFacelets, c.face + ' x' + c.deg + ': CubeModel equals truth');
+    // Repeat click after success: blocked silently, no re-rotation / reload / errors.
+    assert.equal(app.el.btnCameraAssemble.disabled, true, c.face + ' x' + c.deg + ': assemble button disabled after success');
+    const afterHash = CubeCamera.faceletString(app.cube.getFacelets());
+    assert.equal(app.assembleCameraCube(), false, 'repeat click blocked');
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), afterHash, 'cube unchanged by repeat click');
+    assert.deepEqual(app.camera.errors, [], 'repeat click adds no errors');
+    assert.notEqual(beforeHash, afterHash);
+    // CFOP solves the reconstructed state with the 1-look contract.
+    const solve = CubeSolverCFOP.solve(app.cube);
+    assert.equal(solve.ok, true, c.face + ' x' + c.deg + ': CFOP solves');
+    assert.equal(solve.llPath, '1look');
+    const check = app.cube.clone();
+    check.applySequence(solve.moves);
+    assert.equal(check.isSolved(), true, c.face + ' x' + c.deg + ': solution verifies');
+  }
+  assert.equal(passed, cases.length, 'all 18 pixel-rotation cases passed on the first click');
+});
+
+test('real photo rebuild is atomic: illegal data leaves scanned faces + cube untouched, fix + retry succeeds, pending photos assemble in one click', () => {
+  const truthModel = CubeCamera.assembleCube(truthFaces()).model;
+  const truthFacelets = truthModel.getFacelets();
+
+  // 1) Orange (L) photo pixels rotated 180 deg, then one recognised sticker
+  //    corrupted -> first click fails atomically; fixing it and clicking again
+  //    succeeds on that click.
+  {
+    const frames = pixelRotatedFrames('L', 2);
+    const app = makeApp();
+    for (const f of ['B', 'U', 'R', 'D', 'L', 'F']) {
+      const x = frames[f];
+      app.addUploadItem(PHOTO_FILES[f], null, x.rgba, x.width, x.height);
+    }
+    assert.equal(app.acceptAllUploads(), 6);
+    const snapshot = () => JSON.stringify({
+      cube: app.cube.getFacelets(),
+      faces: CubeCamera.FACE_ORDER.map((f) => {
+        const e = app.camera.faces[f];
+        return { c: e.colors, p: e.photoColors, cf: e.confidences, u: e.uncertain, ok: e.ok, st: e.status, lc: e.lowConfidence };
+      })
+    });
+    const lEntry = app.camera.faces.L;
+    const orig = lEntry.colors[0];
+    lEntry.colors[0] = orig === 'U' ? 'D' : 'U'; // breaks the colour histogram
+    const badSnap = snapshot();
+    assert.equal(app.assembleCameraCube(), false, 'illegal (corrupted) rebuild fails');
+    assert.equal(app.camera.lastAssembly.ok, false);
+    assert.ok(app.camera.errors.length > 0);
+    assert.equal(snapshot(), badSnap, 'failed rebuild leaves faces (colors/photoColors/confidences/uncertain) and cube untouched');
+    assert.ok(!app.camera.justAssembled, 'no success flag after failure');
+    // Fix the sticker: the very next click succeeds (auto orientation too).
+    app.camera.faces.L.colors[0] = orig;
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'unique');
+    assert.equal(app.lastOrientation.autoApplied, true);
+    assert.deepEqual(app.lastOrientation.rotatedFaces, ['L']);
+    assert.deepEqual(app.cube.getFacelets(), truthFacelets);
+    assert.equal(app.camera.lastAssembly.reviewFaces.length, 3, 'review faces (D,F,R) recorded, not blocking');
+  }
+
+  // 2) Six pending upload photos (no per-face 「采用」 / 「本面无误」) assemble
+  //    directly on one click.
+  {
+    const base = base360Frames();
+    const app = makeApp();
+    for (const f of ['B', 'U', 'R', 'D', 'L', 'F']) {
+      const x = base[f];
+      const item = app.addUploadItem(PHOTO_FILES[f], null, x.rgba, x.width, x.height);
+      assert.equal(item.detectedFace, f);
+    }
+    for (const f of CubeCamera.FACE_ORDER) assert.equal(app.camera.faces[f], null, f + ': not adopted yet');
+    assert.equal(app.camera.uploads.length, 6);
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.camera.lastAssembly.ok, true);
+    assert.deepEqual(app.camera.lastAssembly.fromPendingFaces.slice().sort(), CubeCamera.FACE_ORDER.slice().sort(),
+      'all six faces sourced from the pending photos');
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), TRUTH_STRING);
+    assert.equal(app.camera.uploads.length, 0, 'pending list cleared after load');
+    assert.equal(app.camera.open, false);
+  }
+
+  // 3) Pending photos with two photos pointing at the same face refuse to
+  //    auto-assemble (no silent guessing of which one to use).
+  {
+    const base = base360Frames();
+    const app = makeApp();
+    for (const f of ['U', 'D', 'F', 'B', 'L', 'R', 'R']) {
+      const x = base[f];
+      app.addUploadItem(PHOTO_FILES[f], null, x.rgba, x.width, x.height);
+    }
+    assert.equal(app.camera.uploads.length, 7);
+    const before = JSON.stringify(app.cube.getFacelets());
+    assert.equal(app.assembleCameraCube(), false, 'duplicate pending face blocks direct assembly');
+    assert.ok(app.camera.errors.some((e) => /同面重复|同一面/.test(e)), app.camera.errors.join('|'));
+    assert.equal(JSON.stringify(app.cube.getFacelets()), before);
+  }
 });

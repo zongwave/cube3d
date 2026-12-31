@@ -74,7 +74,7 @@ function makeApp() {
   for (const id of ['cameraModal', 'cameraStatus', 'cameraGuide', 'cameraFaces', 'cameraGrid',
     'cameraWarnings', 'cameraErrors', 'btnCameraShot', 'cameraVideo', 'cameraGuideBox', 'toast',
     'cameraUploads', 'cameraUploadList', 'btnCameraAcceptAll', 'cameraFlash', 'btnCameraSound',
-    'btnCameraAutoRotate']) {
+    'btnCameraAutoRotate', 'btnCameraAssemble']) {
     app.el[id] = mockEl();
   }
   app.el.cameraModal.classList.add('hidden');
@@ -413,5 +413,107 @@ test('orientation app: as-is legal states load unchanged; ambiguous / colour err
     assert.equal(app.lastOrientation.status, 'none');
     assert.ok(app.camera.errors.some((e) => /颜色 .* 出现|未识别/.test(e)), app.camera.errors.join('|'));
     assert.equal(JSON.stringify(app.cube.getFacelets()), before);
+  }
+});
+
+
+test('assembly is atomic + idempotent: failure leaves faces/cube untouched, fix+retry works, duplicate/re-entrant clicks ignored, button disabled', () => {
+  // 1) failure (colour error) leaves every face array and the cube identical;
+  //    fixing the sticker makes the very next click succeed (with auto orientation).
+  {
+    const model = randomCubeModel(0x606001);
+    const app = makeApp();
+    fillFacesFromModel(app, model, { F: 1 });
+    const snap = () => JSON.stringify({
+      cube: app.cube.getFacelets(),
+      faces: FACE_ORDER.map((f) => {
+        const e = app.camera.faces[f];
+        return { c: e.colors, p: e.photoColors, cf: e.confidences, u: e.uncertain, ok: e.ok, st: e.status, lc: e.lowConfidence };
+      })
+    });
+    const orig = app.camera.faces.F.colors[0];
+    app.camera.faces.F.colors[0] = orig === 'U' ? 'D' : 'U';
+    const badSnap = snap();
+    assert.equal(app.assembleCameraCube(), false, 'illegal data fails');
+    assert.equal(app.camera.lastAssembly.ok, false);
+    assert.equal(snap(), badSnap, 'failure does not modify face data or the cube');
+    assert.equal(app.el.btnCameraAssemble.disabled, false, 'button re-enabled after failure');
+    app.camera.faces.F.colors[0] = orig;
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'unique');
+    assert.equal(app.lastOrientation.autoApplied, true);
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
+    // 2) after success: button disabled, duplicate click is a silent no-op.
+    assert.equal(app.el.btnCameraAssemble.disabled, true, 'assemble button disabled after success');
+    const hash = CubeCamera.faceletString(app.cube.getFacelets());
+    assert.equal(app.assembleCameraCube(), false, 'duplicate click blocked');
+    assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), hash, 'no second rotation / load');
+    assert.deepEqual(app.camera.errors, [], 'duplicate click emits no error');
+    // Reopening the scanner resets the guard and re-enables the button.
+    app.openCamera();
+    assert.equal(app.camera.justAssembled, false);
+    assert.equal(app.el.btnCameraAssemble.disabled, false);
+  }
+  // 3) re-entrancy: a call made while an assembly is running is ignored.
+  {
+    const model = randomCubeModel(0x606002);
+    const app = makeApp();
+    fillFacesFromModel(app, model, { U: 2 });
+    const origAssemble = CubeCamera.assembleCube;
+    let inner = null;
+    try {
+      CubeCamera.assembleCube = function (faces) {
+        inner = app.assembleCameraCube();
+        return origAssemble.call(CubeCamera, faces);
+      };
+      assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    } finally {
+      CubeCamera.assembleCube = origAssemble;
+    }
+    assert.equal(inner, false, 're-entrant call ignored');
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
+  }
+  // 4) an exception during the planning phase is caught, reported, leaves
+  //    state untouched, and a retry succeeds.
+  {
+    const model = randomCubeModel(0x606003);
+    const app = makeApp();
+    fillFacesFromModel(app, model, { R: 1 });
+    const before = JSON.stringify({ cube: app.cube.getFacelets(), faces: FACE_ORDER.map((f) => app.camera.faces[f].colors) });
+    const origOri = CubeCamera.resolveCubeOrientation;
+    try {
+      CubeCamera.resolveCubeOrientation = function () { throw new Error('boom-orientation'); };
+      assert.equal(app.assembleCameraCube(), false);
+    } finally {
+      CubeCamera.resolveCubeOrientation = origOri;
+    }
+    assert.ok(app.camera.errors.some((e) => /boom-orientation/.test(e)), app.camera.errors.join('|'));
+    assert.equal(app.camera.lastAssembly.ok, false);
+    assert.equal(app.camera.justAssembled, undefined);
+    assert.equal(JSON.stringify({ cube: app.cube.getFacelets(), faces: FACE_ORDER.map((f) => app.camera.faces[f].colors) }), before,
+      'state untouched after exception');
+    assert.equal(app.el.btnCameraAssemble.disabled, false);
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
+  }
+  // 5) a review (low-confidence) face does not block: recorded in
+  //    lastAssembly, toast mentions it, cube loads unchanged.
+  {
+    const model = randomCubeModel(0x606004);
+    const app = makeApp();
+    fillFacesFromModel(app, model, null);
+    const e = app.camera.faces.D;
+    e.confidences[1] = 0.3;
+    e.uncertain[1] = true;
+    e.lowConfidence = [1];
+    e.ok = false;
+    e.status = 'review';
+    e.needsConfirm = true;
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
+    assert.equal(app.lastOrientation.status, 'as-is');
+    assert.deepEqual(app.camera.lastAssembly.reviewFaces, ['D']);
+    assert.deepEqual(app.camera.lastAssembly.lowConfidenceCells, [{ face: 'D', cell: 1 }]);
+    assert.ok(/低置信度/.test(app.lastToast || ''), app.lastToast);
   }
 });
