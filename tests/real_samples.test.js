@@ -149,7 +149,8 @@ function makeApp() {
   app.el = {};
   for (const id of ['cameraModal', 'cameraStatus', 'cameraGuide', 'cameraFaces', 'cameraGrid',
     'cameraWarnings', 'cameraErrors', 'btnCameraShot', 'cameraVideo', 'cameraGuideBox', 'toast',
-    'cameraUploads', 'cameraUploadList', 'btnCameraAcceptAll', 'btnCameraAssemble']) {
+    'cameraUploads', 'cameraUploadList', 'btnCameraAcceptAll', 'btnCameraAssemble',
+    'cameraFlash', 'btnCameraSound', 'btnCameraConfirmAsIs']) {
     app.el[id] = mockEl();
   }
   app.el.cameraModal.classList.add('hidden');
@@ -181,6 +182,7 @@ function makeApp() {
   };
   app.toast = function (m) { app.lastToast = m; };
   app.updateHUD = function () {};
+  app.cameraCaptureFeedback = function () {};
   return app;
 }
 
@@ -523,6 +525,57 @@ for (const set of SETS) {
       assert.equal(app.assembleCameraCube(), false, 'duplicate pending face blocks direct assembly');
       assert.ok(app.camera.errors.some((e) => /同面重复|同一面/.test(e)), app.camera.errors.join('|'));
       assert.equal(JSON.stringify(app.cube.getFacelets()), before);
+    }
+  });
+
+  test(set.id + ': camera-source real pixels rotated 90/180/270 around the face normal stay orientation-untrusted and the rebuild entry auto-corrects them (Issue #4 P1-A)', () => {
+    // Issue #4 P1-A (2026-12-31 16:24Z review): the on-screen guide (square box
+    // + "colour up" text) is not an observable roll marker, so a live camera
+    // frame of a face rolled 90/180/270 deg still looks like a perfectly valid
+    // face.  Camera-sourced entries must therefore be orientation-untrusted
+    // and the rebuild entry must run the joint orientation search on the real
+    // JPEG pixels.
+    const base = guideFrames(set, 360);
+    const target = 'F'; // side face: model order == photo order, no mirroring
+    for (const turns of [1, 2, 3]) {
+      const app = makeApp();
+      for (const f of CubeCamera.FACE_ORDER) {
+        const fr = base[f];
+        const rotated = f === target ? CubeCamera.rotateRgba(fr.rgba, fr.width, fr.height, turns) : null;
+        const rgba = rotated ? rotated.rgba : fr.rgba;
+        const w = rotated ? rotated.width : fr.width;
+        const h = rotated ? rotated.height : fr.height;
+        // Camera-source entry from the real JPEG pixels: the live capture
+        // pipeline stores scanFrame() results as source 'camera'.
+        const res = CubeCamera.scanFrame(rgba, w, h, {
+          face: f, upFace: CubeCamera.GUIDE_UP[f], knownCenter: f,
+          fallbackRect: CubeCamera.defaultGuideRect(w, h),
+          whiteBalance: app.camera.whiteBalance || null, autoCalibrate: true
+        });
+        assert.notEqual(res.status, 'fail', f + ' x' + turns + ': scan ok (' + res.status + ')');
+        const e = app.cameraEntryFromScan(res, 'camera');
+        app.cameraStoreFace(f, e, res.whiteBalance);
+        const st = app.camera.faces[f];
+        assert.ok(st, f + ' x' + turns + ': face entry present');
+        assert.equal(st.source, 'camera', f + ': source is camera');
+        assert.equal(st.orientationSource, 'camera', f + ': orientation source camera');
+        assert.equal(st.orientationTrusted, false, f + ': camera frames are not marked orientation-trusted');
+        assert.equal(app.cameraFaceOrientationTrusted(st), false, f + ': trust helper agrees');
+        const expectOdd = f === target ? set.truth[target] : set.truth[f];
+        const expectCols = f === target ? CubeCamera.rotateGrid(expectOdd.split(''), turns).join('') : expectOdd;
+        assert.equal(st.colors.join(''), expectCols, f + ' x' + turns + ': captured colours' + (f === target ? ' are the rolled grid' : ' match truth'));
+      }
+      // No fast path: the rebuild entry runs the full joint orientation search
+      // (4096 combos) and adopts the unique legal state, rotating the rolled
+      // face back to the hand-labelled truth.
+      assert.equal(app.assembleCameraCube(), true, 'x' + turns + ': ' + app.camera.errors.join('|'));
+      assert.equal(app.lastOrientation.status, 'unique', 'x' + turns + ': unique orientation state');
+      assert.equal(app.lastOrientation.orientationTrusted, false, 'x' + turns + ': camera faces stay untrusted');
+      assert.equal(app.lastOrientation.totalCombos, 4096, 'x' + turns + ': joint search ran although as-is was legal');
+      assert.equal(app.lastOrientation.autoApplied, true, 'x' + turns + ': rolled face auto-rotated back');
+      assert.deepEqual(app.lastOrientation.rotatedFaces, [target], 'x' + turns + ': only the rolled face rotated');
+      assert.equal(app.lastOrientation.turns[target], (4 - turns) % 4, 'x' + turns + ': correction turn');
+      assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), truthString(set), 'x' + turns + ': cube equals the hand-labelled truth');
     }
   });
 }

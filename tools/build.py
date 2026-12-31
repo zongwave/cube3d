@@ -534,6 +534,7 @@ HTML = r"""<!DOCTYPE html>
         <input id="cameraFile" type="file" accept="image/*" multiple hidden>
         <button id="btnCameraDemo" class="btn" type="button">内置模拟样例</button>
         <button id="btnCameraAssemble" class="btn primary" type="button">校验并载入 3D</button>
+        <button id="btnCameraConfirmAsIs" class="btn" type="button" hidden>按当前方向确认载入</button>
         <button id="btnCameraReset" class="btn ghost" type="button">清空</button>
       </div>
       <div id="cameraWarnings" class="cam-warn hidden"></div>

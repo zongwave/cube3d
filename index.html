@@ -8,7 +8,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="cube3d-build" content="3f9e2825bec1">
+<meta name="cube3d-build" content="c555a54c92a1">
 <style>
 
 :root {
@@ -522,6 +522,7 @@ body {
         <input id="cameraFile" type="file" accept="image/*" multiple hidden>
         <button id="btnCameraDemo" class="btn" type="button">内置模拟样例</button>
         <button id="btnCameraAssemble" class="btn primary" type="button">校验并载入 3D</button>
+        <button id="btnCameraConfirmAsIs" class="btn" type="button" hidden>按当前方向确认载入</button>
         <button id="btnCameraReset" class="btn ghost" type="button">清空</button>
       </div>
       <div id="cameraWarnings" class="cam-warn hidden"></div>
@@ -7382,7 +7383,7 @@ var ids = ['status','timer','moveCount','bestTime','bestMoves','recentMoves','sc
 'btnCamera','cameraModal','btnCameraClose','cameraStatus','cameraVideo','cameraGuide',
 'cameraFaces','cameraGrid','cameraWarnings','cameraErrors','btnCameraShot','btnCameraRetake','cameraGuideBox',
 'cameraFlash','btnCameraSound','btnCameraAutoRotate',
-'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraReset','btnCameraConfirm','cameraFile',
+'btnCameraSwitch','btnCameraUpload','btnCameraDemo','btnCameraAssemble','btnCameraConfirmAsIs','btnCameraReset','btnCameraConfirm','cameraFile',
 'cameraUploads','cameraUploadList','btnCameraAcceptAll',
 'cameraSchemeFront','cameraSchemeUp','btnCameraSchemeApply','cameraSchemeInfo',
 'btnCameraAuto','cameraLiveStatus'];
@@ -7439,6 +7440,7 @@ if (this.el.cameraUploadList) this.el.cameraUploadList.addEventListener('click',
 self.onUploadListClick(ev);
 });
 on('btnCameraAssemble', function () { this.assembleCameraCube(); });
+on('btnCameraConfirmAsIs', function () { this.confirmCameraAsIsOrientation(); });
 on('btnCameraReset', function () { this.resetCameraFaces(); });
 if (this.el.cameraFile) this.el.cameraFile.addEventListener('change', function () {
 self.cameraFilesSelected(this.files);
@@ -8552,8 +8554,9 @@ CubeApp.prototype.closeCamera = function () {
 this.camera.open = false;
 this.stopCameraStream();
 this.camera.lastDiagnostics = null;
-this.camera.asIsConfirmSig = null;
+this.camera.asIsConfirm = null;
 if (this.el.btnCameraShot) this.el.btnCameraShot.disabled = true;
+if (this.el.btnCameraConfirmAsIs) this.el.btnCameraConfirmAsIs.hidden = true;
 if (this.el.cameraModal) this.el.cameraModal.classList.add('hidden');
 };
 CubeApp.prototype.updateCameraGuideBox = function () {
@@ -9234,6 +9237,7 @@ return ok;
 CubeApp.prototype.retakeCameraFace = function () {
 var cam = this.camera;
 cam.justAssembled = false;
+cam.asIsConfirm = null;
 var f = cam.activeFace;
 cam.faces[f] = null;
 cam.errors = [];
@@ -9246,7 +9250,7 @@ CubeApp.prototype.resetCameraFaces = function () {
 var cam = this.camera;
 cam.justAssembled = false;
 cam.assembling = false;
-cam.asIsConfirmSig = null;
+cam.asIsConfirm = null;
 cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
 cam.uploads = [];
 cam.whiteBalance = null;
@@ -9287,7 +9291,8 @@ candidates: res.candidates || null,
 calibrationResolved: !!res.calibrationResolved,
 source: source || 'camera',
 orientationSource: source || 'camera',
-orientationTrusted: (source === 'camera' || source === 'demo'),
+orientationTrusted: (source === 'demo'),
+orientationRollConstrained: (source === 'demo'),
 orientationVerified: false
 };
 };
@@ -9295,11 +9300,12 @@ CubeApp.prototype.cameraFaceOrientationTrusted = function (entry) {
 if (!entry) return false;
 if (entry.orientationVerified) return true;
 var src = entry.orientationSource || entry.source || null;
-return src === 'camera' || src === 'demo';
+return src === 'demo';
 };
 CubeApp.prototype.cameraStoreFace = function (face, entry, whiteBalance) {
 var cam = this.camera;
 cam.justAssembled = false;
+cam.asIsConfirm = null;
 var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
 var wasCovered = false;
 if (cam.faces[face]) wasCovered = !!this.cameraFlatGrid(cam.faces[face].colors);
@@ -9407,6 +9413,7 @@ if (!CAMERA) return false;
 idx = Number(idx) | 0;
 if (idx < 0 || idx > 8) return false;
 var cam = this.camera;
+cam.asIsConfirm = null;
 var f = cam.activeFace;
 var e = cam.faces[f];
 var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
@@ -9703,6 +9710,7 @@ return item;
 CubeApp.prototype.rotateUploadItem = function (index) {
 index = Number(index) | 0;
 var cam = this.camera;
+cam.asIsConfirm = null;
 var item = cam.uploads && cam.uploads[index];
 if (!item || !CAMERA) return false;
 item.rotation = ((item.rotation || 0) + 1) % 4;
@@ -9722,6 +9730,7 @@ CubeApp.prototype.setUploadFace = function (index, face) {
 index = Number(index) | 0;
 if (CAMERA_FACES.indexOf(face) < 0) return false;
 var cam = this.camera;
+cam.asIsConfirm = null;
 var item = cam.uploads && cam.uploads[index];
 if (!item || !CAMERA) return false;
 item.face = face;
@@ -9759,6 +9768,7 @@ return true;
 CubeApp.prototype.acceptUploadItem = function (index) {
 index = Number(index) | 0;
 var cam = this.camera;
+cam.asIsConfirm = null;
 var item = cam.uploads && cam.uploads[index];
 if (!item || !CAMERA) return false;
 if (!item.face) {
@@ -9888,6 +9898,7 @@ else if (hit.act === 'face') this.setUploadFace(Number(hit.idx), hit.face);
 CubeApp.prototype.loadCameraDemo = function () {
 if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法载入模拟样例。'); return false; }
 var cam = this.camera;
+cam.asIsConfirm = null;
 var cube = new CM();
 var seq = CM.parseSequence(CAMERA_DEMO_SEQ.join(' '));
 for (var m = 0; m < seq.length; m++) cube.applyMove(seq[m]);
@@ -10016,6 +10027,17 @@ if (!next) return false;
 cam.faces[face] = next;
 return true;
 };
+CubeApp.prototype.confirmCameraAsIsOrientation = function () {
+var cam = this.camera;
+if (!cam) return false;
+if (!cam.asIsConfirm) {
+cam.errors = ['当前没有待确认的方向歧义：请先点击「校验并载入 3D」查看方向校验结果。'];
+this.cameraSetStatus('当前没有待确认的方向歧义。');
+this.renderCameraUI();
+return false;
+}
+return this.assembleCameraCube({ confirmAsIs: true });
+};
 CubeApp.prototype.cameraAutoRotateFace = function (face) {
 if (!CAMERA || !CAMERA.resolveFaceRotation) {
 this.cameraSetStatus('扫描模块未加载，无法推断面内方向。');
@@ -10089,7 +10111,7 @@ if (e) {
 e.orientationVerified = true;
 e.orientationSource = 'verified';
 }
-cam.asIsConfirmSig = null;
+cam.asIsConfirm = null;
 cam.errors = [];
 cam.activeFace = face;
 this.cameraSetStatus(face + ' 面已自动校正方向 ✓（顺时针旋转 ' + degrees + '°）：六面合法性校验通过' +
@@ -10097,7 +10119,8 @@ this.cameraSetStatus(face + ' 面已自动校正方向 ✓（顺时针旋转 ' +
 this.renderCameraUI();
 return true;
 };
-CubeApp.prototype.assembleCameraCube = function () {
+CubeApp.prototype.assembleCameraCube = function (opts) {
+opts = opts || {};
 if (!CAMERA) { this.cameraSetStatus('扫描模块未加载，无法校验。'); return false; }
 var cam = this.camera;
 if (!cam) return false;
@@ -10284,12 +10307,12 @@ f = CAMERA_FACES[i];
 if (!this.cameraFaceOrientationTrusted(rawEntries[f])) untrustedFaces.push(f);
 }
 var asIsSig = CAMERA.faceletString(modelFaces);
-var asIsConfirmed = !!(cam.asIsConfirmSig && cam.asIsConfirmSig === asIsSig);
-if (cam.asIsConfirmSig && cam.asIsConfirmSig !== asIsSig) cam.asIsConfirmSig = null;
+if (cam.asIsConfirm && cam.asIsConfirm.sig !== asIsSig) cam.asIsConfirm = null;
+var asIsConfirmed = !!(opts.confirmAsIs && cam.asIsConfirm && cam.asIsConfirm.sig === asIsSig);
 var orientationInfo = null;
 var plannedEntries = {};
 if (out.ok && !untrustedFaces.length) {
-cam.asIsConfirmSig = null;
+cam.asIsConfirm = null;
 orientationInfo = {
 status: 'as-is', complete: true, distinctStates: 1, legalCount: 1,
 totalCombos: 0, searchedCombos: 0, nodes: 0,
@@ -10355,7 +10378,7 @@ state: ori.selected.state,
 model: ori.selected.model
 };
 orientationInfo.autoApplied = anyTurn;
-cam.asIsConfirmSig = null;
+cam.asIsConfirm = null;
 } else if (ori && ori.status === 'ambiguous' && out.ok) {
 if (asIsConfirmed) {
 orientationInfo.status = 'user-confirmed';
@@ -10363,15 +10386,27 @@ orientationInfo.autoRotated = false;
 orientationInfo.rotatedFaces = [];
 orientationInfo.autoApplied = false;
 orientationInfo.confirmedAsIs = true;
-cam.asIsConfirmSig = null;
+cam.asIsConfirm = null;
 } else {
-cam.asIsConfirmSig = asIsSig;
+var asIsCandText = (ori.legal || []).map(function (l) {
+var parts = [];
+for (var ci4 = 0; ci4 < CAMERA_FACES.length; ci4++) {
+var cf4 = CAMERA_FACES[ci4];
+if (l.turns[cf4]) parts.push(cf4 + ' ' + l.degrees[cf4] + '°');
+}
+return parts.length ? parts.join(' / ') : '全部 0°';
+}).join('；');
+cam.asIsConfirm = {
+sig: asIsSig,
+distinctStates: ori.distinctStates,
+candidates: asIsCandText
+};
 this.lastOrientation = orientationInfo;
 cam.errors = ['方向存在歧义：联合搜索得到 ' + ori.distinctStates +
-' 个不同的合法魔方状态，当前方向（全部 0°）是其中之一，无法仅凭颜色唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
-'系统不会自动选择：请手动旋转/核对对应面后重试；若确认当前方向就是对的，请再次点击「校验并载入 3D」显式按当前方向载入。'];
+' 个不同的合法魔方状态（' + asIsCandText + '），当前方向（全部 0°）是其中之一，无法仅凭颜色唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
+'系统不会自动选择：请手动旋转/核对对应面后重试；若确认当前方向就是对的，请点击「按当前方向确认载入」按钮（独立按钮，重复点击「校验并载入 3D」不会自动确认）。'];
 cam.lastAssembly = { ok: false, reason: 'ambiguous', ambiguousAsIs: true, orientation: orientationInfo, reviewFaces: reviewFaces.slice(), lowConfidenceCells: lowCells.slice() };
-this.cameraSetStatus('方向存在 ' + ori.distinctStates + ' 个合法候选（含当前方向）：不会自动选择；再次点击「校验并载入 3D」将显式按当前方向载入。');
+this.cameraSetStatus('方向存在 ' + ori.distinctStates + ' 个合法候选（含当前方向）：不会自动选择；确认当前方向无误后请点击「按当前方向确认载入」。');
 this.renderCameraUI();
 return false;
 }
@@ -10429,7 +10464,7 @@ toastMsg = '识别成功：已自动推断 ' + rotText.join(' / ') + ' 面内方
 if (reviewFaces.length) {
 toastMsg += '（注意：' + reviewFaces.join('、') + ' 面含低置信度色块，已按整魔方合法性校验载入；如与实物不符请重新采集或改色）';
 }
-cam.asIsConfirmSig = null;
+cam.asIsConfirm = null;
 this.lastOrientation = orientationInfo;
 for (i = 0; i < CAMERA_FACES.length; i++) {
 f = CAMERA_FACES[i];
@@ -10512,6 +10547,14 @@ el.cameraGuide.textContent = '当前采集：' + (CAMERA_SLOT_ZH[slotOf] || slot
 }
 if (el.btnCameraShot) el.btnCameraShot.disabled = !cam.stream;
 if (el.btnCameraAssemble) el.btnCameraAssemble.disabled = !!(cam.assembling || cam.justAssembled);
+if (el.btnCameraConfirmAsIs) {
+var pendAsIs = !!cam.asIsConfirm;
+el.btnCameraConfirmAsIs.hidden = !pendAsIs;
+el.btnCameraConfirmAsIs.disabled = !!(cam.assembling || cam.justAssembled);
+if (pendAsIs) {
+el.btnCameraConfirmAsIs.textContent = '按当前方向确认载入（' + (cam.asIsConfirm.distinctStates || 2) + ' 个合法候选）';
+}
+}
 if (el.btnCameraSound) el.btnCameraSound.textContent = (cam.sound === false) ? '拍摄音：关' : '拍摄音：开';
 if (el.btnCameraAuto) {
 var acBtn = this.cameraAutoEnsure();

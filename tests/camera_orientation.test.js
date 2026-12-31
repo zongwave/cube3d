@@ -74,7 +74,7 @@ function makeApp() {
   for (const id of ['cameraModal', 'cameraStatus', 'cameraGuide', 'cameraFaces', 'cameraGrid',
     'cameraWarnings', 'cameraErrors', 'btnCameraShot', 'cameraVideo', 'cameraGuideBox', 'toast',
     'cameraUploads', 'cameraUploadList', 'btnCameraAcceptAll', 'cameraFlash', 'btnCameraSound',
-    'btnCameraAutoRotate', 'btnCameraAssemble']) {
+    'btnCameraAutoRotate', 'btnCameraAssemble', 'btnCameraConfirmAsIs']) {
     app.el[id] = mockEl();
   }
   app.el.cameraModal.classList.add('hidden');
@@ -376,14 +376,18 @@ test('orientation app P1/P2: 4+2 and 3+3 rotated faces are inferred by the same 
 });
 
 test('orientation app: as-is legal states load unchanged; ambiguous / colour errors fail closed', () => {
-  // 1) correctly oriented state -> no rotation, status 'as-is'
+  // 1) correctly oriented state -> no rotation needed.  Live camera faces are
+  //    orientation-untrusted (the guide box + "colour up" text is not an
+  //    observable roll marker), so the joint orientation search runs and
+  //    confirms the unique state at 0 deg (Issue #4 P1-A).
   {
     const model = randomCubeModel(0x505001);
     const app = makeApp();
     fillFacesFromModel(app, model, null);
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
-    assert.equal(app.lastOrientation.status, 'as-is');
+    assert.equal(app.lastOrientation.status, 'unique');
     assert.equal(app.lastOrientation.autoApplied, false);
+    assert.equal(app.lastOrientation.totalCombos, 4096, 'joint search ran for untrusted camera faces');
     assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
   }
   // 2) ambiguous orientation (single-move state with a rotated face) -> refuse
@@ -529,16 +533,16 @@ test('assembly is atomic + idempotent: failure leaves faces/cube untouched, fix+
     e.needsConfirm = true;
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
     assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
-    assert.equal(app.lastOrientation.status, 'as-is');
+    assert.equal(app.lastOrientation.status, 'unique');
+    assert.equal(app.lastOrientation.autoApplied, false);
     assert.deepEqual(app.camera.lastAssembly.reviewFaces, ['D']);
     assert.deepEqual(app.camera.lastAssembly.lowConfidenceCells, [{ face: 'D', cell: 1 }]);
     assert.ok(/低置信度/.test(app.lastToast || ''), app.lastToast);
   }
 });
 
-test('Issue #4 P0: legal as-is is not unique - untrusted faces run the orientation search; ambiguous as-is fails closed until an explicit second click', () => {
-  // State "L": legal as-is AND a second distinct legal orientation state exists
-  // (the reviewer's counterexample: legal != uniquely determined).
+test('Issue #4 P0/P1: legal as-is is not unique; camera roll is unverified; ambiguous as-is needs the dedicated confirm button (double-click safe)', () => {
+  // State "L": legal as-is AND a second distinct legal orientation state exists.
   const model = new CubeModel();
   model.applySequence(['L']);
   const truthFaces = facesFromModel(model);
@@ -561,57 +565,105 @@ test('Issue #4 P0: legal as-is is not unique - untrusted faces run the orientati
     }
   }
 
-  // 1) uploaded photos (untrusted orientation): the first click must NOT load
-  //    the legal-as-is state silently - it fails closed with the ambiguity.
-  {
-    const app = makeApp();
-    fillSource(app, truthFaces, 'upload');
-    const beforeCube = JSON.stringify(app.cube.getFacelets());
-    const beforeFaces = JSON.stringify(FACE_ORDER.map((f) => app.camera.faces[f].colors));
-    assert.equal(app.assembleCameraCube(), false, 'ambiguous as-is must not auto-load');
-    assert.equal(app.lastOrientation.status, 'ambiguous');
-    assert.ok(app.lastOrientation.distinctStates >= 2);
-    assert.equal(app.lastOrientation.autoApplied, false);
-    assert.equal(app.lastOrientation.orientationTrusted, false);
-    assert.deepEqual(app.lastOrientation.unknownFaces, FACE_ORDER, 'every upload face is orientation-untrusted');
-    assert.equal(app.lastOrientation.totalCombos, 4096, 'full joint search ran although as-is was legal');
-    assert.equal(app.camera.lastAssembly.ok, false);
-    assert.equal(app.camera.lastAssembly.reason, 'ambiguous');
-    assert.equal(app.camera.lastAssembly.ambiguousAsIs, true);
-    assert.ok(app.camera.errors.some((e) => /歧义/.test(e) && /当前方向/.test(e)), app.camera.errors.join('|'));
-    assert.equal(JSON.stringify(app.cube.getFacelets()), beforeCube, 'cube untouched');
-    assert.equal(JSON.stringify(FACE_ORDER.map((f) => app.camera.faces[f].colors)), beforeFaces, 'faces untouched');
-
-    // 2) an explicit second click on the same face grids confirms the current
-    //    as-is orientation and loads it ('user-confirmed', not 'as-is').
-    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
-    assert.equal(app.lastOrientation.status, 'user-confirmed');
-    assert.equal(app.lastOrientation.confirmedAsIs, true);
-    assert.equal(app.lastOrientation.autoApplied, false);
-    assert.deepEqual(app.cube.getFacelets(), model.getFacelets(), 'loaded cube equals the as-is state');
-    assert.ok(/显式确认/.test(app.lastToast || ''), app.lastToast);
-  }
-
-  // 3) the same state from trusted live-camera capture (guide-aligned) keeps
-  //    the as-is fast path; the demo sample is trusted as well.
-  for (const source of ['camera', 'demo']) {
+  // 1) live camera capture ('camera') and uploads are orientation-untrusted:
+  //    the guide box + "colour up" text is NOT an observable roll marker, so
+  //    a legal-as-is ambiguous state must NOT auto-load (Issue #4 P1-A).
+  for (const source of ['upload', 'camera']) {
     const app = makeApp();
     fillSource(app, truthFaces, source);
-    assert.equal(app.assembleCameraCube(), true, source + ': ' + app.camera.errors.join('|'));
-    assert.equal(app.lastOrientation.status, 'as-is', source + ': trusted fast path');
+    assert.equal(app.cameraFaceOrientationTrusted(app.camera.faces.U), false, source + ': face is orientation-untrusted');
+    const beforeCube = JSON.stringify(app.cube.getFacelets());
+    const beforeFaces = JSON.stringify(FACE_ORDER.map((f) => app.camera.faces[f].colors));
+    assert.equal(app.assembleCameraCube(), false, source + ': ambiguous as-is must not auto-load');
+    assert.equal(app.lastOrientation.status, 'ambiguous', source);
+    assert.ok(app.lastOrientation.distinctStates >= 2, source);
+    assert.equal(app.lastOrientation.autoApplied, false, source);
+    assert.equal(app.lastOrientation.orientationTrusted, false, source);
+    assert.deepEqual(app.lastOrientation.unknownFaces, FACE_ORDER, source + ': every face is orientation-untrusted');
+    assert.equal(app.lastOrientation.totalCombos, 4096, source + ': full joint search ran although as-is was legal');
+    assert.equal(app.camera.lastAssembly.ok, false, source);
+    assert.equal(app.camera.lastAssembly.reason, 'ambiguous', source);
+    assert.equal(app.camera.lastAssembly.ambiguousAsIs, true, source);
+    assert.ok(app.camera.errors.some((e) => /歧义/.test(e) && /当前方向/.test(e)), source + ': ' + app.camera.errors.join('|'));
+    assert.equal(JSON.stringify(app.cube.getFacelets()), beforeCube, source + ': cube untouched');
+    assert.equal(JSON.stringify(FACE_ORDER.map((f) => app.camera.faces[f].colors)), beforeFaces, source + ': faces untouched');
+    // The dedicated confirmation button is revealed with an explicit label;
+    // the normal assemble button stays the default entry.
+    assert.equal(app.el.btnCameraConfirmAsIs.hidden, false, source + ': confirm button shown');
+    assert.ok(/按当前方向确认载入/.test(app.el.btnCameraConfirmAsIs.textContent), source + ': ' + app.el.btnCameraConfirmAsIs.textContent);
+    assert.ok(/2/.test(app.el.btnCameraConfirmAsIs.textContent), source + ': candidate count in label');
+
+    // 2) a repeated click on 「校验并载入 3D」 (double-click / touch repeat)
+    //    must NOT confirm: the bound handler is exactly assembleCameraCube(),
+    //    so calling it again models a double click.
+    assert.equal(app.assembleCameraCube(), false, source + ': second click does not confirm');
+    assert.equal(app.assembleCameraCube(), false, source + ': third click does not confirm');
+    assert.equal(JSON.stringify(app.cube.getFacelets()), beforeCube, source + ': cube still untouched');
+    assert.ok(app.camera.asIsConfirm && app.camera.asIsConfirm.sig, source + ': pending confirm recorded');
+    assert.equal(app.camera.asIsConfirm.distinctStates, 2, source);
+
+    // 3) only the dedicated confirmation action loads the current (as-is)
+    //    orientation.
+    assert.equal(app.confirmCameraAsIsOrientation(), true, source + ': ' + app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'user-confirmed', source);
+    assert.equal(app.lastOrientation.confirmedAsIs, true, source);
+    assert.equal(app.lastOrientation.autoApplied, false, source);
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets(), source + ': loaded cube equals the as-is state');
+    assert.ok(/显式确认/.test(app.lastToast || ''), source + ': ' + app.lastToast);
+    assert.equal(app.camera.asIsConfirm, null, source + ': pending confirm cleared after load');
+    assert.equal(app.el.btnCameraConfirmAsIs.hidden, true, source + ': confirm button hidden again');
+  }
+
+  // 4) the built-in demo sample is the only orientation-trusted capture path
+  //    (synthesized in the guide orientation by construction) -> 'as-is'.
+  {
+    const app = makeApp();
+    fillSource(app, truthFaces, 'demo');
+    assert.equal(app.cameraFaceOrientationTrusted(app.camera.faces.U), true, 'demo sample is orientation-trusted');
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'as-is', 'demo sample trusted fast path');
     assert.equal(app.lastOrientation.orientationTrusted, true);
     assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
   }
 
-  // 4) mixed trust: 5 trusted camera faces + 1 untrusted upload face -> the
+  // 5) confirmCameraAsIsOrientation with nothing pending is refused.
+  {
+    const app = makeApp();
+    fillSource(app, truthFaces, 'upload');
+    assert.equal(app.confirmCameraAsIsOrientation(), false, 'no pending ambiguity -> refused');
+    assert.ok(app.camera.errors.some((e) => /待确认/.test(e)), app.camera.errors.join('|'));
+  }
+
+  // 6) the pending confirmation is bound to the exact face grids: changing
+  //    the scanned colours invalidates it and the stale confirmation is
+  //    refused (a fresh ambiguity needs a fresh explicit confirm).
+  {
+    const app = makeApp();
+    fillSource(app, truthFaces, 'upload');
+    assert.equal(app.assembleCameraCube(), false);
+    assert.equal(app.camera.lastAssembly.ambiguousAsIs, true);
+    app.camera.faces.U.colors = CubeCamera.rotateGrid(app.camera.faces.U.colors, 1);
+    const beforeCube = JSON.stringify(app.cube.getFacelets());
+    assert.equal(app.confirmCameraAsIsOrientation(), false, 'stale confirmation (changed face data) is refused');
+    assert.equal(app.assembleCameraCube(), false, 'changed face data is not confirmed');
+    assert.equal(JSON.stringify(app.cube.getFacelets()), beforeCube, 'cube untouched');
+  }
+
+  // 7) mixed trust: 5 trusted demo faces + 1 untrusted upload face -> the
   //    search only varies the untrusted face (4 combos), unique state accepted.
   {
     const uniq = randomCubeModel(0x707001);
     const app = makeApp();
-    fillFacesFromModel(app, uniq, null); // source 'camera' (trusted)
-    app.camera.faces.F.source = 'upload';
-    app.camera.faces.F.orientationSource = 'upload';
-    app.camera.faces.F.orientationTrusted = false;
+    for (const f of FACE_ORDER) {
+      app.camera.faces[f] = {
+        colors: facesFromModel(uniq)[f].slice(),
+        photoColors: CubeCamera.modelToPhotoGrid(f, facesFromModel(uniq)[f], CubeCamera.GUIDE_UP[f]),
+        ok: true, status: 'ok', needsConfirm: false, lowConfidence: [],
+        centerOk: true, blurred: false, warnings: [],
+        confidences: new Array(9).fill(1), uncertain: new Array(9).fill(false),
+        centerFixed: true, source: f === 'F' ? 'upload' : 'demo'
+      };
+    }
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
     assert.equal(app.lastOrientation.status, 'unique');
     assert.equal(app.lastOrientation.totalCombos, 4, 'only the untrusted face is searched');
@@ -620,28 +672,14 @@ test('Issue #4 P0: legal as-is is not unique - untrusted faces run the orientati
     assert.deepEqual(app.cube.getFacelets(), uniq.getFacelets());
   }
 
-  // 5) the pending "load as-is" confirmation is bound to the exact face grids:
-  //    changing the scanned colours invalidates it and the rebuild fails
-  //    closed again instead of confirming stale data.
-  {
-    const app = makeApp();
-    fillSource(app, truthFaces, 'upload');
-    assert.equal(app.assembleCameraCube(), false);
-    assert.equal(app.camera.lastAssembly.ambiguousAsIs, true);
-    app.camera.faces.U.colors = CubeCamera.rotateGrid(app.camera.faces.U.colors, 1);
-    const beforeCube = JSON.stringify(app.cube.getFacelets());
-    assert.equal(app.assembleCameraCube(), false, 'changed face data is not confirmed');
-    assert.equal(JSON.stringify(app.cube.getFacelets()), beforeCube, 'cube untouched');
-  }
-
-  // 6) untrusted, legal as-is, UNIQUE state: the search still runs (4096 combos)
-  //    and the unique as-is state is accepted with zero turns.
+  // 8) untrusted, legal as-is, UNIQUE state: the search still runs (4096
+  //    combos) and the unique as-is state is accepted with zero turns.
   {
     const uniq = randomCubeModel(0x707002);
     const faces = facesFromModel(uniq);
     assert.equal(CubeCamera.resolveCubeOrientation(faces).status, 'unique');
     const app = makeApp();
-    fillSource(app, faces, 'upload');
+    fillSource(app, faces, 'camera');
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
     assert.equal(app.lastOrientation.status, 'unique');
     assert.equal(app.lastOrientation.totalCombos, 4096, 'search ran although as-is was legal');
