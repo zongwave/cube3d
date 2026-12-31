@@ -7838,6 +7838,15 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     this.cameraSetStatus('已清空六面识别结果与待确认照片，请重新采集（当前配色方案保持不变）。');
     this.renderCameraUI();
   };
+  CubeApp.prototype.cameraFlatGrid = function (v) {
+    if (!v) return null;
+    if (CAMERA && typeof CAMERA.flattenFace === 'function') {
+      var f = CAMERA.flattenFace(v);
+      if (f && f.length === 9) return f.slice();
+    }
+    if (Array.isArray(v) && v.length === 9 && !Array.isArray(v[0])) return v.slice();
+    return null;
+  };
   CubeApp.prototype.cameraEntryFromScan = function (res, source) {
     return {
       colors: res.colors.slice(),
@@ -7862,7 +7871,14 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   CubeApp.prototype.cameraStoreFace = function (face, entry, whiteBalance) {
     var cam = this.camera;
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
-    var wasCovered = !!(cam.faces[face] && cam.faces[face].colors && cam.faces[face].colors.length === 9);
+    var wasCovered = false;
+    if (cam.faces[face]) wasCovered = !!this.cameraFlatGrid(cam.faces[face].colors);
+    if (entry) {
+      var flatColors = this.cameraFlatGrid(entry.colors);
+      if (flatColors) entry.colors = flatColors;
+      var flatPhoto = this.cameraFlatGrid(entry.photoColors);
+      if (flatPhoto) entry.photoColors = flatPhoto;
+    }
     cam.faces[face] = entry;
     var wbChanged = false;
     if (face === 'U' && whiteBalance && whiteBalance.length === 3) {
@@ -7963,6 +7979,14 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         centerFixed: true, source: 'manual'
       };
     }
+    var flatCols = this.cameraFlatGrid(e.colors);
+    if (flatCols) e.colors = flatCols;
+    var flatPhoto = this.cameraFlatGrid(e.photoColors);
+    if (flatPhoto) e.photoColors = flatPhoto;
+    var flatConf = this.cameraFlatGrid(e.confidences);
+    if (flatConf) e.confidences = flatConf;
+    var flatUnc = this.cameraFlatGrid(e.uncertain);
+    if (flatUnc) e.uncertain = flatUnc;
     if (!e.photoColors) e.photoColors = e.colors.slice();
     if (!e.colors) e.colors = e.photoColors.slice();
     if (!e.confidences || e.confidences.length !== 9) e.confidences = [1, 1, 1, 1, 1, 1, 1, 1, 1];
@@ -8450,13 +8474,15 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var f = cam.activeFace;
     var e = cam.faces[f];
     var zh = (CAMERA && CAMERA.COLOR_ZH) ? CAMERA.COLOR_ZH : {};
-    if (!e || !e.colors || e.colors.length !== 9) {
+    var eCols = e ? this.cameraFlatGrid(e.colors) : null;
+    if (!eCols) {
       this.cameraSetStatus('当前 ' + f + ' 面还没有识别结果：请先拍摄、上传图片或使用「内置模拟样例」。');
       return false;
     }
+    e.colors = eCols;
     var complete = true;
-    for (var k = 0; k < 9; k++) if (!e.colors[k]) complete = false;
-    e.centerOk = e.colors[4] === f;
+    for (var k = 0; k < 9; k++) if (!eCols[k]) complete = false;
+    e.centerOk = eCols[4] === f;
     if (!complete || !e.centerOk || e.blurred) {
       e.ok = false;
       e.needsConfirm = false;
@@ -8505,8 +8531,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     for (var i = 0; i < CAMERA_FACES.length; i++) {
       var f = CAMERA_FACES[i];
       var fe = cam.faces[f];
-      if (!fe || !fe.colors || fe.colors.length !== 9) missing.push(f);
-      else facesByToken[f] = fe.colors.slice();
+      var fcol = fe ? this.cameraFlatGrid(fe.colors) : null;
+      if (!fcol) missing.push(f);
+      else facesByToken[f] = fcol.slice();
     }
     if (missing.length) {
       cam.errors = ['自动校正 ' + face + ' 面方向前需要先采齐六面：还缺少 ' + missing.join('、') + ' 面。'];
@@ -8545,6 +8572,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     var sel = r.selected;
     var e = cam.faces[face];
+    var eColorFlat = this.cameraFlatGrid(e.colors);
+    if (eColorFlat) e.colors = eColorFlat;
     var turns = sel.turns;
     var degrees = sel.degrees;
     var newColors = sel.faces[face].slice();
@@ -8553,8 +8582,10 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     var newPhoto = new Array(9);
     for (var k = 0; k < 9; k++) newPhoto[k] = newColors[pmap[k]];
     e.photoColors = newPhoto;
-    if (e.confidences && e.confidences.length === 9) e.confidences = CAMERA.rotateGrid(e.confidences, turns);
-    if (e.uncertain && e.uncertain.length === 9) e.uncertain = CAMERA.rotateGrid(e.uncertain, turns);
+    var eConfFlat = this.cameraFlatGrid(e.confidences);
+    if (eConfFlat) e.confidences = CAMERA.rotateGrid(eConfFlat, turns);
+    var eUncFlat = this.cameraFlatGrid(e.uncertain);
+    if (eUncFlat) e.uncertain = CAMERA.rotateGrid(eUncFlat, turns);
     var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
     var complete = true, allConf = true, low = [];
     for (var c = 0; c < 9; c++) {
@@ -8589,8 +8620,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     for (var i = 0; i < CAMERA_FACES.length; i++) {
       var f = CAMERA_FACES[i];
       var e = cam.faces[f];
-      if (!e || !e.colors || e.colors.length !== 9) missing.push(f);
-      else modelFaces[f] = e.colors.slice();
+      var eFlat = e ? this.cameraFlatGrid(e.colors) : null;
+      if (!eFlat) missing.push(f);
+      else modelFaces[f] = eFlat.slice();
     }
     if (missing.length) {
       cam.errors = ['还缺少 ' + missing.join('、') + ' 面：请先拍摄（或上传 / 使用内置模拟样例）再校验。'];
@@ -8601,8 +8633,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     for (var csi = 0; csi < CAMERA_FACES.length; csi++) {
       var csf = CAMERA_FACES[csi];
       var cse = cam.faces[csf];
-      if (cse && cse.colors && cse.colors.length === 9 && cse.colors[4] !== csf) {
-        centerBad.push(csf + ' 面中心格为 ' + (cse.colors[4] || '空') + '，与配色方案中的面身份 ' + csf + ' 不一致');
+      var cseFlat = cse ? this.cameraFlatGrid(cse.colors) : null;
+      if (cseFlat && cseFlat[4] !== csf) {
+        centerBad.push(csf + ' 面中心格为 ' + (cseFlat[4] || '空') + '，与配色方案中的面身份 ' + csf + ' 不一致');
       }
     }
     if (centerBad.length) {
@@ -8615,11 +8648,12 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     for (var u = 0; u < CAMERA_FACES.length; u++) {
       var uf = CAMERA_FACES[u];
       var ue = cam.faces[uf];
-      if (!ue || !ue.colors || ue.colors.length !== 9) continue;
+      var ueFlat = ue ? this.cameraFlatGrid(ue.colors) : null;
+      if (!ueFlat) continue;
       if (ue.ok) continue;
       var why;
       var allCol = true;
-      for (var uk = 0; uk < 9; uk++) if (!ue.colors[uk]) allCol = false;
+      for (var uk = 0; uk < 9; uk++) if (!ueFlat[uk]) allCol = false;
       if (ue.blurred) why = '画面模糊，请重拍';
       else if (ue.centerOk === false) why = '中心块与面不符，请检查展示的面或改色';
       else if ((ue.lowConfidence && ue.lowConfidence.length) || ue.status === 'review' || ue.needsConfirm) {
@@ -8729,7 +8763,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     if (el.cameraGrid) {
       var ent = cam.faces[f];
-      var photo = ent ? ent.photoColors : null;
+      var photo = ent ? (this.cameraFlatGrid(ent.photoColors) || ent.photoColors) : null;
+      var entConf = ent ? this.cameraFlatGrid(ent.confidences) : null;
+      var entUnc = ent ? this.cameraFlatGrid(ent.uncertain) : null;
       var pmap = (CAMERA && CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(f, this.cameraGuideUp(f)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
       var cmin = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
       var cells = [];
@@ -8738,7 +8774,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         var tok = fixedCenter ? f : (photo ? photo[k] : null);
         var pm = pmap[k];
         var hex = (tok && CAMERA && CAMERA.COLOR_HEX[tok]) ? CAMERA.COLOR_HEX[tok] : '#2a3445';
-        var lowCell = !fixedCenter && !!(tok && ent && ((ent.confidences && ent.confidences[pm] < cmin) || (ent.uncertain && ent.uncertain[pm])));
+        var lowCell = !fixedCenter && !!(tok && ent && ((entConf && entConf[pm] < cmin) || (entUnc && entUnc[pm])));
         var bad = !fixedCenter && photo && (!tok || lowCell);
         var ctitle = fixedCenter
           ? '中心格：由 Front/Up 配色方案固定为 ' + f + ' ' + (zh[f] || '') + '，不参与识别/置信度，不可改色'
