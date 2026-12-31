@@ -55,11 +55,12 @@ cube3d/
 │  ├─ ll_verify.js     严格校验辅助（F2L 块身份/位置/朝向、朝向无关性）
 │  ├─ cfop_bench.js    确定性多种子基准（HTM/STM/QTM、分阶段、Pareto）
 │  ├─ camera_blind_bench.js  合成/模拟盲测基准（blind 20270101 + holdout 20270307；多设备/偏色/混合光/反光/贴纸印刷；global-wb/legacy/general 对照）
+│  ├─ deploy_check.js       发布收口校验（Pages build commit == HEAD、线上 index.html 字节/SHA/cube3d-build 戳 == 本地、用户站镜像一致）
 │  ├─ camera_real_eval.js    真实照片离线盲测承接工具（JPEG/PNG/BMP/PPM/RGBA JSON + 人工真值 facelet + uploadMaxSide 模拟上传缩放；tests/samples/set1|set2 两组真实照片 fixture；与盲测同一套指标）
 │  ├─ golden_shadow_eval.js Golden Reference 影子模式 A/B 评估（中心块 profile + 48 非中心色块 shadow 评分；baseline vs golden；可叠加受控亮度/色温扰动）
 │  ├─ jpeg_decode.js        纯 Node 无依赖 baseline JPEG 解码器（SOF0/8-bit/Huffman/4:4:4·4:2:2·4:2:0）+ 双线性缩放（镜像网页上传 maxSide=360）
 │  └─ e2e_smoke.js     可选：无头 Chrome/Edge 冒烟（/cube3d/ 子路径 + 假摄像头设备，CDP，无 npm 依赖）
-├─ tests/              node 自跑测试（173 项；含 tests/auto_capture.test.js 自动取景拍摄与 tests/samples/set1、tests/samples/set2 两组真实相机照片 fixture）
+├─ tests/              node 自跑测试（174 项；含 tests/auto_capture.test.js 自动取景拍摄与 tests/samples/set1、tests/samples/set2 两组真实相机照片 fixture）
 └─ .github/workflows/  CI（LL 表重建校验 + 测试 + index.html 一致性）
 ```
 
@@ -156,6 +157,13 @@ cube3d/
 ## 部署与兼容性（GitHub Pages，Issue #4 P4）
 
 - **在线地址**：https://zongwave.github.io/cube3d/ —— GitHub Pages 配置为源分支 `main` / 根目录（legacy build，HTTPS 强制）；`index.html` 是唯一需要的文件，push 后自动重新部署。
+- **发布收口流程（固化，每次修复/改进 push 到 `main` 之后必做）**：
+  1. 跑测试：`CFOP_QUICK=1 node --test tests/`（大改动再跑全量 `node --test tests/`）、`tests/deploy.test.js`、`node tools/e2e_smoke.js`；
+  2. `python tools/build.py` 重建 `index.html`（LF 写出 + 确定性 `cube3d-build` 戳；改 `src/` 未重建会被 `tests/deploy.test.js` 与 CI 的 `git diff --exit-code -- index.html` 拦下）；
+  3. `git commit`（英文 ASCII message）→ `git push origin main`（非 force；只有 push `main` 才触发项目站 Pages 重建；`docs/` 不提交）；
+  4. `node tools/deploy_check.js`（可选 `GITHUB_TOKEN=...` 避免匿名 API 限额）：等待并核对 ① `https://api.github.com/repos/zongwave/cube3d/pages/builds` 最新一次 build 的 `commit == HEAD` 且 `status == built`；② 带 cache-buster 抓取 `https://zongwave.github.io/cube3d/` 的字节数 / SHA-256 / `cube3d-build` 与本地 `index.html` 完全一致；③ 用户站镜像 `zongwave/zongwave.github.io:cube3d/index.html`（raw）与本地一致；任一项不符退出码 1；
+  5. 同步用户站镜像（`https://zongwave.github.io/cube3d/` 实际由**项目站** `zongwave/cube3d` 提供，用户站 `zongwave/zongwave.github.io` 里的 `cube3d/index.html` 只是被项目站遮蔽的镜像副本）：把同一份 `index.html` 复制到 `C:\Zong\Code\zongwave.github.io\cube3d\index.html`，在 zongwave.github.io 仓库 commit（说明注明对应的 cube3d sha 与 `cube3d-build` 戳）并 push 其 `main`，再跑一次 `node tools/deploy_check.js` 确认镜像 PASS；
+  6. 把 `main` tip sha、Pages build commit、线上字节数 / SHA-256 / `cube3d-build` 戳写进收尾汇报与相关 issue 评论。
 - **防缓存与版本校验**：`index.html` 文件名固定，GitHub Pages 默认有约 10 分钟的浏览器/CDN 缓存窗口，因此 `<head>` 显式带 `<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">`、`Pragma: no-cache`、`Expires: 0`，另有确定性构建戳 `<meta name="cube3d-build" content="<12 位十六进制>">`（= 把该戳还原为占位符后整页 UTF-8 文本的 SHA-256 前 12 位）。同一份源码重复 `python tools/build.py` 得到同一构建戳（CI 的 `git diff --exit-code index.html` 稳定通过）；`tests/deploy.test.js` 会重算该戳，若改了 `src/` 或内联 CSS/HTML 却没重建 `index.html` 则测试失败。校验线上版本：`curl -s https://zongwave.github.io/cube3d/ | grep cube3d-build` 与本仓库 `index.html` 的戳/内容逐一比对（GitHub Pages 输出为 LF，本地构建也用 LF，可直接比对 SHA-256）。
 - **无服务器依赖 / 单文件**：所有 JS/CSS 内联在 `index.html`（470,300 字节 / gzip -6 127,902 字节；预算上限 raw 480 KiB = 491,520 字节 / gzip 130 KiB；`build.py` 会剥离整行注释与空行以控制体积，并以 LF 换行写出）；no `<script src>` / `<link href>`（仅 `<link rel="icon" href="data:,">` 避免 `/favicon.ico` 404）、no `fetch`/`XHR`/`WebSocket`/`Service Worker`/动态 `import`、无绝对 URL、无根绝对路径 → 可直接放在任意静态托管的任意子路径下。
 - **子路径 `/cube3d/`**：页面不依赖根路径；`?scramble= / ?moves= / ?method= / ?nosound=` 用 `URLSearchParams` 解析；「复制分享链接」用 `location.href.split('?')[0]` 保留子路径（`https://zongwave.github.io/cube3d/?scramble=...`）；无 history/hash 路由，刷新即按 URL 参数重建状态。
@@ -285,7 +293,7 @@ node tools/cfop_bench.js --profile --workers 1 --seed-base 20261222 --seed-count
 ## 验证
 
 ```bash
-node --test tests/                 # 全量 173 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
+node --test tests/                 # 全量 174 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
 CFOP_QUICK=1 node --test tests/    # 快速：同一套断言，回归缩为 4 seed × 25 局（约 1 分钟）
 node tools/gen_ll_tables.js        # 严格校验并重建 OLL/PLL 表（失败即 throw；产物应与仓库一致）
 python tools/build.py              # 重建单文件 index.html

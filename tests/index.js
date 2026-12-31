@@ -11,6 +11,7 @@ require('./animation.test.js');
 require('./scramble.test.js');
 require('./render.test.js');
 require('./deploy.test.js');
+require('./deploy_check.test.js');
 require('./camera.test.js');
 require('./camera_accuracy.test.js');
 require('./camera_blind.test.js');
