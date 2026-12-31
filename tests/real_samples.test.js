@@ -209,6 +209,10 @@ test('real photo offline harness: browser upload scale (360) and full resolution
   assert.equal(r360.cells, 54);
   assert.equal(r360.cellAccuracy, 1, '360 upload path: 54/54 cells');
   assert.equal(r360.faceDetectAccuracy, 1, '360 upload path: 6/6 face identities');
+  assert.equal(r360.faceAllCorrectRate, 1, '360 upload path: 6/6 faces have all 9 cells correct');
+  assert.equal(r360.faceOkRate, 0.5, '360 upload path: 3/6 faces auto-ok (U,B,L)');
+  assert.equal(r360.faceReviewRate, 0.5, '360 upload path: 3/6 faces in review (D,F,R) - not an error rate');
+  assert.equal(r360.faceFailRate, 0, '360 upload path: 0 fail faces');
   assert.equal(r360.full54ColorRate, 1);
   assert.equal(r360.full54Rate, 1);
   assert.equal(r360.legalRebuildRate, 1, 'legal Cubie rebuild equals the hand-labelled truth');
@@ -224,6 +228,10 @@ test('real photo offline harness: browser upload scale (360) and full resolution
   const rFull = realEval.evaluateDataset(MANIFEST, { uploadMaxSide: 0, solve: true });
   assert.equal(rFull.cellAccuracy, 1, 'full resolution: 54/54 cells');
   assert.equal(rFull.faceDetectAccuracy, 1);
+  assert.equal(rFull.faceAllCorrectRate, 1, 'full resolution: 6/6 faces all 9 cells correct');
+  assert.equal(rFull.faceOkRate, Math.round((4 / 6) * 10000) / 10000, 'full resolution: 4/6 faces auto-ok');
+  assert.equal(rFull.faceReviewRate, Math.round((2 / 6) * 10000) / 10000, 'full resolution: 2/6 faces in review (D,R)');
+  assert.equal(rFull.faceFailRate, 0);
   assert.equal(rFull.full54Rate, 1);
   assert.equal(rFull.legalRebuildRate, 1);
   assert.equal(rFull.legalWrongRuns, 0);
@@ -278,6 +286,8 @@ test('real photo upload UI flow: shuffled import, review faces need confirmation
       }
     }
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'as-is', 'real photos are 0 deg: orientation inference keeps them unchanged');
+    assert.equal(app.lastOrientation.autoApplied, false);
     assert.equal(CubeCamera.faceletString(app.cube.getFacelets()), TRUTH_STRING, 'reconstructed 3D cube equals truth');
     assert.deepEqual(app.cube.getFacelets(), truthFacelets);
     const solve = CubeSolverCFOP.solve(app.cube);

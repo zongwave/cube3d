@@ -1200,6 +1200,272 @@
   }
 
   // ---------------------------------------------------------------------
+  // Six-face joint orientation inference (Issue #4 P0/P1/P2)
+  // ---------------------------------------------------------------------
+  // Each face grid may have been scanned in any of four in-plane rotations
+  // (0/90/180/270 degrees clockwise).  resolveCubeOrientation() enumerates
+  // the orientation combinations over a set of "unknown" faces (default:
+  // all six -> at most 4^6 = 4096) with edge/corner topology pruning, and
+  // runs every surviving combination through the same full assembleCube
+  // legality gate (colour counts, centres, piece identity + uniqueness,
+  // twist/flip sums, parity and Cubie rebuild readback).
+  //
+  // Decision contract (fail closed):
+  //   * exactly one distinct legal cube state -> 'unique' (selected)
+  //   * zero legal states                     -> 'none'
+  //   * two or more distinct legal states     -> 'ambiguous' (never pick one)
+  //   * budget (maxCombos / maxNodes) hit before the search finished
+  //                                            -> 'incomplete' (never claim unique)
+  //   * missing / malformed face grids        -> 'incomplete'
+  // Turn combinations that rebuild the same 54-facelet state (uniform or
+  // symmetric faces) count as ONE state; the representative with the fewest
+  // turns (DFS order 0,1,2,3) is kept.
+  //
+  // Orientation inference is orthogonal to colour calibration: it can only
+  // relabel the nine stickers within each face.  A misclassified sticker
+  // colour cannot be repaired by rotating faces and ends up 'none' /
+  // 'ambiguous' rather than a legal-but-wrong orientation.
+  function resolveCubeOrientation(faces, opts) {
+    opts = opts || {};
+    var i, k, f;
+    var base = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var arr = flattenFace(faces && faces[f]);
+      if (!arr || arr.length !== 9) {
+        return {
+          ok: false, status: 'incomplete', selected: null, legal: [], legalCount: 0,
+          distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: false,
+          unknownFaces: [], maxCombos: 0, maxNodes: 0,
+          errors: ['六面未齐或 ' + f + ' 面格数不是 9，无法推断面内方向']
+        };
+      }
+      base[f] = arr.slice();
+    }
+    // Which faces may be rotated?  Default: all six (4^6 = 4096 combos).
+    var unknown = [];
+    var allowed = (opts.unknownFaces && opts.unknownFaces.length) ? opts.unknownFaces : FACE_ORDER;
+    for (i = 0; i < allowed.length; i++) {
+      if (FACE_ORDER.indexOf(allowed[i]) >= 0 && unknown.indexOf(allowed[i]) < 0) unknown.push(allowed[i]);
+    }
+    if (!unknown.length) unknown = FACE_ORDER.slice();
+    var unknownSet = {};
+    for (i = 0; i < unknown.length; i++) unknownSet[unknown[i]] = true;
+    var fixedTurns = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var ft = (opts.fixedTurns && opts.fixedTurns[f] != null) ? Number(opts.fixedTurns[f]) : 0;
+      if (!isFinite(ft) || ft % 1 !== 0) ft = 0;
+      fixedTurns[f] = ((ft % 4) + 4) % 4;
+    }
+    var maxCombos = (opts.maxCombos != null) ? Number(opts.maxCombos) : 4096;
+    if (!isFinite(maxCombos) || maxCombos < 1) maxCombos = 4096;
+    var maxNodes = (opts.maxNodes != null) ? Number(opts.maxNodes) : 200000;
+    if (!isFinite(maxNodes) || maxNodes < 1) maxNodes = 200000;
+    var maxLegal = (opts.maxLegal != null) ? Number(opts.maxLegal) : 16;
+    if (!isFinite(maxLegal) || maxLegal < 1) maxLegal = 16;
+
+    // Rotation-invariant pre-checks: centres stay in the centre cell and the
+    // global colour histogram does not change under in-plane rotations.
+    var centreErr = [];
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      if (base[f][4] !== f) centreErr.push('中心块颜色与面不符：' + f + ' 面中心为 ' + base[f][4] + '，应为 ' + f);
+    }
+    var counts = {};
+    for (i = 0; i < COLORS.length; i++) counts[COLORS[i]] = 0;
+    var badCells = 0;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      for (k = 0; k < 9; k++) {
+        var c = base[FACE_ORDER[i]][k];
+        if (counts.hasOwnProperty(c)) counts[c]++;
+        else badCells++;
+      }
+    }
+    var countErr = [];
+    if (badCells) countErr.push('有 ' + badCells + ' 格颜色未识别或非法');
+    for (i = 0; i < COLORS.length; i++) {
+      if (counts[COLORS[i]] !== 9) countErr.push('颜色 ' + COLORS[i] + ' 出现 ' + counts[COLORS[i]] + ' 次（应为 9 次）');
+    }
+    if (centreErr.length || countErr.length) {
+      return {
+        ok: false, status: 'none', selected: null, legal: [], legalCount: 0,
+        distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: true,
+        unknownFaces: unknown.slice(), maxCombos: maxCombos, maxNodes: maxNodes,
+        errors: centreErr.concat(countErr),
+        reason: centreErr.length ? 'centre' : 'colour-count'
+      };
+    }
+
+    var rot = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      rot[f] = [
+        base[f].slice(),
+        rotateGrid(base[f], 1),
+        rotateGrid(base[f], 2),
+        rotateGrid(base[f], 3)
+      ];
+    }
+    var FACE_INDEX = {};
+    for (i = 0; i < FACE_ORDER.length; i++) FACE_INDEX[FACE_ORDER[i]] = i;
+
+    // Topology pruning: a piece (edge / corner) can only be evaluated once
+    // all faces it touches have been assigned.  A piece whose colour set is
+    // not one of the 12 edges / 8 corners - or that repeats a piece already
+    // placed - prunes the whole subtree.
+    var readyAt = [];
+    for (i = 0; i <= FACE_ORDER.length; i++) readyAt.push([]);
+    for (i = 0; i < EDGES.length; i++) {
+      var ed = EDGES[i];
+      var edmax = 0;
+      for (k = 0; k < ed.faces.length; k++) edmax = Math.max(edmax, FACE_INDEX[ed.faces[k]]);
+      readyAt[edmax].push({ kind: 'edge', name: ed.name, faces: ed.faces, rcs: ed.rc, home: EDGE_HOME });
+    }
+    for (i = 0; i < CORNERS.length; i++) {
+      var cn = CORNERS[i];
+      var cnmax = 0;
+      for (k = 0; k < cn.faces.length; k++) cnmax = Math.max(cnmax, FACE_INDEX[cn.faces[k]]);
+      readyAt[cnmax].push({ kind: 'corner', name: cn.name, faces: cn.faces, rcs: cn.rc, home: CORNER_HOME });
+    }
+
+    var totalCombos = 1;
+    for (i = 0; i < FACE_ORDER.length; i++) if (unknownSet[FACE_ORDER[i]]) totalCombos *= 4;
+
+    var nodes = 0, searchedCombos = 0, complete = true;
+    var seenEdges = {}, seenCorners = {};
+    var distinct = {}, distinctCount = 0, legalCount = 0, legalList = [];
+    var curTurns = [0, 0, 0, 0, 0, 0];
+    var curGrids = [null, null, null, null, null, null];
+
+    function checkReady(depth, addedE, addedC) {
+      var rp = readyAt[depth];
+      for (var pi = 0; pi < rp.length; pi++) {
+        var pc = rp[pi];
+        var cols = [];
+        for (var ci = 0; ci < pc.faces.length; ci++) {
+          var fi2 = FACE_INDEX[pc.faces[ci]];
+          var grid = curGrids[fi2];
+          cols.push(grid[pc.rcs[ci][0] * 3 + pc.rcs[ci][1]]);
+        }
+        cols.sort();
+        var key = cols.join('');
+        if (pc.home[key] === undefined) return false;
+        if (pc.kind === 'edge') {
+          if (seenEdges[key]) return false;
+          seenEdges[key] = true; addedE.push(key);
+        } else {
+          if (seenCorners[key]) return false;
+          seenCorners[key] = true; addedC.push(key);
+        }
+      }
+      return true;
+    }
+
+    function dfs(depth) {
+      if (!complete) return;
+      if (depth === FACE_ORDER.length) {
+        if (searchedCombos >= maxCombos) { complete = false; return; }
+        searchedCombos++;
+        var cand = {};
+        var q;
+        for (q = 0; q < FACE_ORDER.length; q++) cand[FACE_ORDER[q]] = curGrids[q];
+        var out = assembleCube(cand);
+        if (out.ok) {
+          legalCount++;
+          if (!distinct[out.faceletString]) {
+            var rec = {
+              turns: {}, degrees: {},
+              faces: out.faces, faceletString: out.faceletString,
+              state: out.state, model: out.model
+            };
+            var nonzero = 0;
+            for (q = 0; q < FACE_ORDER.length; q++) {
+              var t = curTurns[q];
+              rec.turns[FACE_ORDER[q]] = t;
+              rec.degrees[FACE_ORDER[q]] = t * 90;
+              if (t) nonzero++;
+            }
+            rec.rotatedFaceCount = nonzero;
+            distinct[out.faceletString] = rec;
+            distinctCount++;
+            if (legalList.length < maxLegal) {
+              legalList.push({
+                turns: rec.turns, degrees: rec.degrees,
+                faceletString: rec.faceletString, rotatedFaceCount: nonzero
+              });
+            }
+          }
+        }
+        return;
+      }
+      nodes++;
+      if (nodes > maxNodes) { complete = false; return; }
+      var ff = FACE_ORDER[depth];
+      var tlist = unknownSet[ff] ? [0, 1, 2, 3] : [fixedTurns[ff]];
+      for (var ti = 0; ti < tlist.length; ti++) {
+        var t2 = tlist[ti];
+        curTurns[depth] = t2;
+        curGrids[depth] = rot[ff][t2];
+        var addedE = [], addedC = [];
+        var okd = checkReady(depth, addedE, addedC);
+        if (okd) dfs(depth + 1);
+        for (var ei = 0; ei < addedE.length; ei++) delete seenEdges[addedE[ei]];
+        for (var ci2 = 0; ci2 < addedC.length; ci2++) delete seenCorners[addedC[ci2]];
+        if (!complete) break;
+      }
+    }
+    dfs(0);
+
+    var status;
+    var errors = [];
+    if (!complete) {
+      status = 'incomplete';
+      errors.push('方向联合推断未完成（达到搜索资源上限：nodes=' + nodes + '/' + maxNodes +
+        '，combos=' + searchedCombos + '/' + maxCombos + '），无法证明唯一合法解，已拒绝载入。');
+    } else if (distinctCount === 1) {
+      status = 'unique';
+    } else if (distinctCount === 0) {
+      status = 'none';
+      errors.push('0°/90°/180°/270° 面内方向联合搜索（' + searchedCombos + ' 个组合）没有任何合法魔方：请检查颜色录入、面身份或重拍。');
+    } else {
+      status = 'ambiguous';
+      errors.push('方向联合推断存在歧义：' + distinctCount + ' 个不同的合法魔方状态（共 ' + legalCount +
+        ' 个合法旋转组合），无法唯一确定六面面内方向（合法 ≠ 唯一正确），系统不会任选其一。');
+    }
+    var selected = null;
+    if (status === 'unique') {
+      for (var key2 in distinct) {
+        if (Object.prototype.hasOwnProperty.call(distinct, key2)) { selected = distinct[key2]; break; }
+      }
+      if (selected) {
+        selected.ok = true;
+        selected.autoRotated = selected.rotatedFaceCount > 0;
+        selected.rotatedFaces = [];
+        for (i = 0; i < FACE_ORDER.length; i++) {
+          if (selected.turns[FACE_ORDER[i]]) selected.rotatedFaces.push(FACE_ORDER[i]);
+        }
+      }
+    }
+    return {
+      ok: status === 'unique',
+      status: status,
+      unknownFaces: unknown.slice(),
+      totalCombos: totalCombos,
+      searchedCombos: searchedCombos,
+      nodes: nodes,
+      complete: complete,
+      maxCombos: maxCombos,
+      maxNodes: maxNodes,
+      legalCount: legalCount,
+      distinctStates: distinctCount,
+      legal: legalList,
+      selected: selected,
+      errors: errors
+    };
+  }
+
+  // ---------------------------------------------------------------------
   // Facelet geometry (model chart, WCA white-top / green-front)
   // ---------------------------------------------------------------------
   // Model facelet (r, c) for a 3D position p on `face` — identical to
@@ -2391,6 +2657,7 @@
     detectFaceBest: detectFaceBest,
     resolveCubeCandidates: resolveCubeCandidates,
     resolveFaceRotation: resolveFaceRotation,
+    resolveCubeOrientation: resolveCubeOrientation,
     CUBE_RESOLVE_MARGIN: CUBE_RESOLVE_MARGIN,
     CALIB_GRID: CALIB_GRID,
     CALIB_GRID_LEGACY: CALIB_GRID_LEGACY,

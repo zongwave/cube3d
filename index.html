@@ -5038,6 +5038,230 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         : (status === 'ambiguous' ? ['0°/90°/180°/270° 中有 ' + legal.length + ' 种旋转都合法，无法唯一确定方向'] : [])
     };
   }
+  function resolveCubeOrientation(faces, opts) {
+    opts = opts || {};
+    var i, k, f;
+    var base = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var arr = flattenFace(faces && faces[f]);
+      if (!arr || arr.length !== 9) {
+        return {
+          ok: false, status: 'incomplete', selected: null, legal: [], legalCount: 0,
+          distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: false,
+          unknownFaces: [], maxCombos: 0, maxNodes: 0,
+          errors: ['六面未齐或 ' + f + ' 面格数不是 9，无法推断面内方向']
+        };
+      }
+      base[f] = arr.slice();
+    }
+    var unknown = [];
+    var allowed = (opts.unknownFaces && opts.unknownFaces.length) ? opts.unknownFaces : FACE_ORDER;
+    for (i = 0; i < allowed.length; i++) {
+      if (FACE_ORDER.indexOf(allowed[i]) >= 0 && unknown.indexOf(allowed[i]) < 0) unknown.push(allowed[i]);
+    }
+    if (!unknown.length) unknown = FACE_ORDER.slice();
+    var unknownSet = {};
+    for (i = 0; i < unknown.length; i++) unknownSet[unknown[i]] = true;
+    var fixedTurns = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      var ft = (opts.fixedTurns && opts.fixedTurns[f] != null) ? Number(opts.fixedTurns[f]) : 0;
+      if (!isFinite(ft) || ft % 1 !== 0) ft = 0;
+      fixedTurns[f] = ((ft % 4) + 4) % 4;
+    }
+    var maxCombos = (opts.maxCombos != null) ? Number(opts.maxCombos) : 4096;
+    if (!isFinite(maxCombos) || maxCombos < 1) maxCombos = 4096;
+    var maxNodes = (opts.maxNodes != null) ? Number(opts.maxNodes) : 200000;
+    if (!isFinite(maxNodes) || maxNodes < 1) maxNodes = 200000;
+    var maxLegal = (opts.maxLegal != null) ? Number(opts.maxLegal) : 16;
+    if (!isFinite(maxLegal) || maxLegal < 1) maxLegal = 16;
+    var centreErr = [];
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      if (base[f][4] !== f) centreErr.push('中心块颜色与面不符：' + f + ' 面中心为 ' + base[f][4] + '，应为 ' + f);
+    }
+    var counts = {};
+    for (i = 0; i < COLORS.length; i++) counts[COLORS[i]] = 0;
+    var badCells = 0;
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      for (k = 0; k < 9; k++) {
+        var c = base[FACE_ORDER[i]][k];
+        if (counts.hasOwnProperty(c)) counts[c]++;
+        else badCells++;
+      }
+    }
+    var countErr = [];
+    if (badCells) countErr.push('有 ' + badCells + ' 格颜色未识别或非法');
+    for (i = 0; i < COLORS.length; i++) {
+      if (counts[COLORS[i]] !== 9) countErr.push('颜色 ' + COLORS[i] + ' 出现 ' + counts[COLORS[i]] + ' 次（应为 9 次）');
+    }
+    if (centreErr.length || countErr.length) {
+      return {
+        ok: false, status: 'none', selected: null, legal: [], legalCount: 0,
+        distinctStates: 0, searchedCombos: 0, totalCombos: 0, nodes: 0, complete: true,
+        unknownFaces: unknown.slice(), maxCombos: maxCombos, maxNodes: maxNodes,
+        errors: centreErr.concat(countErr),
+        reason: centreErr.length ? 'centre' : 'colour-count'
+      };
+    }
+    var rot = {};
+    for (i = 0; i < FACE_ORDER.length; i++) {
+      f = FACE_ORDER[i];
+      rot[f] = [
+        base[f].slice(),
+        rotateGrid(base[f], 1),
+        rotateGrid(base[f], 2),
+        rotateGrid(base[f], 3)
+      ];
+    }
+    var FACE_INDEX = {};
+    for (i = 0; i < FACE_ORDER.length; i++) FACE_INDEX[FACE_ORDER[i]] = i;
+    var readyAt = [];
+    for (i = 0; i <= FACE_ORDER.length; i++) readyAt.push([]);
+    for (i = 0; i < EDGES.length; i++) {
+      var ed = EDGES[i];
+      var edmax = 0;
+      for (k = 0; k < ed.faces.length; k++) edmax = Math.max(edmax, FACE_INDEX[ed.faces[k]]);
+      readyAt[edmax].push({ kind: 'edge', name: ed.name, faces: ed.faces, rcs: ed.rc, home: EDGE_HOME });
+    }
+    for (i = 0; i < CORNERS.length; i++) {
+      var cn = CORNERS[i];
+      var cnmax = 0;
+      for (k = 0; k < cn.faces.length; k++) cnmax = Math.max(cnmax, FACE_INDEX[cn.faces[k]]);
+      readyAt[cnmax].push({ kind: 'corner', name: cn.name, faces: cn.faces, rcs: cn.rc, home: CORNER_HOME });
+    }
+    var totalCombos = 1;
+    for (i = 0; i < FACE_ORDER.length; i++) if (unknownSet[FACE_ORDER[i]]) totalCombos *= 4;
+    var nodes = 0, searchedCombos = 0, complete = true;
+    var seenEdges = {}, seenCorners = {};
+    var distinct = {}, distinctCount = 0, legalCount = 0, legalList = [];
+    var curTurns = [0, 0, 0, 0, 0, 0];
+    var curGrids = [null, null, null, null, null, null];
+    function checkReady(depth, addedE, addedC) {
+      var rp = readyAt[depth];
+      for (var pi = 0; pi < rp.length; pi++) {
+        var pc = rp[pi];
+        var cols = [];
+        for (var ci = 0; ci < pc.faces.length; ci++) {
+          var fi2 = FACE_INDEX[pc.faces[ci]];
+          var grid = curGrids[fi2];
+          cols.push(grid[pc.rcs[ci][0] * 3 + pc.rcs[ci][1]]);
+        }
+        cols.sort();
+        var key = cols.join('');
+        if (pc.home[key] === undefined) return false;
+        if (pc.kind === 'edge') {
+          if (seenEdges[key]) return false;
+          seenEdges[key] = true; addedE.push(key);
+        } else {
+          if (seenCorners[key]) return false;
+          seenCorners[key] = true; addedC.push(key);
+        }
+      }
+      return true;
+    }
+    function dfs(depth) {
+      if (!complete) return;
+      if (depth === FACE_ORDER.length) {
+        if (searchedCombos >= maxCombos) { complete = false; return; }
+        searchedCombos++;
+        var cand = {};
+        var q;
+        for (q = 0; q < FACE_ORDER.length; q++) cand[FACE_ORDER[q]] = curGrids[q];
+        var out = assembleCube(cand);
+        if (out.ok) {
+          legalCount++;
+          if (!distinct[out.faceletString]) {
+            var rec = {
+              turns: {}, degrees: {},
+              faces: out.faces, faceletString: out.faceletString,
+              state: out.state, model: out.model
+            };
+            var nonzero = 0;
+            for (q = 0; q < FACE_ORDER.length; q++) {
+              var t = curTurns[q];
+              rec.turns[FACE_ORDER[q]] = t;
+              rec.degrees[FACE_ORDER[q]] = t * 90;
+              if (t) nonzero++;
+            }
+            rec.rotatedFaceCount = nonzero;
+            distinct[out.faceletString] = rec;
+            distinctCount++;
+            if (legalList.length < maxLegal) {
+              legalList.push({
+                turns: rec.turns, degrees: rec.degrees,
+                faceletString: rec.faceletString, rotatedFaceCount: nonzero
+              });
+            }
+          }
+        }
+        return;
+      }
+      nodes++;
+      if (nodes > maxNodes) { complete = false; return; }
+      var ff = FACE_ORDER[depth];
+      var tlist = unknownSet[ff] ? [0, 1, 2, 3] : [fixedTurns[ff]];
+      for (var ti = 0; ti < tlist.length; ti++) {
+        var t2 = tlist[ti];
+        curTurns[depth] = t2;
+        curGrids[depth] = rot[ff][t2];
+        var addedE = [], addedC = [];
+        var okd = checkReady(depth, addedE, addedC);
+        if (okd) dfs(depth + 1);
+        for (var ei = 0; ei < addedE.length; ei++) delete seenEdges[addedE[ei]];
+        for (var ci2 = 0; ci2 < addedC.length; ci2++) delete seenCorners[addedC[ci2]];
+        if (!complete) break;
+      }
+    }
+    dfs(0);
+    var status;
+    var errors = [];
+    if (!complete) {
+      status = 'incomplete';
+      errors.push('方向联合推断未完成（达到搜索资源上限：nodes=' + nodes + '/' + maxNodes +
+        '，combos=' + searchedCombos + '/' + maxCombos + '），无法证明唯一合法解，已拒绝载入。');
+    } else if (distinctCount === 1) {
+      status = 'unique';
+    } else if (distinctCount === 0) {
+      status = 'none';
+      errors.push('0°/90°/180°/270° 面内方向联合搜索（' + searchedCombos + ' 个组合）没有任何合法魔方：请检查颜色录入、面身份或重拍。');
+    } else {
+      status = 'ambiguous';
+      errors.push('方向联合推断存在歧义：' + distinctCount + ' 个不同的合法魔方状态（共 ' + legalCount +
+        ' 个合法旋转组合），无法唯一确定六面面内方向（合法 ≠ 唯一正确），系统不会任选其一。');
+    }
+    var selected = null;
+    if (status === 'unique') {
+      for (var key2 in distinct) {
+        if (Object.prototype.hasOwnProperty.call(distinct, key2)) { selected = distinct[key2]; break; }
+      }
+      if (selected) {
+        selected.ok = true;
+        selected.autoRotated = selected.rotatedFaceCount > 0;
+        selected.rotatedFaces = [];
+        for (i = 0; i < FACE_ORDER.length; i++) {
+          if (selected.turns[FACE_ORDER[i]]) selected.rotatedFaces.push(FACE_ORDER[i]);
+        }
+      }
+    }
+    return {
+      ok: status === 'unique',
+      status: status,
+      unknownFaces: unknown.slice(),
+      totalCombos: totalCombos,
+      searchedCombos: searchedCombos,
+      nodes: nodes,
+      complete: complete,
+      maxCombos: maxCombos,
+      maxNodes: maxNodes,
+      legalCount: legalCount,
+      distinctStates: distinctCount,
+      legal: legalList,
+      selected: selected,
+      errors: errors
+    };
+  }
   function faceletRC(face, p) {
     var x = p[0], y = p[1], z = p[2];
     if (face === 'U') return [1 - z, x + 1];
@@ -6083,6 +6307,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     detectFaceBest: detectFaceBest,
     resolveCubeCandidates: resolveCubeCandidates,
     resolveFaceRotation: resolveFaceRotation,
+    resolveCubeOrientation: resolveCubeOrientation,
     CUBE_RESOLVE_MARGIN: CUBE_RESOLVE_MARGIN,
     CALIB_GRID: CALIB_GRID,
     CALIB_GRID_LEGACY: CALIB_GRID_LEGACY,
@@ -8654,6 +8879,49 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     this.renderCameraUI();
     return true;
   };
+  CubeApp.prototype.cameraApplyFaceRotation = function (face, turns, degrees, opts) {
+    opts = opts || {};
+    var cam = this.camera;
+    var e = cam.faces[face];
+    if (!e || !CAMERA) return false;
+    turns = ((Number(turns) | 0) % 4 + 4) % 4;
+    var eColorFlat = this.cameraFlatGrid(e.colors);
+    if (!eColorFlat) return false;
+    var newColors;
+    if (opts.modelGrid && opts.modelGrid.length === 9 && !Array.isArray(opts.modelGrid[0])) {
+      newColors = opts.modelGrid.slice();
+    } else {
+      newColors = turns === 0 ? eColorFlat.slice() : CAMERA.rotateGrid(eColorFlat, turns);
+    }
+    e.colors = newColors;
+    var pmap = (CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(face, this.cameraGuideUp(face)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    var newPhoto = new Array(9);
+    for (var k = 0; k < 9; k++) newPhoto[k] = newColors[pmap[k]];
+    e.photoColors = newPhoto;
+    var eConfFlat = this.cameraFlatGrid(e.confidences);
+    if (eConfFlat) e.confidences = turns === 0 ? eConfFlat.slice() : CAMERA.rotateGrid(eConfFlat, turns);
+    var eUncFlat = this.cameraFlatGrid(e.uncertain);
+    if (eUncFlat) e.uncertain = turns === 0 ? eUncFlat.slice() : CAMERA.rotateGrid(eUncFlat, turns);
+    var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
+    var complete = true, allConf = true, low = [];
+    for (var c = 0; c < 9; c++) {
+      if (!e.colors[c]) complete = false;
+      var cf = (e.confidences && e.confidences[c]) || 0;
+      if (!cf || cf < CONF || (e.uncertain && e.uncertain[c])) { allConf = false; if (e.colors[c]) low.push(c); }
+    }
+    e.centerOk = e.colors[4] === face;
+    e.lowConfidence = low;
+    e.ok = complete && e.centerOk && !e.blurred && allConf;
+    e.needsConfirm = !e.ok && complete && e.centerOk && !e.blurred;
+    e.status = e.ok ? 'ok' : (e.needsConfirm ? 'review' : 'fail');
+    e.userEdited = true;
+    e.autoRotated = true;
+    e.rotationTurns = turns;
+    e.rotationDegrees = degrees;
+    e.warnings = [opts.warning || ('已自动校正 ' + face + ' 面面内方向（顺时针旋转 ' + degrees + '°），六面合法性校验通过' +
+      (e.ok ? '' : '；本面仍需确认或改色'))];
+    return true;
+  };
   CubeApp.prototype.cameraAutoRotateFace = function (face) {
     if (!CAMERA || !CAMERA.resolveFaceRotation) {
       this.cameraSetStatus('扫描模块未加载，无法推断面内方向。');
@@ -8714,38 +8982,15 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     var sel = r.selected;
     var e = cam.faces[face];
-    var eColorFlat = this.cameraFlatGrid(e.colors);
-    if (eColorFlat) e.colors = eColorFlat;
     var turns = sel.turns;
     var degrees = sel.degrees;
-    var newColors = sel.faces[face].slice();
-    e.colors = newColors;
-    var pmap = (CAMERA.photoToModelIndex) ? CAMERA.photoToModelIndex(face, this.cameraGuideUp(face)) : [0, 1, 2, 3, 4, 5, 6, 7, 8];
-    var newPhoto = new Array(9);
-    for (var k = 0; k < 9; k++) newPhoto[k] = newColors[pmap[k]];
-    e.photoColors = newPhoto;
-    var eConfFlat = this.cameraFlatGrid(e.confidences);
-    if (eConfFlat) e.confidences = CAMERA.rotateGrid(eConfFlat, turns);
-    var eUncFlat = this.cameraFlatGrid(e.uncertain);
-    if (eUncFlat) e.uncertain = CAMERA.rotateGrid(eUncFlat, turns);
-    var CONF = (CAMERA && CAMERA.CONFIDENCE_MIN) || 0.45;
-    var complete = true, allConf = true, low = [];
-    for (var c = 0; c < 9; c++) {
-      if (!e.colors[c]) complete = false;
-      var cf = (e.confidences && e.confidences[c]) || 0;
-      if (!cf || cf < CONF || (e.uncertain && e.uncertain[c])) { allConf = false; if (e.colors[c]) low.push(c); }
+    if (!this.cameraApplyFaceRotation(face, turns, degrees, { modelGrid: sel.faces[face] })) {
+      cam.errors = ['自动校正 ' + face + ' 面方向失败：无法写回旋转后的网格。'];
+      this.cameraSetStatus(face + ' 面自动校正方向失败：无法写回旋转后的网格。');
+      this.renderCameraUI();
+      return false;
     }
-    e.centerOk = e.colors[4] === face;
-    e.lowConfidence = low;
-    e.ok = complete && e.centerOk && !e.blurred && allConf;
-    e.needsConfirm = !e.ok && complete && e.centerOk && !e.blurred;
-    e.status = e.ok ? 'ok' : (e.needsConfirm ? 'review' : 'fail');
-    e.userEdited = true;
-    e.autoRotated = true;
-    e.rotationTurns = turns;
-    e.rotationDegrees = degrees;
-    e.warnings = ['已自动校正 ' + face + ' 面面内方向（顺时针旋转 ' + degrees + '°），六面合法性校验通过' +
-      (e.ok ? '' : '；本面仍需确认或改色')];
+    e = cam.faces[face];
     cam.errors = [];
     cam.activeFace = face;
     this.cameraSetStatus(face + ' 面已自动校正方向 ✓（顺时针旋转 ' + degrees + '°）：六面合法性校验通过' +
@@ -8818,12 +9063,83 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       this.renderCameraUI();
       return false;
     }
+    var orientationInfo = null;
+    this.lastOrientation = null;
     if (!out.ok) {
-      cam.errors = out.errors.slice();
-      this.cameraSetStatus('识别结果未通过合法性校验：请根据下方错误提示点击对应面手动修正贴纸，或重拍该面。');
-      this.renderCameraUI();
-      return false;
+      var ori = null;
+      try {
+        if (CAMERA.resolveCubeOrientation) ori = CAMERA.resolveCubeOrientation(modelFaces);
+      } catch (err2) {
+        cam.errors = ['方向自动推断出现内部错误：' + ((err2 && err2.message) || err2)];
+        this.cameraSetStatus('方向自动推断出现内部错误，已拒绝载入。');
+        this.renderCameraUI();
+        return false;
+      }
+      orientationInfo = ori ? {
+        status: ori.status,
+        complete: !!ori.complete,
+        distinctStates: ori.distinctStates || 0,
+        legalCount: ori.legalCount || 0,
+        totalCombos: ori.totalCombos || 0,
+        searchedCombos: ori.searchedCombos || 0,
+        nodes: ori.nodes || 0,
+        turns: ori.selected ? ori.selected.turns : null,
+        rotatedFaces: ori.selected ? ori.selected.rotatedFaces.slice() : [],
+        autoRotated: !!(ori.selected && ori.selected.autoRotated),
+        autoApplied: false
+      } : { status: 'unavailable', autoApplied: false };
+      if (ori && ori.status === 'unique' && ori.selected) {
+        for (var rf = 0; rf < CAMERA_FACES.length; rf++) {
+          var rface = CAMERA_FACES[rf];
+          var rturns = ori.selected.turns[rface] || 0;
+          if (!rturns) continue;
+          this.cameraApplyFaceRotation(rface, rturns, rturns * 90, {
+            modelGrid: ori.selected.faces[rface],
+            warning: '已自动推断 ' + rface + ' 面面内方向（顺时针旋转 ' + (rturns * 90) + '°），六面合法性校验通过'
+          });
+        }
+        out = {
+          ok: true,
+          errors: [],
+          warnings: [],
+          faces: ori.selected.faces,
+          faceletString: ori.selected.faceletString,
+          state: ori.selected.state,
+          model: ori.selected.model
+        };
+        orientationInfo.autoApplied = true;
+      } else {
+        this.lastOrientation = orientationInfo;
+        if (ori && ori.status === 'ambiguous') {
+          var candText = (ori.legal || []).map(function (l) {
+            var parts = [];
+            for (var ci3 = 0; ci3 < CAMERA_FACES.length; ci3++) {
+              var cf3 = CAMERA_FACES[ci3];
+              if (l.turns[cf3]) parts.push(cf3 + ' ' + l.degrees[cf3] + '°');
+            }
+            return parts.length ? parts.join(' / ') : '全部 0°';
+          }).join('；');
+          cam.errors = ['方向自动推断存在歧义：联合搜索得到 ' + ori.distinctStates +
+            ' 个不同的合法魔方状态（' + candText + '），无法唯一确定六面面内方向（合法 ≠ 唯一正确）。' +
+            '系统不会任选其一：请手动旋转/核对对应面，或逐格确认后再试。'];
+          this.cameraSetStatus('方向自动推断未执行：存在 ' + ori.distinctStates +
+            ' 个合法方向组合，请手动确认方向（系统不会自动选择）。');
+        } else if (ori && ori.status === 'incomplete') {
+          cam.errors = (ori.errors && ori.errors.length) ? ori.errors.slice()
+            : ['方向自动推断未完成（达到搜索上限），已拒绝载入。'];
+          this.cameraSetStatus('方向自动推断未完成（达到资源上限），无法证明唯一解，已拒绝载入（fail closed）。');
+        } else {
+          cam.errors = out.errors.slice();
+          if (ori && ori.errors && ori.errors.length) cam.errors.push(ori.errors[0]);
+          this.cameraSetStatus('识别结果未通过合法性校验：0°/90°/180°/270° 面内方向联合推断也没有合法解；请根据下方错误提示点击对应面手动修正贴纸，或重拍该面。');
+        }
+        this.renderCameraUI();
+        return false;
+      }
+    } else {
+      orientationInfo = { status: 'as-is', complete: true, distinctStates: 1, legalCount: 1, autoRotated: false, rotatedFaces: [], turns: null, autoApplied: false };
     }
+    this.lastOrientation = orientationInfo;
     this.stopAuto();
     this.animation = null;
     this.queue = [];
@@ -8846,7 +9162,17 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     cam.faces = { U: null, D: null, F: null, B: null, L: null, R: null };
     cam.uploads = [];
     this.closeCamera();
-    this.toast(this.mode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」');
+    var toastMsg = this.mode === 'solved' ? '识别成功：魔方已是复原状态' : '识别成功：已载入 3D 魔方，可点击「自动复原」';
+    if (orientationInfo && orientationInfo.autoApplied && orientationInfo.rotatedFaces && orientationInfo.rotatedFaces.length) {
+      var rotText = [];
+      for (var rti = 0; rti < orientationInfo.rotatedFaces.length; rti++) {
+        var rtf = orientationInfo.rotatedFaces[rti];
+        rotText.push(rtf + ' ' + (orientationInfo.turns[rtf] * 90) + '°');
+      }
+      toastMsg = '识别成功：已自动推断 ' + rotText.join(' / ') + ' 面内方向并载入 3D 魔方' +
+        (this.mode === 'solved' ? '（魔方已是复原状态）' : '，可点击「自动复原」');
+    }
+    this.toast(toastMsg);
     this.updateHUD();
     return true;
   };

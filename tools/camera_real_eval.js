@@ -424,6 +424,7 @@ function evaluateCube(cube, options, solverCache) {
   var faceRecords = [];
   var wrongDetail = [];
   var cellsCorrect = 0, faceDetectCorrect = 0, silentWrong = 0;
+  var faceAllCorrect = 0, faceOk = 0, faceReview = 0, faceFail = 0;
   var statusCounts = { ok: 0, review: 0, fail: 0 };
   var allAutoOk = true;
   var autoResults = {}, fixedResults = {};
@@ -477,6 +478,10 @@ function evaluateCube(cube, options, solverCache) {
       }
     }
     if (autoRes.face === f) faceDetectCorrect++;
+    if (wrong === 0) faceAllCorrect++;
+    if (autoEff.status === 'ok') faceOk++;
+    else if (autoEff.status === 'review') faceReview++;
+    else faceFail++;
     statusCounts[autoEff.status] = (statusCounts[autoEff.status] || 0) + 1;
     if (autoEff.status !== 'ok') allAutoOk = false;
     var autoWrong = 0;
@@ -533,6 +538,10 @@ function evaluateCube(cube, options, solverCache) {
     full54Color: full54Color,
     full54: full54,
     faceDetectCorrect: faceDetectCorrect,
+    faceAllCorrect: faceAllCorrect,
+    faceOk: faceOk,
+    faceReview: faceReview,
+    faceFail: faceFail,
     silentWrong: silentWrong,
     allAutoOk: allAutoOk,
     statusCounts: statusCounts,
@@ -563,6 +572,7 @@ function evaluateDataset(manifestPath, options) {
   var failures = [];
   var agg = {
     runs: 0, faces: 0, cells: 0, cellsCorrect: 0, faceDetectCorrect: 0,
+    faceAllCorrect: 0, faceOk: 0, faceReview: 0, faceFail: 0,
     full54: 0, full54Color: 0, silentWrong: 0, allAutoOk: 0,
     legalRebuild: 0, legalWrong: 0, solveOkOnLegal: 0, truthEndToEnd: 0,
     ok: 0, review: 0, fail: 0,
@@ -587,6 +597,10 @@ function evaluateDataset(manifestPath, options) {
       agg.cells += 54;
       agg.cellsCorrect += rec.cellsCorrect;
       agg.faceDetectCorrect += rec.faceDetectCorrect;
+      agg.faceAllCorrect += rec.faceAllCorrect || 0;
+      agg.faceOk += rec.faceOk || 0;
+      agg.faceReview += rec.faceReview || 0;
+      agg.faceFail += rec.faceFail || 0;
       agg.full54 += rec.full54 ? 1 : 0;
       agg.full54Color += rec.full54Color ? 1 : 0;
       agg.silentWrong += rec.silentWrong;
@@ -622,6 +636,10 @@ function evaluateDataset(manifestPath, options) {
     cells: agg.cells,
     cellAccuracy: rate(agg.cellsCorrect, agg.cells),
     faceDetectAccuracy: rate(agg.faceDetectCorrect, agg.faces),
+    faceAllCorrectRate: rate(agg.faceAllCorrect, agg.faces),
+    faceOkRate: rate(agg.faceOk, agg.faces),
+    faceReviewRate: rate(agg.faceReview, agg.faces),
+    faceFailRate: rate(agg.faceFail, agg.faces),
     full54ColorRate: rate(agg.full54Color, agg.runs),
     full54Rate: rate(agg.full54, agg.runs),
     silentWrongFaces: agg.silentWrong,
@@ -676,6 +694,10 @@ function main() {
       ' profile=' + summary.calibrationProfile);
     console.log('cellAccuracy=' + pct(summary.cellAccuracy) +
       ' faceDetect=' + pct(summary.faceDetectAccuracy) +
+      ' faceAllCorrect=' + pct(summary.faceAllCorrectRate) +
+      ' faceOk=' + pct(summary.faceOkRate) +
+      ' faceReview=' + pct(summary.faceReviewRate) +
+      ' faceFail=' + pct(summary.faceFailRate) +
       ' full54Color=' + pct(summary.full54ColorRate) +
       ' full54=' + pct(summary.full54Rate) +
       ' legalRebuild=' + pct(summary.legalRebuildRate) +

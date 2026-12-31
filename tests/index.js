@@ -23,3 +23,4 @@ require('./app_camera.test.js');
 require('./app_feedback.test.js');
 require('./camera_rotation.test.js');
 require('./real_samples.test.js');
+require('./camera_orientation.test.js');
