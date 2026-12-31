@@ -141,16 +141,33 @@ async function main() {
   }
   if (!liveOk) fail('live ' + SITE_URL + ' does not match local index.html within ' + opts.wait + 's');
 
-  // 2) mirror copy on the user site repository
+  // 2) mirror copy on the user site repository.  raw.githubusercontent.com
+  //    sits behind a CDN that can lag a few minutes after a push, so the
+  //    authoritative check is the GitHub contents API (fresh); raw is only
+  //    used as a fallback when the API is unavailable.
   if (!opts.noMirror) {
     try {
-      const mirror = await getBytes('https://raw.githubusercontent.com/' + MIRROR_REPO + '/' + MIRROR_BRANCH + '/' + MIRROR_PATH);
+      let mirror = null;
+      let via = '';
+      try {
+        const rec = await getJson('https://api.github.com/repos/' + MIRROR_REPO + '/contents/' + MIRROR_PATH + '?ref=' + MIRROR_BRANCH, opts.token);
+        if (rec && rec.content) {
+          mirror = Buffer.from(rec.content, 'base64');
+          via = 'contents API';
+        }
+      } catch (eApi) {
+        log('... mirror contents API: ' + eApi.message);
+      }
+      if (!mirror) {
+        mirror = await getBytes('https://raw.githubusercontent.com/' + MIRROR_REPO + '/' + MIRROR_BRANCH + '/' + MIRROR_PATH);
+        via = 'raw';
+      }
       const mirrorSha = sha256(mirror);
       const mirrorStamp = extractBuildStamp(mirror.toString('utf8'));
       if (mirrorSha === localSha && mirrorStamp === localStamp) {
-        pass('mirror ' + MIRROR_REPO + ':' + MIRROR_PATH + ': ' + mirror.length + ' bytes, stamp ' + mirrorStamp + ' (identical to local)');
+        pass('mirror ' + MIRROR_REPO + ':' + MIRROR_PATH + ' (' + via + '): ' + mirror.length + ' bytes, stamp ' + mirrorStamp + ' (identical to local)');
       } else {
-        fail('mirror ' + MIRROR_REPO + ':' + MIRROR_PATH + ' differs (' + mirror.length + ' bytes, stamp ' + mirrorStamp + ') - copy index.html and push to ' + MIRROR_REPO + ' main');
+        fail('mirror ' + MIRROR_REPO + ':' + MIRROR_PATH + ' (' + via + ') differs (' + mirror.length + ' bytes, stamp ' + mirrorStamp + ') - copy index.html and push to ' + MIRROR_REPO + ' main');
       }
     } catch (e) {
       fail('mirror ' + MIRROR_REPO + ':' + MIRROR_PATH + ': ' + e.message);
