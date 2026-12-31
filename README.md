@@ -142,7 +142,7 @@ cube3d/
 ## 部署与兼容性（GitHub Pages，Issue #4 P4）
 
 - **在线地址**：https://zongwave.github.io/cube3d/ —— GitHub Pages 配置为源分支 `main` / 根目录（legacy build，HTTPS 强制）；`index.html` 是唯一需要的文件，push 后自动重新部署。
-- **无服务器依赖 / 单文件**：所有 JS/CSS 内联在 `index.html`（约 477 KB / 488,020 字节，gzip 约 117 KB；`build.py` 会剥离整行注释与空行以控制体积）；no `<script src>` / `<link href>`（仅 `<link rel="icon" href="data:,">` 避免 `/favicon.ico` 404）、no `fetch`/`XHR`/`WebSocket`/`Service Worker`/动态 `import`、无绝对 URL、无根绝对路径 → 可直接放在任意静态托管的任意子路径下。
+- **无服务器依赖 / 单文件**：所有 JS/CSS 内联在 `index.html`（约 477 KB / 488,127 字节，gzip 约 117 KB；`build.py` 会剥离整行注释与空行以控制体积）；no `<script src>` / `<link href>`（仅 `<link rel="icon" href="data:,">` 避免 `/favicon.ico` 404）、no `fetch`/`XHR`/`WebSocket`/`Service Worker`/动态 `import`、无绝对 URL、无根绝对路径 → 可直接放在任意静态托管的任意子路径下。
 - **子路径 `/cube3d/`**：页面不依赖根路径；`?scramble= / ?moves= / ?method= / ?nosound=` 用 `URLSearchParams` 解析；「复制分享链接」用 `location.href.split('?')[0]` 保留子路径（`https://zongwave.github.io/cube3d/?scramble=...`）；无 history/hash 路由，刷新即按 URL 参数重建状态。
 - **刷新 / 错误恢复**：URL 中打乱/走法非法 → 回滚为复原态 + toast「URL 中的走法序列无效」并清空 `scrambleSeq/moveLog/timer`；未知 `method` 保持默认 CFOP；`localStorage` 被禁用时读写均有 try/catch；剪贴板不可用时 `window.prompt` 兜底，连 `prompt` 都不可用时退化为 toast 显示链接。
 - **HTTPS / localhost 约束**：`getUserMedia` 只在安全上下文使用（`window.isSecureContext`，旧浏览器退化为「`http:` 且非 localhost/127.0.0.1」判定）；不满足时不调用 `getUserMedia`，面板保持打开并提示改用「上传 6 张照片」/「内置模拟样例」。`file://` 直接打开可玩 3D 魔方，但摄像头不可用（同样走降级）。GitHub Pages 的 HTTPS 地址可直接用摄像头。

@@ -496,6 +496,24 @@ test('assembly is atomic + idempotent: failure leaves faces/cube untouched, fix+
     assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
     assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
   }
+  // 6) nested 3x3 colours with a stale centerOk flag (shape artifact, no
+  //    centerMismatch) are not blocked: the flattened centre cell is correct
+  //    (the repro harness in PR #6 builds entries this way).
+  {
+    const model = randomCubeModel(0x606005);
+    const app = makeApp();
+    fillFacesFromModel(app, model, { F: 1 });
+    const fl = model.getFacelets();
+    const flatF = fl.F[0].concat(fl.F[1], fl.F[2]);
+    const rotF = CubeCamera.rotateGrid(flatF, 1);
+    app.camera.faces.F.colors = [rotF.slice(0, 3), rotF.slice(3, 6), rotF.slice(6, 9)];
+    app.camera.faces.F.centerOk = false;
+    assert.equal(app.camera.faces.F.centerOk, false);
+    assert.equal(app.assembleCameraCube(), true, app.camera.errors.join('|'));
+    assert.equal(app.lastOrientation.status, 'unique');
+    assert.equal(app.lastOrientation.turns.F, 3);
+    assert.deepEqual(app.cube.getFacelets(), model.getFacelets());
+  }
   // 5) a review (low-confidence) face does not block: recorded in
   //    lastAssembly, toast mentions it, cube loads unchanged.
   {

@@ -2578,6 +2578,7 @@
           needsConfirm: !!srcEntry.needsConfirm,
           lowConfidence: (srcEntry.lowConfidence || []).slice(),
           centerOk: srcEntry.centerOk,
+          centerMismatch: !!srcEntry.centerMismatch,
           blurred: !!srcEntry.blurred,
           source: srcEntry.source || null,
           userEdited: !!srcEntry.userEdited
@@ -2616,6 +2617,7 @@
           work[f].uncertain = (rf.uncertain || []).slice();
           work[f].lowConfidence = (rf.lowConfidence || []).slice();
           work[f].centerOk = rf.centerOk !== false;
+          work[f].centerMismatch = !!rf.centerMismatch;
           work[f].status = rf.status || (rf.ok ? 'ok' : 'review');
           work[f].ok = !!rf.ok;
           work[f].needsConfirm = !!rf.needsConfirm;
@@ -2646,7 +2648,7 @@
         var allCol = true;
         for (k = 0; k < 9; k++) if (!w.colors[k]) allCol = false;
         if (w.blurred) { blocked.push(f + ' 面画面模糊，请重拍'); continue; }
-        if (w.centerOk === false) { blocked.push(f + ' 面中心块与面不符，请检查展示的面或改色'); continue; }
+        if (w.centerMismatch) { blocked.push(f + ' 面中心块与面不符，请检查展示的面或改色'); continue; }
         if (!allCol) { blocked.push(f + ' 面有未识别的格子，请改色或重拍'); continue; }
         if (!w.ok) {
           reviewFaces.push(f);
