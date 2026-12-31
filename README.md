@@ -55,9 +55,10 @@ cube3d/
 │  ├─ ll_verify.js     严格校验辅助（F2L 块身份/位置/朝向、朝向无关性）
 │  ├─ cfop_bench.js    确定性多种子基准（HTM/STM/QTM、分阶段、Pareto）
 │  ├─ camera_blind_bench.js  合成/模拟盲测基准（blind 20270101 + holdout 20270307；多设备/偏色/混合光/反光/贴纸印刷；global-wb/legacy/general 对照）
-│  ├─ camera_real_eval.js    真实照片离线盲测承接工具（PNG/BMP/PPM/RGBA JSON + 人工真值 facelet；与盲测同一套指标；当前仅用合成照片端到端验证）
+│  ├─ camera_real_eval.js    真实照片离线盲测承接工具（JPEG/PNG/BMP/PPM/RGBA JSON + 人工真值 facelet + uploadMaxSide 模拟上传缩放；tests/samples/ 真实照片 fixture；与盲测同一套指标）
+│  ├─ jpeg_decode.js        纯 Node 无依赖 baseline JPEG 解码器（SOF0/8-bit/Huffman/4:4:4·4:2:2·4:2:0）+ 双线性缩放（镜像网页上传 maxSide=360）
 │  └─ e2e_smoke.js     可选：无头 Chrome/Edge 冒烟（/cube3d/ 子路径 + 假摄像头设备，CDP，无 npm 依赖）
-├─ tests/              node 自跑测试（128 项）
+├─ tests/              node 自跑测试（134 项；含 tests/samples/ 六张真实相机照片 fixture）
 └─ .github/workflows/  CI（LL 表重建校验 + 测试 + index.html 一致性）
 ```
 
@@ -114,6 +115,7 @@ cube3d/
 - **手动改色**：识别结果网格按拍摄顺序显示，低置信/被遮挡的格子红框标出；点击任意格循环改色（空 → U → D → F → B → L → R → 空）；改色会通过朝向映射同步到模型顺序、把该格置信度置 1（视为人工确认）并重算该面三态标记（`ok / review / fail`）。红框高亮按朝向映射定位（例如 U 面拍摄第 1 格对应模型 `colors[2]`）。Issue #5 起，配色方案固定的中心格不可点击改色（见上条）；上传照片的视觉中心仍走这一编辑流程。
 - **六面拼装与合法性门槛**（`CubeCamera.assembleCube`）：缺少面/未识别格 → 中心块与面字母不符 → 每色必须恰好 9 格 → 角/棱块身份（非法块、重复、缺失）→ 角扭转和 mod 3、棱翻转和 mod 2 → 角/棱排列奇偶性 → `faceletsToState` 重建 `CubeModel.fromState` 并回读 `getFacelets()` 逐格比对。任何一步失败都给出中文错误定位（如「颜色 U（白）出现 8 次（应为 9 次）」「棱块重复：…」「角块与棱块排列奇偶性不一致」），且不改动当前 3D 魔方。
 - **上传照片的方向校正与白平衡同步**：`CubeCamera.rotateRgba(rgba, w, h, turns)` 把整帧顺时针旋转 90° 的整数倍（宽高随之交换，4 次回到原样）；每次旋转后重新以 `face:'auto'` + 指定面重扫整张照片：3×3 预览与缩略图一起旋转，中心块位置不变所以面身份不受旋转影响；按引导朝向（`GUIDE_TEXT`，如 U/D 面绿色朝上、侧面白色朝上）转正后，采样结果与真值一致。选取的 6 张照片无论顺序如何都能按中心块正确归位。**白平衡不会过期（Issue #4 复审 P1）**：`acceptUploadItem()` / `acceptAllUploads()` 在真正采用前总是用当前最新 `cam.whiteBalance` 对原始帧重新完整扫描（不使用添加照片时的缓存 `item.result`）；采用 U 面得到/更新白平衡后，会立即重算全部待采用照片，并重扫已采用且未被人工改色/确认（`userEdited`）的上传面；待采用照片结果一旦变化界面预览同步刷新。因此先采用 U 再采用其他面、或最后才采用 U，最终状态都一致。
+- **真实相机照片 fixture（`tests/real_samples.test.js`，6 项；2026-12-31）**：`tests/samples/cube-{white,yellow,red,orange,green,blue}.jpg` 是实体魔方的 6 张**真实相机照片**（均为 **1536×864** baseline JPEG；木纹桌面 + 右侧鼠标干扰物，魔方在画面左侧约 1/3、不居中，有明显反光/黑边；六张均按标准引导朝向拍摄，面内旋转 0°）。真值 54 facelet（`U=DBDUURBLR, D=LLRLDFUDB, F=BUFUFDRRU, B=FDRDBRFBU, L=DFLBLRFUB, R=LFUFRBLLD`）为**人工逐格标注**（不从识别结果反推），manifest 见 `tests/samples/real-cube-1.manifest.json`。实测（离线/上传管线）：**逐格 54/54（100%）**、面身份 6/6 自动正确、无 `fail`、无静默错面/合法但错；360 px 上传路径 `ok=3 / review=3`、1536 全分辨率路径 `ok=4 / review=2`（review 面颜色本身已全对，仍需用户确认「本面无误」）；确认 review 面后 `assembleCube` 重建与真值 `CubeModel` 完全一致，CFOP 求解 `ok=true / llPath='1look'`（36 步）；`camera_real_eval.js` CLI 输出 `cellAccuracy / faceDetect / full54Color / full54 / legalRebuild / solveOnLegal / truthE2E = 100%`、`silentWrongFaces=0`、`legalWrongRuns=0`。针对该照片集的修复：`detectFaceRect` 在凸包检测失败或返回整帧时回退到贴纸网格检测 `detectStickerGridRect`（按暗色边框连通域找近似方形 3×3 候选，并要求单元中心为亮/饱和贴纸、至少 2 个色相）；修正红/橙 Hue 边界（`R: 338–8°`、`L: 8–40°`）；无全局白平衡时对 R/L/D 相邻暖色可混淆候选使用更宽歧义门 `CALIB_AMBIG_MARGIN_ADJACENT=0.08`，保持「自洽但错误的增益不得自动通过」不变量。**口径**：这是**真实静态照片**（离线/上传路径）的识别结果，**不是**实时摄像头 `getUserMedia` 真机验收，也不代表任意光照/设备/贴纸；与之前合成盲测（99.85% 等）数字分开统计、不可混用。
 - **整魔方颜色约束消歧（Issue #4 residual follow-up）**：上传照片的逐面标定可能遇到「自洽但错误」的增益（例如 `holdout-magenta` / `holdout-lowlight` 里 R 面的橙色/黄色整体偏移到相邻色带），单看一面无法区分，歧义门只能把它转入 `review`。现在 `scanFrame({ autoCalibrate: true, collectCandidates: true })` 会保留该面的多个不同候选校准网格（coarse 三通道网格 / 白平衡 / gray-world / 白点 / 精修最优及其邻域，按残差排序，最多 32 个，模型面表顺序，含每格置信度/不确定/`fitOk`）；当六张上传照片（待采用列表 + 已采用的上传面）都具备候选网格、且没有手动改色（`userEdited`）/面身份不一致（`faceMismatch`）/同面重复时，`CubeCamera.resolveCubeCandidates()` 在六面候选组合上做带剪枝的搜索，用「6 色各 9 格 + `assembleCube` 完整 Cubie 合法性」筛选，并按总残差取最优合法组合：仅当合法组合**唯一**，或最优与次优不同合法魔方的分差 ≥ `CUBE_RESOLVE_MARGIN = 0.05` 时才解析；多解且分差不足、无合法组合或候选缺失都**不覆盖**任何结果。解析后的颜色/预览/网格立即更新（待采用照片与已采用上传面都会刷新）；每个面仍独立走置信度/拟合门：候选自身 `status='ok'` 且 `fitOk` 才自动通过，否则只把颜色纠正为合法魔方一致值并保持 `review`（全部格子标红框，仍须「确认本面无误」/改色）。前端不修改手动编辑面，也不影响摄像头拍摄/内置样例（这些面没有候选网格列表）。`tests/camera_resolve.test.js` 与 `tools/camera_blind_bench.js` / `tools/camera_real_eval.js` 的 `general` 管线都镜像同一流程并记录 `resolvedRuns / resolvedFaceChanges / resolutionAmbiguousRuns`。
 - **载入与求解**：通过校验后直接以识别出的状态构造 `CubeModel`（不保存也不反转任何打乱序列），开始计时，随后点击「自动复原」由现有 CFOP 求解器 + 教学层从该状态求解（1-look OLL/PLL 契约不变）。
 - **降级入口与错误提示**：
@@ -125,7 +127,7 @@ cube3d/
 - **自动推断单面面内方向（Issue #4 follow-up B）**：选中某一面后点「自动校正方向」（或 `CubeApp.cameraAutoRotateFace(face)`）：其余五面保持固定，对待定面枚举 0°/90°/180°/270° 四种顺时针旋转（通用函数 `CubeCamera.resolveFaceRotation(faces, face)`，任一待定面均可使用），每个候选都走完整 `assembleCube` 合法性门槛（6 色各 9 格、中心映射、角/棱块身份与唯一性、角扭转和 mod 3、棱翻转和 mod 2、角棱排列奇偶性、Cubie 重建与回读）；**唯一合法候选**才自动采用（同步旋转模型颜色 `colors`、照片顺序 `photoColors`、置信度 `confidences` 与 `uncertain`，重算三态并标注「已自动校正方向」），**0 个合法候选**明确报错（提示检查颜色录错/放错面/中心不符），**多个合法候选**明确提示歧义并要求用户手动确认，绝不任意挑选一个（合法 ≠ 唯一正确）。自动校正不是拍摄，不播放快门音。联合多面方向搜索 / 通用 `CubeTopologyReconstructor` 留作后续。
 - **面表形状契约与容错（Issue #6）**：App 的所有真实路径（`scanFrame`、`cameraCellClick`、上传采用、内置模拟样例、候选解析）向 `cam.faces[face].colors / photoColors / confidences / uncertain` 写入的都是**扁平 9 格数组**；`CubeCamera.photoToModelGrid()` 返回的 3×3 嵌套数组只是模型 facelet 网格的便利形状，App 内部不直接使用它。为避免外部/repro 工具直接赋 3×3 嵌套时被长度 9 守卫误判为「缺少该面」，`CubeApp.cameraFlatGrid()` 通过 `CubeCamera.flattenFace` 兼容 3×3 与扁平 9 两种形状，并在 `cameraStoreFace / cameraAutoRotateFace / assembleCameraCube / cameraCellClick / confirmCameraFace / renderCameraUI` 归一化。容错只统一形状、**不会静默旋转**：六面方向未校正时 `assembleCameraCube()` 仍被完整合法性门槛拒绝，只有用户显式「自动校正方向」且候选唯一合法时才恢复。
 - **键盘**：打开摄像头面板时 `Space`/方向键不会触发后台演示，`Esc` 关闭面板；`Space` 在自动演示中暂停/继续，在单步模式（`单步` / `→`、`←` 上一步、跳转后）执行下一步。
-- **验证边界**：本仓库开发机与 CI **没有真实摄像头**，`tests/camera.test.js`（15 项）、`tests/app_camera.test.js`（14 项）、`tests/camera_scheme.test.js`（3 项：Front/Up 校验、24 组朝向扫描与固定中心）、`tests/app_scheme.test.js`（5 项：配色方案 UI/固定中心/切换数据保护/非默认方案六面重建与求解/上传 guide-up）、`tests/camera_accuracy.test.js`（1 项基准）、`tests/camera_blind.test.js`（3 项：固定盲测 + 独立 holdout 合成/模拟盲测 + 8 立方体 holdout 整魔方约束回归）、`tests/camera_resolve.test.js`（5 项：整魔方颜色约束解析单测 + 上传/离线评估端到端）与 `tests/camera_real_eval.test.js`（3 项：图像解码 + 合成照片集端到端 + 非法真值拒绝）、`tests/camera_rotation.test.js`（7 项：随机面内旋转恢复、0 候选/缺面/歧义、App 自动校正与拒绝路径、3×3 嵌套网格形状容错）、`tests/app_feedback.test.js`（5 项：六面连续采集/覆盖/失败/低置信 review/静音与 autoplay 受限，均用假 `Audio`）全部使用**离线合成/模拟帧**（纯 JS RGBA 渲染：亮度 ×0.45–1.25、暖/冷偏色、颜色噪声、高光反光、轻微/严重模糊、手指遮挡、旋转 ±12°/±20°、偏移/缩小/无魔方帧）与假 `navigator.mediaDevices`（权限拒绝/无设备/占用/超限重试/成功流/切换镜头/关闭停止 track）。真实摄像头下的对焦、白平衡、反光与遮挡体验，不同手机/浏览器（iOS Safari / Android Chrome）的 `getUserMedia` 行为，以及 Issue #5「已知实体魔方下 UI 引导方向与 54 格映射一致」**尚未真机验收**，需真机复核（目前仅以合成帧/模拟 API 验证）。
+- **验证边界**：本仓库开发机与 CI **没有真实摄像头**，`tests/camera.test.js`（15 项）、`tests/app_camera.test.js`（14 项）、`tests/camera_scheme.test.js`（3 项：Front/Up 校验、24 组朝向扫描与固定中心）、`tests/app_scheme.test.js`（5 项：配色方案 UI/固定中心/切换数据保护/非默认方案六面重建与求解/上传 guide-up）、`tests/camera_accuracy.test.js`（1 项基准）、`tests/camera_blind.test.js`（3 项：固定盲测 + 独立 holdout 合成/模拟盲测 + 8 立方体 holdout 整魔方约束回归）、`tests/camera_resolve.test.js`（5 项：整魔方颜色约束解析单测 + 上传/离线评估端到端）与 `tests/camera_real_eval.test.js`（3 项：图像解码 + 合成照片集端到端 + 非法真值拒绝）、`tests/camera_rotation.test.js`（7 项：随机面内旋转恢复、0 候选/缺面/歧义、App 自动校正与拒绝路径、3×3 嵌套网格形状容错）、`tests/app_feedback.test.js`（5 项：六面连续采集/覆盖/失败/低置信 review/静音与 autoplay 受限，均用假 `Audio`）全部使用**离线合成/模拟帧**（纯 JS RGBA 渲染：亮度 ×0.45–1.25、暖/冷偏色、颜色噪声、高光反光、轻微/严重模糊、手指遮挡、旋转 ±12°/±20°、偏移/缩小/无魔方帧）与假 `navigator.mediaDevices`（权限拒绝/无设备/占用/超限重试/成功流/切换镜头/关闭停止 track）。真实摄像头下的对焦、白平衡、反光与遮挡体验，不同手机/浏览器（iOS Safari / Android Chrome）的 `getUserMedia` 行为，以及 Issue #5「已知实体魔方下 UI 引导方向与 54 格映射一致」**尚未真机验收**，需真机复核（目前仅以合成帧/模拟 API 验证）。不过自 2026-12-31 起仓库已纳入 6 张**真实相机静态照片**（`tests/samples/cube-*.jpg`，1536×864，见 `tests/real_samples.test.js`），走离线/上传路径验证了检测、识别、合法重建与 CFOP 求解；这仍**不是**实时 `getUserMedia` 真机验收，也不外推任意光照/设备/贴纸。
 
 ## 部署与兼容性（GitHub Pages，Issue #4 P4）
 
@@ -187,7 +189,7 @@ cube3d/
       ]
     }
     ```
-    `truth` 为 54 字符（顺序 `U,D,F,B,L,R` 各 9 格，模型面表行优先），也可用 `truthFaces: { "U": "UUUUUUUUU", ... }`；工具会用 `CubeCamera.assembleCube` 校验真值本身必须是合法魔方（非法真值直接报错，不会拿错误标签统计）。`rotations` 可选，表示扫描前顺时针旋转 90° 的次数（0–3）；照片朝向约定与上传引导一致（U/D 绿朝上，F/B/L/R 白朝上）。支持格式：**PNG**（8-bit 灰度/GA/RGB/RGBA，非隔行）、**BMP**（24/32-bit 未压缩）、**PPM**（P6/P3）、**RGBA JSON**（`{width,height,data}` 或 base64）；JPEG/HEIC 请先转为 PNG/PPM。
+    `truth` 为 54 字符（顺序 `U,D,F,B,L,R` 各 9 格，模型面表行优先），也可用 `truthFaces: { "U": "UUUUUUUUU", ... }`；工具会用 `CubeCamera.assembleCube` 校验真值本身必须是合法魔方（非法真值直接报错，不会拿错误标签统计）。`rotations` 可选，表示扫描前顺时针旋转 90° 的次数（0–3）；照片朝向约定与上传引导一致（U/D 绿朝上，F/B/L/R 白朝上）。支持格式：**JPEG baseline**（SOF0/8-bit/Huffman/无 restart interval，1/3 分量、4:4:4/4:2:2/4:2:0，经 `tools/jpeg_decode.js`）、**PNG**（8-bit 灰度/GA/RGB/RGBA，非隔行）、**BMP**（24/32-bit 未压缩）、**PPM**（P6/P3）、**RGBA JSON**（`{width,height,data}` 或 base64）；progressive JPEG/HEIC 仍需先转为 PNG/PPM。manifest 或单个 cube 可设 `uploadMaxSide`（如 360）先双线性缩放到最长边 ≤ 该值再扫描，以镜像网页上传路径；省略/0 按原分辨率扫描。
   - **流程与指标**：与网页上传路径一致（先采用 U 面白平衡 → 每张照片 `face:'auto'` + `autoCalibrate` 重新扫描 → 三态门槛 → `assembleCube` 严格合法性 → CFOP 求解验证），输出与盲测同口径的 `cellAccuracy / faceDetectAccuracy / full54ColorRate / full54Rate / legalRebuildRate / legalWrongRuns / solveOkOnLegalRate / truthEndToEndRate / silentWrongFaces / autoAllOkRate`（`general` 配置同样启用整魔方候选约束消歧，并附带 `resolvedRuns / resolvedFaces / resolutionAmbiguousRuns`），以及逐魔方/逐面错误格与告警；逐格始终对照人工真值，合法性与真值分开统计。
   - **命令**：
     ```bash
@@ -258,7 +260,7 @@ node tools/cfop_bench.js --profile --workers 1 --seed-base 20261222 --seed-count
 ## 验证
 
 ```bash
-node --test tests/                 # 全量 128 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
+node --test tests/                 # 全量 134 项；含 40 seed × 250 局回归，16 逻辑核约 10 分钟
 CFOP_QUICK=1 node --test tests/    # 快速：同一套断言，回归缩为 4 seed × 25 局（约 1 分钟）
 node tools/gen_ll_tables.js        # 严格校验并重建 OLL/PLL 表（失败即 throw；产物应与仓库一致）
 python tools/build.py              # 重建单文件 index.html
@@ -267,6 +269,7 @@ node tools/camera_blind_bench.js   # 合成/模拟盲测对照：global-wb / leg
 node tools/camera_blind_bench.js --set holdout   # 独立 holdout 合成/模拟盲测（8 cubes × 12 场景，约 12 秒）
 node tools/camera_blind_bench.js --cubes 4 --set holdout --json   # 可指定局数/场景集与 JSON 输出
 node tools/camera_real_eval.js --manifest path/to/manifest.json   # 真实照片盲测：离线评估 + 同一套指标
+node tools/camera_real_eval.js --manifest tests/samples/real-cube-1.manifest.json   # 真实相机照片 fixture（6 张 1536×864）
 ```
 
 - **LL 表严格性**（`tools/ll_verify.js`、`tools/gen_ll_tables.js`、`tests/ll_tables.test.js`）：215 个 OLL、287 个 PLL 表项逐一在合法 F2L 状态下验证 12 个非 U 层块（4 F2L 角、4 F2L 棱、4 十字棱）与 6 个中心块的身份/位置/朝向不变；OLL 另对**全部 288 组合法顶层排列对**（4 角 × 4 棱各 24 种排列、要求 parity 相同：12×12 + 12×12 = 288）穷举验证朝向无关性（215 × 288 = 61,920 次检查，生成器与测试同口径，无抽样）；生成器对不合格表项、independence 失败或不完整表直接 `throw`（fail-fast），并二次校验即将写入求解器的算法；测试另在 **16 个随机合法状态 × 502 条算法 = 8,032 次全组合**（非轮转抽样）上验证非 U 层块不受影响，并用反例（单步面转、目标错误、破坏 F2L 的伪算法）确认严格检查确实会拒绝。

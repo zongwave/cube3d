@@ -4185,8 +4185,8 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     return { h: h, s: mx > 0 ? d / mx : 0, v: mx };
   }
   var HUE_BANDS = {
-    R: { lo: 338, hi: 16, minS: 0.50, center: 357, half: 19 },
-    L: { lo: 16, hi: 40, minS: 0.52, center: 28, half: 12 },
+    R: { lo: 338, hi: 8, minS: 0.50, center: 354, half: 20 },
+    L: { lo: 8, hi: 40, minS: 0.52, center: 24, half: 16 },
     D: { lo: 40, hi: 72, minS: 0.50, center: 54, half: 18 },
     F: { lo: 72, hi: 170, minS: 0.32, center: 140, half: 55 },
     B: { lo: 170, hi: 265, minS: 0.32, center: 215, half: 55 }
@@ -4404,6 +4404,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
   var CALIB_CELL_MAX = 0.95;
   var CALIB_PRIOR_WEIGHT = 0.5;
   var CALIB_AMBIG_MARGIN = 0.04;
+  var CALIB_AMBIG_MARGIN_ADJACENT = 0.08;
   var CALIB_DETECT_MAX = 0.50;
   var CUBE_RESOLVE_MARGIN = 0.05;
   var CUBE_CANDIDATE_MAX = 32;
@@ -4585,6 +4586,11 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       minConfidence: minConf
     };
   }
+  function confusableWarmPair(a, b) {
+    if (!a || !b || a === b) return false;
+    var warm = { R: 1, L: 1, D: 1 };
+    return !!(warm[a] && warm[b]);
+  }
   function betterClassification(a, b) {
     if (a.rank !== b.rank) return a.rank > b.rank;
     if (a.centerOk !== b.centerOk) return a.centerOk > b.centerOk;
@@ -4648,7 +4654,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     return best;
   }
-  function applyCalibrationSafety(samples, pick) {
+  function applyCalibrationSafety(samples, pick, opts) {
     if (!pick || !pick.cls) return pick;
     var cls = pick.cls;
     var list = normalizeSamples(samples);
@@ -4665,7 +4671,9 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       for (var j = 0; j < 9; j++) if (cls.colors[j]) uncertain[j] = true;
     }
     var ambiguous = false;
-    if (pick.margin != null && isFinite(pick.margin) && pick.margin > -CALIB_AMBIG_MARGIN && pick.altColors) {
+    var hasGlobalWb = !!(opts && opts.whiteBalance && opts.whiteBalance.length === 3);
+    var ambigMargin = (pick.altConfusable && !hasGlobalWb) ? Math.max(CALIB_AMBIG_MARGIN, CALIB_AMBIG_MARGIN_ADJACENT) : CALIB_AMBIG_MARGIN;
+    if (pick.margin != null && isFinite(pick.margin) && pick.margin > -ambigMargin && pick.altColors) {
       for (var a = 0; a < 9; a++) {
         if (cls.colors[a] && pick.altColors[a] !== cls.colors[a]) uncertain[a] = true;
       }
@@ -4795,11 +4803,19 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
         best.margin = best.quality.residual - alt.quality.residual;
         best.altColors = alt.colors;
         best.altResidual = alt.quality.residual;
+        var confusable = false;
+        for (var ca = 0; ca < 9; ca++) {
+          if (best.cls.colors[ca] !== alt.colors[ca] && confusableWarmPair(best.cls.colors[ca], alt.colors[ca])) {
+            confusable = true;
+            break;
+          }
+        }
+        best.altConfusable = confusable;
       } else {
         best.margin = Infinity;
       }
     }
-    if (profile !== 'legacy') applyCalibrationSafety(samples, best);
+    if (profile !== 'legacy') applyCalibrationSafety(samples, best, opts);
     if (opts.collectCandidates && best && profile !== 'legacy') {
       best.candidates = collectFaceCandidates(samples, evaluated, best, priorCtx);
       if (best.cls) best.cls.candidates = best.candidates;
@@ -5281,7 +5297,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     }
     return best;
   }
-  function detectFaceRect(rgba, width, height, opts) {
+  function detectFaceRectHull(rgba, width, height, opts) {
     opts = opts || {};
     if (!rgba || width < 16 || height < 16) return { found: false, quad: null, rect: null, reason: 'bad image' };
     var maxDim = opts.maxDim || 120;
@@ -5338,6 +5354,131 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
       found: true, quad: quad, rect: bboxOfQuad(quad),
       coverage: fill, aspect: aspect, angle: Math.atan2(rect.uy, rect.ux)
     };
+  }
+  function detectStickerGridRect(rgba, width, height, opts) {
+    opts = opts || {};
+    if (!rgba || width < 16 || height < 16) return { found: false, quad: null, rect: null, reason: 'bad image' };
+    var maxDim = opts.stickerMaxDim || 160;
+    var step = Math.max(1, Math.floor(Math.max(width, height) / maxDim));
+    var gw = Math.max(1, Math.floor(width / step));
+    var gh = Math.max(1, Math.floor(height / step));
+    var darkT = opts.darkThreshold || 65;
+    var dark = new Uint8Array(gw * gh);
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        var sx = Math.min(width - 1, gx * step + (step >> 1));
+        var sy = Math.min(height - 1, gy * step + (step >> 1));
+        var so = (sy * width + sx) * 4;
+        var dmx = Math.max(rgba[so], rgba[so + 1], rgba[so + 2]);
+        if (dmx < darkT) dark[gy * gw + gx] = 1;
+      }
+    }
+    var seen = new Uint8Array(gw * gh);
+    var stack = new Int32Array(gw * gh);
+    var minCount = Math.max(16, Math.round(0.002 * gw * gh));
+    var best = null;
+    for (var start = 0; start < gw * gh; start++) {
+      if (!dark[start] || seen[start]) continue;
+      var sp = 0;
+      stack[sp++] = start;
+      seen[start] = 1;
+      var count = 0, x0 = gw, x1 = -1, y0 = gh, y1 = -1;
+      while (sp) {
+        var idx = stack[--sp];
+        var cy = (idx / gw) | 0, cx = idx % gw;
+        count++;
+        if (cx < x0) x0 = cx;
+        if (cx > x1) x1 = cx;
+        if (cy < y0) y0 = cy;
+        if (cy > y1) y1 = cy;
+        if (cx > 0 && dark[idx - 1] && !seen[idx - 1]) { seen[idx - 1] = 1; stack[sp++] = idx - 1; }
+        if (cx < gw - 1 && dark[idx + 1] && !seen[idx + 1]) { seen[idx + 1] = 1; stack[sp++] = idx + 1; }
+        if (cy > 0 && dark[idx - gw] && !seen[idx - gw]) { seen[idx - gw] = 1; stack[sp++] = idx - gw; }
+        if (cy < gh - 1 && dark[idx + gw] && !seen[idx + gw]) { seen[idx + gw] = 1; stack[sp++] = idx + gw; }
+      }
+      if (count < minCount) continue;
+      var bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      var aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      var bpx = (x1 - x0) * step + 1, bpy = (y1 - y0) * step + 1;
+      var areaFrac = (bpx * bpy) / (width * height);
+      var fill = count / (bw * bh);
+      if (aspect < 0.72 || aspect > 1.38) continue;
+      if (areaFrac < 0.02 || areaFrac > 0.70) continue;
+      if (fill < 0.12 || fill > 0.80) continue;
+      var px0 = Math.max(0, x0 * step + (step >> 1));
+      var py0 = Math.max(0, y0 * step + (step >> 1));
+      var px1 = Math.min(width - 1, x1 * step + (step >> 1));
+      var py1 = Math.min(height - 1, y1 * step + (step >> 1));
+      var rw = px1 - px0, rh = py1 - py0;
+      if (rw < 12 || rh < 12) continue;
+      var cw = rw / 3, ch = rh / 3;
+      var okCount = 0;
+      var bins = {};
+      var binCount = 0;
+      for (var r = 0; r < 3; r++) {
+        for (var c = 0; c < 3; c++) {
+          var ccx = px0 + (c + 0.5) * cw;
+          var ccy = py0 + (r + 0.5) * ch;
+          var ax0 = Math.max(0, Math.round(ccx - 0.16 * cw));
+          var ax1 = Math.min(width - 1, Math.round(ccx + 0.16 * cw));
+          var ay0 = Math.max(0, Math.round(ccy - 0.16 * ch));
+          var ay1 = Math.min(height - 1, Math.round(ccy + 0.16 * ch));
+          var sr = 0, sg = 0, sb = 0, n = 0;
+          for (var yy = ay0; yy <= ay1; yy++) {
+            for (var xx = ax0; xx <= ax1; xx++) {
+              var oo = (yy * width + xx) * 4;
+              sr += rgba[oo]; sg += rgba[oo + 1]; sb += rgba[oo + 2]; n++;
+            }
+          }
+          if (!n) continue;
+          var mr = sr / n, mg = sg / n, mb = sb / n;
+          var mx = Math.max(mr, mg, mb), mn = Math.min(mr, mg, mb);
+          var sat = mx > 0 ? (mx - mn) / mx : 0;
+          var stickerLike = mx >= 95 && (sat >= 0.24 || mn >= 105);
+          if (!stickerLike) continue;
+          okCount++;
+          var bin;
+          if (sat < 0.20) bin = 'W';
+          else {
+            var hv;
+            if (mx === mr) hv = ((mg - mb) / (mx - mn)) % 6;
+            else if (mx === mg) hv = (mb - mr) / (mx - mn) + 2;
+            else hv = (mr - mg) / (mx - mn) + 4;
+            hv = ((hv * 60) + 360) % 360;
+            bin = Math.floor(hv / 40);
+          }
+          if (!bins[bin]) { bins[bin] = 1; binCount++; }
+        }
+      }
+      if (okCount < 7 || binCount < 2) continue;
+      var score = okCount * 10 + binCount;
+      if (!best || score > best.score) {
+        best = {
+          found: true,
+          quad: [[px0, py0], [px1, py0], [px1, py1], [px0, py1]],
+          rect: { x: px0, y: py0, w: rw, h: rh },
+          coverage: fill,
+          aspect: aspect,
+          angle: 0,
+          source: 'sticker-grid',
+          score: score,
+          okCount: okCount,
+          bins: binCount
+        };
+      }
+    }
+    if (best) return best;
+    return { found: false, quad: null, rect: null, reason: 'no-sticker-grid' };
+  }
+  function detectFaceRect(rgba, width, height, opts) {
+    var primary = detectFaceRectHull(rgba, width, height, opts);
+    var almostWhole = !!(primary.found && primary.rect &&
+      primary.rect.w > 0.9 * width && primary.rect.h > 0.9 * height);
+    if (primary.found && !almostWhole) return primary;
+    var alt = detectStickerGridRect(rgba, width, height, opts);
+    if (alt && alt.found) return alt;
+    if (almostWhole) return { found: false, quad: null, rect: null, reason: primary.reason || 'shape', coverage: primary.coverage, aspect: primary.aspect };
+    return primary;
   }
   function frameSharpness(rgba, width, height, quad) {
     var bb = bboxOfQuad(quad);
@@ -5960,6 +6101,7 @@ if (typeof module !== 'undefined') module.exports = { CubeModel: (typeof globalT
     sampleFaceQuad: sampleFaceQuad,
     sampleFaceGrid: sampleFaceGrid,
     detectFaceRect: detectFaceRect,
+    detectStickerGridRect: detectStickerGridRect,
     frameSharpness: frameSharpness,
     scanFrame: scanFrame,
     syntheticFrame: syntheticFrame,
